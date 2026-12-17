@@ -2,20 +2,25 @@
 
 Self-hostable, cloud-ready, dark-mode-first full-stack web application for UPCI Bible Quizzing teams — designed to install cleanly as an app on **Apple iPhone / iPad (iOS)**, **Android**, and **Desktop** without requiring a Raspberry Pi.
 
-Built with **React (Vite) + Tailwind CSS**, **Node.js/Express + SQLite (`better-sqlite3`)**, and **Socket.io** real-time sync.
+Built with **React (Vite) + Tailwind CSS**, **Node.js/Express + SQLite (`better-sqlite3` local or `libsql` + Turso Cloud Sync)**, and **Socket.io** real-time sync.
 
 ---
 
-## Option A: Cloud Hosting (No Raspberry Pi Needed — Recommended for Teams)
-Deploy straight from GitHub with **automatic HTTPS** (required for iPhone/Android PWA install, microphone recording, and lock-screen Web Push alerts):
+## Option A: $0/Month Cloud Hosting (Render Free + Turso Cloud SQLite)
+Host QuizOut Hub 100% free with **automatic HTTPS** and **permanent cloud-synced storage** (no data loss when Render Free sleeps, and zero Raspberry Pi hardware required):
 
-- **Render.com (1-Click Blueprint via `render.yaml`):**
-  1. Push/fork this repo to GitHub and create a new **Blueprint** on Render.
-  2. `render.yaml` automatically configures Node build, `/api/health` check, and a persistent `/var/data` disk (`DATA_DIR=/var/data`) for SQLite + persistent VAPID push keys.
-- **Railway (`railway.json`) or Docker (`Dockerfile`):**
-  - Connect your GitHub repo to Railway (attach a volume at `/data` and set `DATA_DIR=/data`), or deploy the included `Dockerfile` on Fly.io / Coolify / any VPS.
+1. **Create a free Turso database (1 minute):**
+   - Sign in at **https://app.turso.tech** (free tier: 5 GB storage, 500M reads/mo).
+   - Create a database (e.g., `quizout-hub`) and copy its **Database URL** (`libsql://...turso.io`) and generate a read/write **Auth Token**.
+2. **Deploy Blueprint on Render (1 minute):**
+   - Sign in at **https://dashboard.render.com** with GitHub → click **+ New → Blueprint**.
+   - Select your repo (`render.yaml` uses **`plan: free`** automatically).
+   - Paste your `TURSO_DATABASE_URL` and `TURSO_AUTH_TOKEN` when prompted and click **Deploy Blueprint**.
+   - *Note:* Render's Free tier sleeps after 15 minutes of inactivity (~30–50s wake-up on the first visit), while **Turso keeps all users, teams, mastery progress, chat messages, and Web Push VAPID keys permanently saved**.
 
-Once deployed, simply share your public HTTPS link (e.g., `https://your-team.onrender.com`) and your **Team Join Code** with parents and quizzers — no hardware needed!
+- **Other Cloud Options:** Railway (`railway.json`, attach `/data` volume) or Docker (`Dockerfile`) on Fly.io / Coolify / any VPS.
+
+Once deployed, simply share your public HTTPS link (e.g., `https://quizout-hub.onrender.com`) and your **Team Join Code** with parents and quizzers!
 
 ## Install on Apple (iPhone / iPad) & Android
 - **Apple iPhone / iPad (Safari):** Open your QuizOut Hub link in **Safari** → tap the **Share** button → tap **Add to Home Screen**. Opening from your Home Screen enables full-screen dark mode and iOS (16.4+) lock-screen **Notify Me When Paused** push alerts.

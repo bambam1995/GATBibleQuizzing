@@ -8,7 +8,7 @@ const cors = require('cors');
 const { Server } = require('socket.io');
 
 const { initWebPush } = require('./server/push');
-const { db } = require('./server/db');
+const { db, IS_CLOUD_SYNC, initDatabase, syncCloudDb, getStorageStatus } = require('./server/db');
 const createApiRouter = require('./server/routes/api');
 
 // Brookshire Fleet Crash Resilience
@@ -49,8 +49,6 @@ function getNetworkInfo(port) {
   };
 }
 
-initWebPush();
-
 const app = express();
 app.set('trust proxy', 1);
 const server = http.createServer(app);
@@ -66,7 +64,13 @@ app.use(express.json({ limit: '10mb' }));
 
 // Health check
 app.get('/api/health', (req, res) => {
-  res.json({ status: 'ok', app: 'QuizOut Hub', port: PORT, time: new Date().toISOString() });
+  res.json({
+    status: 'ok',
+    app: 'QuizOut Hub',
+    port: PORT,
+    storage: getStorageStatus(),
+    time: new Date().toISOString()
+  });
 });
 
 // REST API
@@ -139,20 +143,54 @@ if (fs.existsSync(clientDist)) {
   });
 }
 
-server.listen(PORT, '0.0.0.0', () => {
-  const info = getNetworkInfo(PORT);
-  console.log('');
-  console.log('====================================================');
-  console.log('   ⚡ QuizOut Hub — UPCI Bible Quizzing Server LIVE');
-  console.log('====================================================');
-  console.log(`   Local Access:          ${info.localUrl}`);
-  if (info.lanUrl) {
-    console.log(`   Home Wi-Fi LAN:        ${info.lanUrl}`);
+let syncInterval = null;
+
+async function startServer() {
+  await initDatabase();
+  initWebPush();
+
+  if (IS_CLOUD_SYNC) {
+    syncInterval = setInterval(() => {
+      syncCloudDb().catch(() => {});
+    }, 30000);
+    if (typeof syncInterval.unref === 'function') syncInterval.unref();
   }
-  if (info.tailscaleUrl) {
-    console.log(`   Tailscale:             ${info.tailscaleUrl}`);
-  }
-  console.log(`   Host:                  ${info.hostUrl}`);
-  console.log('====================================================');
-  console.log('');
+
+  server.listen(PORT, '0.0.0.0', () => {
+    const info = getNetworkInfo(PORT);
+    const storage = getStorageStatus();
+    console.log('');
+    console.log('====================================================');
+    console.log('   ⚡ QuizOut Hub — UPCI Bible Quizzing Server LIVE');
+    console.log('====================================================');
+    console.log(`   Storage Mode:          ${storage.synced ? `Turso Cloud Sync (${storage.syncUrlHost})` : 'Local SQLite'}`);
+    console.log(`   Local Access:          ${info.localUrl}`);
+    if (info.lanUrl) {
+      console.log(`   Home Wi-Fi LAN:        ${info.lanUrl}`);
+    }
+    if (info.tailscaleUrl) {
+      console.log(`   Tailscale:             ${info.tailscaleUrl}`);
+    }
+    console.log(`   Host:                  ${info.hostUrl}`);
+    console.log('====================================================');
+    console.log('');
+  });
+}
+
+async function shutdown(signal) {
+  console.log(`\nReceived ${signal}, flushing database sync...`);
+  if (syncInterval) clearInterval(syncInterval);
+  try {
+    await syncCloudDb();
+  } catch (_) {}
+  server.close(() => process.exit(0));
+  setTimeout(() => process.exit(0), 2000).unref();
+}
+
+process.on('SIGTERM', () => shutdown('SIGTERM'));
+process.on('SIGINT', () => shutdown('SIGINT'));
+
+startServer().catch((err) => {
+  console.error('❌ Failed to start QuizOut Hub:', err);
+  process.exit(1);
 });

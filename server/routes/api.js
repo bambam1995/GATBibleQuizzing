@@ -1,6 +1,8 @@
 const express = require('express');
 const {
   db,
+  syncCloudDb,
+  getStorageStatus,
   recalculateUniqueWords,
   seedDatabase,
   exportFullSnapshot,
@@ -148,7 +150,10 @@ function createApiRouter(io, getNetworkInfo, port) {
   // PUBLIC ONBOARDING & AUTH ROUTES
   // =========================================================================
   router.get('/network', (req, res) => {
-    res.json(getNetworkInfo(port));
+    res.json({
+      ...getNetworkInfo(port),
+      storage: getStorageStatus()
+    });
   });
 
   router.get('/push/vapid-key', (req, res) => {
@@ -475,6 +480,15 @@ function createApiRouter(io, getNetworkInfo, port) {
     } catch (err) {
       res.status(400).json({ error: err.message });
     }
+  });
+
+  router.post('/admin/sync', requireRole('coach'), async (req, res) => {
+    const result = await syncCloudDb();
+    res.json({
+      ok: result.ok !== false,
+      ...result,
+      storage: getStorageStatus()
+    });
   });
 
   router.post('/reset', requireRole('coach'), (req, res) => {

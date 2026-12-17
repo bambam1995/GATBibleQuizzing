@@ -1,7 +1,7 @@
 const fs = require('fs');
 const path = require('path');
 const webpush = require('web-push');
-const { db, DATA_DIR } = require('./db');
+const { db, DATA_DIR, getAppConfig, setAppConfig } = require('./db');
 
 let vapidConfigured = false;
 let publicVapidKey = process.env.VAPID_PUBLIC_KEY || '';
@@ -23,18 +23,36 @@ function initWebPush() {
     }
   }
 
-  // Load or persist VAPID keys inside DATA_DIR so iOS & Android push subscriptions survive cloud restarts
+  // Load or persist VAPID keys in DB app_config (syncs across Turso cloud & Render Free restarts)
   try {
     let keys = null;
-    if (fs.existsSync(VAPID_FILE)) {
-      keys = JSON.parse(fs.readFileSync(VAPID_FILE, 'utf8'));
+    const dbRaw = getAppConfig('vapid_keys');
+    if (dbRaw) {
+      try {
+        keys = JSON.parse(dbRaw);
+      } catch (_) {}
     }
+
     if (!keys?.publicKey || !keys?.privateKey) {
-      keys = webpush.generateVAPIDKeys();
-      const tmp = `${VAPID_FILE}.tmp`;
-      fs.writeFileSync(tmp, JSON.stringify(keys, null, 2), 'utf8');
-      fs.renameSync(tmp, VAPID_FILE);
+      if (fs.existsSync(VAPID_FILE)) {
+        try {
+          keys = JSON.parse(fs.readFileSync(VAPID_FILE, 'utf8'));
+        } catch (_) {}
+      }
+      if (!keys?.publicKey || !keys?.privateKey) {
+        keys = webpush.generateVAPIDKeys();
+      }
+      setAppConfig('vapid_keys', JSON.stringify(keys));
     }
+
+    try {
+      if (!fs.existsSync(VAPID_FILE)) {
+        const tmp = `${VAPID_FILE}.tmp`;
+        fs.writeFileSync(tmp, JSON.stringify(keys, null, 2), 'utf8');
+        fs.renameSync(tmp, VAPID_FILE);
+      }
+    } catch (_) {}
+
     webpush.setVapidDetails(subject, keys.publicKey, keys.privateKey);
     vapidConfigured = true;
     publicVapidKey = keys.publicKey;

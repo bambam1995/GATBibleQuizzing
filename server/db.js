@@ -1,6 +1,5 @@
 const path = require('path');
 const fs = require('fs');
-const Database = require('better-sqlite3');
 const { computeUniqueWordsMap } = require('./uniqueWords');
 const { hashPassword } = require('./auth');
 
@@ -9,15 +8,162 @@ const DATA_DIR = process.env.DATA_DIR
   : path.join(__dirname, '..', 'data');
 fs.mkdirSync(DATA_DIR, { recursive: true });
 
-const DB_PATH = path.join(DATA_DIR, 'quizout_hub.db');
+const TURSO_DATABASE_URL = (process.env.TURSO_DATABASE_URL || '').trim();
+const TURSO_AUTH_TOKEN = (process.env.TURSO_AUTH_TOKEN || '').trim();
+const IS_CLOUD_SYNC = Boolean(TURSO_DATABASE_URL);
+const SYNC_PERIOD_SEC = Math.max(10, Number(process.env.TURSO_SYNC_PERIOD_SEC) || 30);
+
+const DB_PATH = IS_CLOUD_SYNC
+  ? path.join(DATA_DIR, 'quizout_hub_replica.db')
+  : path.join(DATA_DIR, 'quizout_hub.db');
 const BACKUP_JSON_PATH = path.join(DATA_DIR, 'quizout-hub.backup.json');
 
-const db = new Database(DB_PATH);
-db.pragma('journal_mode = WAL');
-db.pragma('foreign_keys = ON');
+let lastSyncedAt = null;
+let lastSyncError = null;
+let syncUrlHost = null;
+if (IS_CLOUD_SYNC) {
+  try {
+    syncUrlHost = new URL(TURSO_DATABASE_URL.replace(/^libsql:\/\//i, 'https://')).host;
+  } catch (_) {
+    syncUrlHost = 'turso-cloud';
+  }
+}
+
+let rawDb;
+if (IS_CLOUD_SYNC) {
+  const LibsqlDatabase = require('libsql');
+  rawDb = new LibsqlDatabase(DB_PATH, {
+    syncUrl: TURSO_DATABASE_URL,
+    authToken: TURSO_AUTH_TOKEN,
+    syncPeriod: SYNC_PERIOD_SEC,
+    readYourWrites: true
+  });
+} else {
+  const Database = require('better-sqlite3');
+  rawDb = new Database(DB_PATH);
+}
+
+const normalizeArgs = (args) => (args.length === 1 && args[0] === null ? [[null]] : args);
+
+function stripMetadata(row) {
+  if (row && typeof row === 'object' && '_metadata' in row) {
+    const clean = { ...row };
+    delete clean._metadata;
+    return clean;
+  }
+  return row;
+}
+
+const db = IS_CLOUD_SYNC
+  ? {
+      exec(sql) {
+        return rawDb.exec(sql);
+      },
+      pragma(source, options) {
+        try {
+          if (typeof rawDb.pragma === 'function') {
+            return rawDb.pragma(source, options);
+          }
+          const rows = rawDb.prepare(`PRAGMA ${source}`).all();
+          return options && options.simple ? (rows[0] ? Object.values(rows[0])[0] : undefined) : rows;
+        } catch (err) {
+          if (/journal_mode/i.test(source)) return [];
+          throw err;
+        }
+      },
+      prepare(sql) {
+        const stmt = rawDb.prepare(sql);
+        return {
+          run(...args) {
+            const res = stmt.run(...normalizeArgs(args));
+            if (res && typeof res.lastInsertRowid === 'bigint') {
+              res.lastInsertRowid = Number(res.lastInsertRowid);
+            }
+            return res;
+          },
+          get(...args) {
+            return stripMetadata(stmt.get(...normalizeArgs(args)));
+          },
+          all(...args) {
+            return stmt.all(...normalizeArgs(args)).map(stripMetadata);
+          },
+          iterate(...args) {
+            return stmt.iterate(...normalizeArgs(args));
+          },
+          pluck(toggle) {
+            stmt.pluck(toggle);
+            return this;
+          },
+          raw(toggle) {
+            stmt.raw(toggle);
+            return this;
+          }
+        };
+      },
+      transaction(fn) {
+        return (...args) => {
+          rawDb.exec('BEGIN');
+          try {
+            const result = fn(...args);
+            rawDb.exec('COMMIT');
+            return result;
+          } catch (err) {
+            try {
+              rawDb.exec('ROLLBACK');
+            } catch (_) {}
+            throw err;
+          }
+        };
+      },
+      close() {
+        if (typeof rawDb.close === 'function') rawDb.close();
+      }
+    }
+  : rawDb;
+
+if (!IS_CLOUD_SYNC) {
+  db.pragma('journal_mode = WAL');
+  db.pragma('foreign_keys = ON');
+}
+
+async function syncCloudDb() {
+  if (!IS_CLOUD_SYNC || typeof rawDb.sync !== 'function') {
+    return { ok: true, mode: 'local-sqlite', lastSyncedAt: null };
+  }
+  try {
+    const res = rawDb.sync();
+    if (res && typeof res.then === 'function') {
+      await res;
+    }
+    lastSyncedAt = new Date().toISOString();
+    lastSyncError = null;
+    return { ok: true, mode: 'turso-cloud', lastSyncedAt };
+  } catch (err) {
+    lastSyncError = err.message;
+    console.error('⚠️ Cloud DB sync failed:', err.message);
+    return { ok: false, mode: 'turso-cloud', error: err.message, lastSyncedAt };
+  }
+}
+
+function getStorageStatus() {
+  return {
+    mode: IS_CLOUD_SYNC ? 'turso-cloud' : 'local-sqlite',
+    synced: IS_CLOUD_SYNC,
+    lastSyncedAt,
+    lastSyncError,
+    syncUrlHost,
+    syncPeriodSec: IS_CLOUD_SYNC ? SYNC_PERIOD_SEC : null
+  };
+}
 
 function initSchema() {
   db.exec(`
+    CREATE TABLE IF NOT EXISTS app_config (
+      key TEXT PRIMARY KEY,
+      value TEXT NOT NULL,
+      updated_at TEXT DEFAULT (datetime('now'))
+    );
+
     CREATE TABLE IF NOT EXISTS teams (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       name TEXT NOT NULL,
@@ -277,6 +423,7 @@ function initSchema() {
       FOREIGN KEY (verse_id) REFERENCES verses(id) ON DELETE CASCADE
     );
   `);
+  db.pragma('foreign_keys = ON');
   migrateExistingUsers();
   migrateTeamsAndParentLinks();
 }
@@ -439,8 +586,10 @@ function seedDatabase(forceReset = false) {
       DELETE FROM users;
       DELETE FROM teams;
       DELETE FROM division_presets;
-      DELETE FROM sqlite_sequence;
     `);
+    try {
+      db.exec('DELETE FROM sqlite_sequence');
+    } catch (_) {}
   }
 
   const userCount = db.prepare('SELECT COUNT(*) as c FROM users').get().c;
@@ -842,33 +991,94 @@ function importFullSnapshot(snapshot) {
     'game_scores', 'verse_climb_progress'
   ];
 
-  const tx = db.transaction(() => {
-    db.pragma('foreign_keys = OFF');
-    for (const t of [...order].reverse()) {
-      db.exec(`DELETE FROM ${t}`);
-    }
-    for (const t of order) {
-      const rows = snapshot.tables[t] || [];
-      if (!rows.length) continue;
-      const cols = Object.keys(rows[0]);
-      const placeholders = cols.map(() => '?').join(',');
-      const stmt = db.prepare(`INSERT INTO ${t} (${cols.join(',')}) VALUES (${placeholders})`);
-      for (const row of rows) {
-        stmt.run(...cols.map((c) => row[c]));
+  db.pragma('foreign_keys = OFF');
+  try {
+    const tx = db.transaction(() => {
+      for (const t of [...order].reverse()) {
+        db.exec(`DELETE FROM ${t}`);
       }
-    }
+      for (const t of order) {
+        const rows = snapshot.tables[t] || [];
+        if (!rows.length) continue;
+        const cols = Object.keys(rows[0]);
+        const placeholders = cols.map(() => '?').join(',');
+        const stmt = db.prepare(`INSERT INTO ${t} (${cols.join(',')}) VALUES (${placeholders})`);
+        for (const row of rows) {
+          stmt.run(...cols.map((c) => row[c]));
+        }
+      }
+    });
+    tx();
+  } finally {
     db.pragma('foreign_keys = ON');
-  });
-  tx();
+  }
 }
 
-initSchema();
-seedDatabase(false);
+function getAppConfig(key) {
+  try {
+    const row = db.prepare('SELECT value FROM app_config WHERE key = ?').get(key);
+    return row ? row.value : null;
+  } catch (_) {
+    return null;
+  }
+}
+
+function setAppConfig(key, value) {
+  db.prepare(`
+    INSERT INTO app_config (key, value, updated_at)
+    VALUES (?, ?, datetime('now'))
+    ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')
+  `).run(key, String(value));
+}
+
+let dbInitialized = false;
+
+async function initDatabase() {
+  if (!dbInitialized) {
+    if (IS_CLOUD_SYNC) {
+      await syncCloudDb();
+    }
+    initSchema();
+    seedDatabase(false);
+    dbInitialized = true;
+  } else if (IS_CLOUD_SYNC) {
+    await syncCloudDb();
+  }
+}
+
+// Synchronous initialization for direct module consumers; in cloud mode pull initial replica state first.
+if (IS_CLOUD_SYNC && typeof rawDb.sync === 'function') {
+  try {
+    const maybePromise = rawDb.sync();
+    if (!maybePromise || typeof maybePromise.then !== 'function') {
+      lastSyncedAt = new Date().toISOString();
+      initSchema();
+      seedDatabase(false);
+      dbInitialized = true;
+    }
+  } catch (err) {
+    lastSyncError = err.message;
+    console.error('⚠️ Initial cloud DB sync warning:', err.message);
+    initSchema();
+    seedDatabase(false);
+    dbInitialized = true;
+  }
+} else {
+  initSchema();
+  seedDatabase(false);
+  dbInitialized = true;
+}
 
 module.exports = {
   db,
   DB_PATH,
   DATA_DIR,
+  IS_CLOUD_SYNC,
+  initDatabase,
+  syncCloudDb,
+  getStorageStatus,
+  getAppConfig,
+  setAppConfig,
   recalculateUniqueWords,
   seedDatabase,
   exportFullSnapshot,
