@@ -12,7 +12,7 @@ RUN npm install
 
 # Install frontend dependencies & build production bundle
 COPY client/package*.json ./client/
-RUN npm --prefix client install
+RUN npm --prefix client install --include=dev
 COPY client ./client
 RUN npm run build
 
