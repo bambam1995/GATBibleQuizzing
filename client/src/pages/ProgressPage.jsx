@@ -1,0 +1,316 @@
+import React, { useEffect, useState, useCallback } from 'react';
+import { AlertTriangle, BookOpen, CheckCircle2, Flame, X } from 'lucide-react';
+import { useApp } from '../context/AppContext';
+import { apiFetch, MASTERY_META } from '../utils/api';
+
+export default function ProgressPage() {
+  const {
+    users,
+    currentUser,
+    linkedQuizzers,
+    selectedQuizzerId,
+    setSelectedQuizzerId,
+    defaultQuizzerId,
+    progressVersion,
+    versesVersion,
+    openStudyForVerse,
+    addToast
+  } = useApp();
+
+  const quizzers = users.filter((u) => u.role === 'quizzer');
+  const [rows, setRows] = useState([]);
+  const [activeVerse, setActiveVerse] = useState(null);
+
+  const loadProgress = useCallback(async () => {
+    if (!selectedQuizzerId) {
+      setRows([]);
+      return;
+    }
+    try {
+      const data = await apiFetch(`/api/progress/${selectedQuizzerId}`);
+      setRows(data);
+    } catch {}
+  }, [selectedQuizzerId]);
+
+  useEffect(() => {
+    loadProgress();
+  }, [loadProgress, progressVersion, versesVersion]);
+
+  const handleSetLevel = async (verseId, level) => {
+    try {
+      const res = await apiFetch('/api/progress/update', {
+        method: 'POST',
+        body: JSON.stringify({ quizzer_id: selectedQuizzerId, verse_id: verseId, mastery_level: level })
+      });
+      await loadProgress();
+      setActiveVerse((prev) => (prev ? { ...prev, mastery_level: level } : null));
+      addToast({
+        type: 'success',
+        title: `Updated ${res.verseRef}`,
+        body: `Set to ${MASTERY_META[level].label}`,
+        duration: 2500
+      });
+    } catch (err) {
+      addToast({ type: 'error', title: 'Update Failed', body: err.message });
+    }
+  };
+
+  // Group by book + chapter
+  const chapters = {};
+  const counts = { 1: 0, 2: 0, 3: 0, 4: 0 };
+  rows.forEach((r) => {
+    counts[r.mastery_level] = (counts[r.mastery_level] || 0) + 1;
+    const key = `${r.book} Chapter ${r.chapter}`;
+    if (!chapters[key]) chapters[key] = [];
+    chapters[key].push(r);
+  });
+
+  const total = rows.length || 1;
+  const needsAttention = rows.filter((r) => r.mastery_level <= 2);
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div>
+          <h2 className="text-2xl font-extrabold text-white">Mastery Progress (Levels 1–4)</h2>
+          <p className="text-xs text-slate-400 mt-0.5">
+            Track every verse from Level 1 (Exposed) to Level 4 (Quiz-Ready / Mastered).
+          </p>
+        </div>
+
+        {currentUser.role === 'coach' && quizzers.length > 0 && (
+          <select
+            value={selectedQuizzerId || ''}
+            onChange={(e) => setSelectedQuizzerId(Number(e.target.value))}
+            className="bg-slate-900 border border-slate-700 rounded-xl px-3.5 py-2 text-xs font-semibold text-white"
+          >
+            {quizzers.map((q) => (
+              <option key={q.id} value={q.id}>
+                Quizzer: {q.name} ({q.division})
+              </option>
+            ))}
+          </select>
+        )}
+
+        {currentUser.role === 'parent' && linkedQuizzers.length > 1 && (
+          <div className="flex flex-wrap gap-1.5">
+            {linkedQuizzers.map((q) => (
+              <button
+                key={q.id}
+                onClick={() => setSelectedQuizzerId(q.id)}
+                className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition ${
+                  selectedQuizzerId === q.id
+                    ? 'bg-indigo-600 border-indigo-400 text-white'
+                    : 'bg-slate-900 border-slate-700 text-slate-300 hover:text-white'
+                }`}
+              >
+                {q.name}
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* Overall Segmented Progress Bar */}
+      <div className="rounded-2xl bg-[#111827] border border-slate-800 p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="text-sm font-bold text-white">Season Mastery Distribution</div>
+          <div className="text-xs text-slate-400">
+            {counts[4]} of {rows.length} verses Quiz-Ready ({Math.round((counts[4] / total) * 100)}%)
+          </div>
+        </div>
+
+        <div className="w-full h-4 rounded-full bg-slate-800 overflow-hidden flex">
+          {[4, 3, 2, 1].map((lvl) => {
+            const pct = ((counts[lvl] || 0) / total) * 100;
+            if (!pct) return null;
+            return (
+              <div
+                key={lvl}
+                className={`${MASTERY_META[lvl].bar} h-full transition-all duration-500`}
+                style={{ width: `${pct}%` }}
+                title={`${MASTERY_META[lvl].label}: ${counts[lvl]}`}
+              />
+            );
+          })}
+        </div>
+
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-1">
+          {[1, 2, 3, 4].map((lvl) => (
+            <div key={lvl} className="rounded-xl bg-slate-900/90 border border-slate-800 p-3">
+              <div className={`text-xs font-bold ${MASTERY_META[lvl].color}`}>
+                {MASTERY_META[lvl].label}
+              </div>
+              <div className="text-xl font-extrabold text-white mt-1">
+                {counts[lvl] || 0}{' '}
+                <span className="text-xs font-normal text-slate-500">
+                  ({Math.round(((counts[lvl] || 0) / total) * 100)}%)
+                </span>
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      {/* Chapter-by-Chapter Heatmap / Grid */}
+      <div className="rounded-2xl bg-[#111827] border border-slate-800 p-5 space-y-5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="text-base font-bold text-white">Chapter-by-Chapter Mastery Heatmap</h3>
+            <p className="text-xs text-slate-400">Tap any verse tile to inspect stats, adjust level, or drill it.</p>
+          </div>
+        </div>
+
+        <div className="space-y-5">
+          {Object.entries(chapters).map(([chapterTitle, verseList]) => {
+            const chMastered = verseList.filter((v) => v.mastery_level === 4).length;
+            return (
+              <div key={chapterTitle} className="space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <h4 className="text-sm font-bold text-slate-200">{chapterTitle}</h4>
+                  <span className="text-xs text-slate-400">
+                    {chMastered}/{verseList.length} Mastered
+                  </span>
+                </div>
+                <div className="grid grid-cols-3 sm:grid-cols-5 md:grid-cols-7 lg:grid-cols-9 gap-2">
+                  {verseList.map((v) => {
+                    const meta = MASTERY_META[v.mastery_level];
+                    return (
+                      <button
+                        key={v.verse_id}
+                        onClick={() => setActiveVerse(v)}
+                        className={`rounded-xl border p-2.5 text-left transition flex flex-col justify-between ${meta.heat}`}
+                      >
+                        <div className="flex items-center justify-between">
+                          <span className="text-xs font-extrabold">
+                            {v.chapter}:{v.verse}
+                          </span>
+                          <span className="text-[10px] font-bold opacity-85">L{v.mastery_level}</span>
+                        </div>
+                        <div className="text-[10px] opacity-80 mt-1 flex items-center gap-1">
+                          {v.correct_streak > 0 && <Flame className="w-3 h-3 text-amber-300" />}
+                          {v.total_correct}✓ / {v.total_errors}✗
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Needs Attention List (Level 1 or 2) */}
+      <div className="rounded-2xl bg-[#111827] border border-slate-800 p-5 space-y-3">
+        <div className="flex items-center gap-2">
+          <AlertTriangle className="w-4 h-4 text-amber-400" />
+          <h3 className="text-base font-bold text-white">
+            Needs Attention ({needsAttention.length} verses at Level 1–2)
+          </h3>
+        </div>
+        {needsAttention.length === 0 ? (
+          <div className="p-5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 text-sm font-semibold flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4" /> Every verse is Recitable (L3) or Quiz-Ready (L4)!
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            {needsAttention.map((v) => {
+              const meta = MASTERY_META[v.mastery_level];
+              return (
+                <div
+                  key={v.verse_id}
+                  className="p-3.5 rounded-xl bg-slate-900/90 border border-slate-800 flex flex-col justify-between gap-2.5"
+                >
+                  <div>
+                    <div className="flex items-center justify-between">
+                      <span className="font-bold text-sm text-white">{v.reference}</span>
+                      <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${meta.bg} ${meta.border} ${meta.color}`}>
+                        {meta.short}
+                      </span>
+                    </div>
+                    <p className="text-xs text-slate-400 mt-1 line-clamp-2">{v.text}</p>
+                  </div>
+                  <div className="flex items-center justify-between pt-1">
+                    <span className="text-[11px] text-slate-500">
+                      Correct: {v.total_correct} • Errors: {v.total_errors}
+                    </span>
+                    <button
+                      onClick={() => openStudyForVerse(v.verse_id)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-bold text-white"
+                    >
+                      <BookOpen className="w-3.5 h-3.5" /> Study Verse
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      {/* Verse Detail & Quick Level Adjust Modal */}
+      {activeVerse && (
+        <div className="fixed inset-0 bg-black/75 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+          <div className="bg-[#111827] border border-slate-700 rounded-2xl w-full max-w-lg p-5 space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="text-lg font-extrabold text-white">{activeVerse.reference}</h3>
+              <button onClick={() => setActiveVerse(null)} className="text-slate-400 hover:text-white">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <p className="text-sm text-slate-200 leading-relaxed bg-slate-900/90 border border-slate-800 rounded-xl p-4">
+              {activeVerse.text}
+            </p>
+            <div className="grid grid-cols-3 gap-2 text-center text-xs">
+              <div className="rounded-lg bg-slate-900 p-2.5 border border-slate-800">
+                <div className="text-slate-400">Streak</div>
+                <div className="font-extrabold text-amber-300 text-base">{activeVerse.correct_streak}</div>
+              </div>
+              <div className="rounded-lg bg-slate-900 p-2.5 border border-slate-800">
+                <div className="text-slate-400">Correct</div>
+                <div className="font-extrabold text-emerald-300 text-base">{activeVerse.total_correct}</div>
+              </div>
+              <div className="rounded-lg bg-slate-900 p-2.5 border border-slate-800">
+                <div className="text-slate-400">Errors</div>
+                <div className="font-extrabold text-rose-300 text-base">{activeVerse.total_errors}</div>
+              </div>
+            </div>
+
+            <div>
+              <div className="text-xs font-bold text-slate-400 mb-2">Set Mastery Level</div>
+              <div className="grid grid-cols-4 gap-2">
+                {[1, 2, 3, 4].map((lvl) => (
+                  <button
+                    key={lvl}
+                    onClick={() => handleSetLevel(activeVerse.verse_id, lvl)}
+                    className={`py-2 rounded-xl text-xs font-bold border transition ${
+                      activeVerse.mastery_level === lvl
+                        ? `${MASTERY_META[lvl].bg} ${MASTERY_META[lvl].border} ${MASTERY_META[lvl].color} ring-2 ring-white/20`
+                        : 'bg-slate-900 border-slate-700 text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    Level {lvl}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                onClick={() => {
+                  const id = activeVerse.verse_id;
+                  setActiveVerse(null);
+                  openStudyForVerse(id);
+                }}
+                className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-xs font-bold text-white"
+              >
+                Open in Study Hub
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

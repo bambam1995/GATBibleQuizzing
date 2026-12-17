@@ -1,0 +1,2330 @@
+const express = require('express');
+const {
+  db,
+  recalculateUniqueWords,
+  seedDatabase,
+  exportFullSnapshot,
+  importFullSnapshot,
+  writeAtomicBackupJson,
+  generateTeamCode,
+  createDefaultTeamChannels
+} = require('../db');
+const { extractQuickReference, tokenize } = require('../uniqueWords');
+const { getPublicVapidKey, sendPausedSessionNotifications } = require('../push');
+const { hashPassword, verifyPassword, generateSessionToken, sanitizeUser } = require('../auth');
+
+const ALL_DIVISIONS = ['Beginner', 'Junior', 'Intermediate', 'Senior'];
+
+const CONTEXT_STOP_WORDS = new Set([
+  'the', 'and', 'of', 'to', 'in', 'that', 'he', 'was', 'for', 'it', 'with',
+  'as', 'his', 'on', 'be', 'at', 'by', 'i', 'this', 'had', 'not', 'are',
+  'but', 'from', 'or', 'have', 'an', 'they', 'which', 'one', 'you', 'were',
+  'all', 'there', 'their', 'we', 'him', 'been', 'when', 'who', 'will', 'no',
+  'if', 'out', 'so', 'said', 'what', 'up', 'into', 'them', 'then', 'unto',
+  'ye', 'thou', 'thee', 'thy', 'shall', 'upon', 'also', 'is', 'a', 'my', 'me', 'us', 'our'
+]);
+
+function createApiRouter(io, getNetworkInfo, port) {
+  const router = express.Router();
+
+  // =========================================================================
+  // AUTH, TEAM & MULTI-KID HYDRATION HELPERS
+  // =========================================================================
+  function getParentLinkedQuizzerIds(parentId) {
+    const rows = db.prepare(`
+      SELECT l.quizzer_id
+      FROM parent_quizzer_links l
+      JOIN users q ON q.id = l.quizzer_id
+      WHERE l.parent_id = ?
+      ORDER BY q.name ASC
+    `).all(parentId);
+    const ids = rows.map((r) => r.quizzer_id);
+    if (ids.length === 0) {
+      const legacy = db.prepare('SELECT linked_quizzer_id FROM users WHERE id = ?').get(parentId);
+      if (legacy?.linked_quizzer_id) ids.push(legacy.linked_quizzer_id);
+    }
+    return ids;
+  }
+
+  function isParentLinkedTo(parentId, quizzerId) {
+    const ids = getParentLinkedQuizzerIds(parentId);
+    return ids.includes(Number(quizzerId));
+  }
+
+  function hydrateTeamForRole(teamRow, role) {
+    if (!teamRow) return null;
+    const activeDivisions = JSON.parse(teamRow.active_divisions_json || '["Beginner","Junior","Intermediate","Senior"]');
+    const base = {
+      id: teamRow.id,
+      name: teamRow.name,
+      active_divisions: activeDivisions
+    };
+    if (role === 'coach') {
+      base.join_code = teamRow.join_code;
+      base.coach_code = teamRow.coach_code;
+    }
+    return base;
+  }
+
+  function hydrateUser(userRow) {
+    if (!userRow) return null;
+    const safe = sanitizeUser(userRow);
+    const teamRow = db.prepare('SELECT * FROM teams WHERE id = ?').get(safe.team_id || 1);
+
+    let linkedQuizzers = [];
+    if (safe.role === 'parent') {
+      linkedQuizzers = db.prepare(`
+        SELECT q.id, q.name, q.division, q.avatar_color
+        FROM parent_quizzer_links l
+        JOIN users q ON q.id = l.quizzer_id
+        WHERE l.parent_id = ? AND q.team_id = ?
+        ORDER BY q.name ASC
+      `).all(safe.id, safe.team_id || 1);
+
+      if (linkedQuizzers.length === 0 && safe.linked_quizzer_id) {
+        const legacyQ = db.prepare('SELECT id, name, division, avatar_color FROM users WHERE id = ?').get(safe.linked_quizzer_id);
+        if (legacyQ) linkedQuizzers = [legacyQ];
+      }
+    }
+
+    return {
+      ...safe,
+      team: hydrateTeamForRole(teamRow, safe.role),
+      linked_quizzers: linkedQuizzers,
+      linked_quizzer_ids: linkedQuizzers.map((q) => q.id),
+      linked_quizzer_id: linkedQuizzers[0]?.id || safe.linked_quizzer_id || null,
+      linked_quizzer_name: linkedQuizzers.map((q) => q.name).join(', ') || null
+    };
+  }
+
+  function getUserByToken(token) {
+    if (!token) return null;
+    const row = db.prepare(`
+      SELECT u.*, s.expires_at
+      FROM auth_sessions s
+      JOIN users u ON u.id = s.user_id
+      WHERE s.token = ?
+        AND datetime(s.expires_at) > datetime('now')
+    `).get(token);
+    return row ? hydrateUser(row) : null;
+  }
+
+  function requireAuth(req, res, next) {
+    const authHeader = req.headers.authorization || '';
+    let token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : null;
+    if (!token && req.query.token) {
+      token = String(req.query.token).trim();
+    }
+    const user = getUserByToken(token);
+    if (!user) {
+      return res.status(401).json({ error: 'Authentication required. Please sign in.' });
+    }
+    req.user = user;
+    req.authToken = token;
+    next();
+  }
+
+  function requireRole(...roles) {
+    return (req, res, next) => {
+      if (!req.user || !roles.includes(req.user.role)) {
+        return res.status(403).json({ error: `Access denied. Requires ${roles.join(' or ')} role.` });
+      }
+      next();
+    };
+  }
+
+  function getTargetQuizzerId(req) {
+    if (req.user.role === 'quizzer') return req.user.id;
+    if (req.user.role === 'parent') {
+      const requested = req.query.quizzerId ? Number(req.query.quizzerId) : null;
+      const linkedIds = getParentLinkedQuizzerIds(req.user.id);
+      if (requested && linkedIds.includes(requested)) return requested;
+      return linkedIds[0] || null;
+    }
+    return req.query.quizzerId ? Number(req.query.quizzerId) : null;
+  }
+
+  // =========================================================================
+  // PUBLIC ONBOARDING & AUTH ROUTES
+  // =========================================================================
+  router.get('/network', (req, res) => {
+    res.json(getNetworkInfo(port));
+  });
+
+  router.get('/push/vapid-key', (req, res) => {
+    res.json({ publicKey: getPublicVapidKey() });
+  });
+
+  router.get('/teams/lookup', (req, res) => {
+    const code = String(req.query.code || '').trim().toUpperCase();
+    if (!code) {
+      return res.status(400).json({ error: 'Please enter a team code.' });
+    }
+    const team = db.prepare(`
+      SELECT * FROM teams
+      WHERE UPPER(join_code) = ? OR UPPER(coach_code) = ?
+    `).get(code, code);
+
+    if (!team) {
+      return res.status(404).json({ error: 'No team found with that code. Check with your coach.' });
+    }
+
+    const codeType = team.coach_code.toUpperCase() === code ? 'coach' : 'member';
+    const quizzers = db.prepare(`
+      SELECT id, name, division
+      FROM users
+      WHERE team_id = ? AND role = 'quizzer'
+      ORDER BY name ASC
+    `).all(team.id);
+
+    res.json({
+      team: {
+        id: team.id,
+        name: team.name,
+        active_divisions: JSON.parse(team.active_divisions_json || '["Beginner","Junior","Intermediate","Senior"]')
+      },
+      codeType,
+      quizzers
+    });
+  });
+
+  router.post('/auth/register-team', (req, res) => {
+    const { teamName, activeDivisions, name, username, password } = req.body || {};
+    if (!teamName || !String(teamName).trim()) {
+      return res.status(400).json({ error: 'Church / Team Name is required.' });
+    }
+    if (!name || !String(name).trim() || !username || !password) {
+      return res.status(400).json({ error: 'Coach name, username, and password are required.' });
+    }
+    if (String(password).length < 4) {
+      return res.status(400).json({ error: 'Password must be at least 4 characters.' });
+    }
+
+    const validDivs = Array.isArray(activeDivisions)
+      ? activeDivisions.filter((d) => ALL_DIVISIONS.includes(d))
+      : [];
+    if (validDivs.length === 0) {
+      return res.status(400).json({ error: 'Select at least one active division for your team.' });
+    }
+
+    const cleanUsername = String(username).trim().toLowerCase().replace(/[^a-z0-9_.-]/g, '');
+    if (!cleanUsername) {
+      return res.status(400).json({ error: 'Username must contain letters or numbers.' });
+    }
+    if (db.prepare('SELECT id FROM users WHERE LOWER(username) = LOWER(?)').get(cleanUsername)) {
+      return res.status(409).json({ error: `Username "${cleanUsername}" is already taken.` });
+    }
+
+    const initials = String(teamName)
+      .trim()
+      .split(/\s+/)
+      .map((w) => w[0])
+      .join('')
+      .toUpperCase()
+      .replace(/[^A-Z0-9]/g, '')
+      .slice(0, 4) || 'TEAM';
+
+    const joinCode = generateTeamCode(initials);
+    const coachCode = generateTeamCode('COACH');
+    const { hash, salt } = hashPassword(password);
+    const token = generateSessionToken();
+
+    let coachId = null;
+    const tx = db.transaction(() => {
+      const teamId = db.prepare(`
+        INSERT INTO teams (name, join_code, coach_code, active_divisions_json)
+        VALUES (?, ?, ?, ?)
+      `).run(String(teamName).trim(), joinCode, coachCode, JSON.stringify(validDivs)).lastInsertRowid;
+
+      coachId = db.prepare(`
+        INSERT INTO users (team_id, name, username, password_hash, password_salt, role, division, avatar_color)
+        VALUES (?, ?, ?, ?, ?, 'coach', ?, '#6366f1')
+      `).run(teamId, String(name).trim(), cleanUsername, hash, salt, validDivs[validDivs.length - 1]).lastInsertRowid;
+
+      createDefaultTeamChannels(teamId, coachId, String(name).trim(), String(teamName).trim());
+
+      db.prepare(`
+        INSERT INTO auth_sessions (token, user_id, expires_at)
+        VALUES (?, ?, datetime('now', '+30 days'))
+      `).run(token, coachId);
+    });
+    tx();
+
+    const coachRow = db.prepare('SELECT * FROM users WHERE id = ?').get(coachId);
+    res.status(201).json({ token, user: hydrateUser(coachRow) });
+  });
+
+  router.post('/auth/join-team', (req, res) => {
+    const {
+      code,
+      role,
+      name,
+      username,
+      password,
+      division,
+      linked_quizzer_ids = []
+    } = req.body || {};
+
+    const cleanCode = String(code || '').trim().toUpperCase();
+    if (!cleanCode) {
+      return res.status(400).json({ error: 'Team code is required.' });
+    }
+    const team = db.prepare(`
+      SELECT * FROM teams WHERE UPPER(join_code) = ? OR UPPER(coach_code) = ?
+    `).get(cleanCode, cleanCode);
+    if (!team) {
+      return res.status(404).json({ error: 'Invalid team code.' });
+    }
+
+    if (!['quizzer', 'parent', 'coach'].includes(role)) {
+      return res.status(400).json({ error: 'Role must be quizzer, parent, or coach.' });
+    }
+    if (role === 'coach' && team.coach_code.toUpperCase() !== cleanCode) {
+      return res.status(403).json({ error: 'Joining as a Coach requires the Coach Invite Code.' });
+    }
+
+    if (!name || !String(name).trim() || !username || !password) {
+      return res.status(400).json({ error: 'Full name, username, and password are required.' });
+    }
+    if (String(password).length < 4) {
+      return res.status(400).json({ error: 'Password must be at least 4 characters.' });
+    }
+
+    const cleanUsername = String(username).trim().toLowerCase().replace(/[^a-z0-9_.-]/g, '');
+    if (!cleanUsername) {
+      return res.status(400).json({ error: 'Username must contain letters or numbers.' });
+    }
+    if (db.prepare('SELECT id FROM users WHERE LOWER(username) = LOWER(?)').get(cleanUsername)) {
+      return res.status(409).json({ error: `Username "${cleanUsername}" is already taken.` });
+    }
+
+    const activeDivs = JSON.parse(team.active_divisions_json || '["Beginner","Junior","Intermediate","Senior"]');
+    const assignedDivision = role === 'quizzer'
+      ? (activeDivs.includes(division) ? division : activeDivs[0])
+      : activeDivs[0];
+
+    const avatarColors = { quizzer: '#10b981', parent: '#f59e0b', coach: '#6366f1' };
+    const { hash, salt } = hashPassword(password);
+    const token = generateSessionToken();
+
+    let newUserId = null;
+    const tx = db.transaction(() => {
+      let validLinkedIds = [];
+      if (role === 'parent' && Array.isArray(linked_quizzer_ids) && linked_quizzer_ids.length > 0) {
+        const teamQuizzerIds = new Set(
+          db.prepare("SELECT id FROM users WHERE team_id = ? AND role = 'quizzer'").all(team.id).map((r) => r.id)
+        );
+        validLinkedIds = [...new Set(linked_quizzer_ids.map(Number).filter((id) => teamQuizzerIds.has(id)))];
+      }
+
+      newUserId = db.prepare(`
+        INSERT INTO users (team_id, name, username, password_hash, password_salt, role, linked_quizzer_id, division, avatar_color)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        team.id,
+        String(name).trim(),
+        cleanUsername,
+        hash,
+        salt,
+        role,
+        validLinkedIds[0] || null,
+        assignedDivision,
+        avatarColors[role]
+      ).lastInsertRowid;
+
+      if (role === 'quizzer') {
+        const verses = db.prepare('SELECT id FROM verses').all();
+        const ins = db.prepare('INSERT OR IGNORE INTO quizzer_progress (quizzer_id, verse_id, mastery_level) VALUES (?, ?, 1)');
+        for (const v of verses) ins.run(newUserId, v.id);
+      }
+
+      if (role === 'parent' && validLinkedIds.length > 0) {
+        const insLink = db.prepare('INSERT OR IGNORE INTO parent_quizzer_links (parent_id, quizzer_id) VALUES (?, ?)');
+        for (const qid of validLinkedIds) insLink.run(newUserId, qid);
+      }
+
+      db.prepare(`
+        INSERT INTO auth_sessions (token, user_id, expires_at)
+        VALUES (?, ?, datetime('now', '+30 days'))
+      `).run(token, newUserId);
+    });
+    tx();
+
+    const createdRow = db.prepare('SELECT * FROM users WHERE id = ?').get(newUserId);
+    res.status(201).json({ token, user: hydrateUser(createdRow) });
+  });
+
+  router.post('/auth/login', (req, res) => {
+    const { username, password } = req.body || {};
+    if (!username || !password) {
+      return res.status(400).json({ error: 'Username and password are required.' });
+    }
+    const userRow = db.prepare(`
+      SELECT * FROM users WHERE LOWER(username) = LOWER(?)
+    `).get(String(username).trim());
+
+    if (!userRow || !verifyPassword(password, userRow.password_hash, userRow.password_salt)) {
+      return res.status(401).json({ error: 'Invalid username or password.' });
+    }
+
+    const token = generateSessionToken();
+    db.prepare(`
+      INSERT INTO auth_sessions (token, user_id, expires_at)
+      VALUES (?, ?, datetime('now', '+30 days'))
+    `).run(token, userRow.id);
+
+    res.json({ token, user: hydrateUser(userRow) });
+  });
+
+  router.get('/auth/me', requireAuth, (req, res) => {
+    res.json(req.user);
+  });
+
+  router.post('/auth/logout', requireAuth, (req, res) => {
+    db.prepare('DELETE FROM auth_sessions WHERE token = ?').run(req.authToken);
+    res.json({ ok: true });
+  });
+
+  router.post('/auth/change-password', requireAuth, (req, res) => {
+    const { currentPassword, newPassword } = req.body || {};
+    if (!currentPassword || !newPassword || String(newPassword).length < 4) {
+      return res.status(400).json({ error: 'Provide current password and a new password of at least 4 characters.' });
+    }
+    const fullRow = db.prepare('SELECT * FROM users WHERE id = ?').get(req.user.id);
+    if (!fullRow || !verifyPassword(currentPassword, fullRow.password_hash, fullRow.password_salt)) {
+      return res.status(401).json({ error: 'Current password is incorrect.' });
+    }
+    const { hash, salt } = hashPassword(newPassword);
+    db.prepare('UPDATE users SET password_hash = ?, password_salt = ? WHERE id = ?').run(hash, salt, req.user.id);
+    res.json({ ok: true, message: 'Password updated successfully.' });
+  });
+
+  // All routes below require valid Bearer token (or ?token= for downloads)
+  router.use(requireAuth);
+
+  // =========================================================================
+  // TEAM SETTINGS & INVITE CODES (Scoped to req.user.team_id)
+  // =========================================================================
+  router.get('/team', (req, res) => {
+    const teamRow = db.prepare('SELECT * FROM teams WHERE id = ?').get(req.user.team_id);
+    if (!teamRow) return res.status(404).json({ error: 'Team not found' });
+    res.json(hydrateTeamForRole(teamRow, req.user.role));
+  });
+
+  router.patch('/team', requireRole('coach'), (req, res) => {
+    const { name, active_divisions } = req.body || {};
+    const existing = db.prepare('SELECT * FROM teams WHERE id = ?').get(req.user.team_id);
+    if (!existing) return res.status(404).json({ error: 'Team not found' });
+
+    const nextName = name && String(name).trim() ? String(name).trim() : existing.name;
+    let nextDivs = JSON.parse(existing.active_divisions_json || '["Beginner","Junior","Intermediate","Senior"]');
+    if (Array.isArray(active_divisions)) {
+      const filtered = active_divisions.filter((d) => ALL_DIVISIONS.includes(d));
+      if (filtered.length === 0) {
+        return res.status(400).json({ error: 'At least one active division must remain selected.' });
+      }
+      nextDivs = filtered;
+    }
+
+    db.prepare('UPDATE teams SET name = ?, active_divisions_json = ? WHERE id = ?').run(
+      nextName,
+      JSON.stringify(nextDivs),
+      existing.id
+    );
+    const updated = hydrateTeamForRole(db.prepare('SELECT * FROM teams WHERE id = ?').get(existing.id), 'coach');
+    io.to(`team:${existing.id}`).emit('team:updated', updated);
+    res.json(updated);
+  });
+
+  router.post('/team/rotate-codes', requireRole('coach'), (req, res) => {
+    const { rotateJoin = true, rotateCoach = false } = req.body || {};
+    const existing = db.prepare('SELECT * FROM teams WHERE id = ?').get(req.user.team_id);
+    if (!existing) return res.status(404).json({ error: 'Team not found' });
+
+    const initials = existing.name
+      .split(/\s+/)
+      .map((w) => w[0])
+      .join('')
+      .toUpperCase()
+      .replace(/[^A-Z0-9]/g, '')
+      .slice(0, 4) || 'TEAM';
+
+    const nextJoin = rotateJoin ? generateTeamCode(initials) : existing.join_code;
+    const nextCoach = rotateCoach ? generateTeamCode('COACH') : existing.coach_code;
+
+    db.prepare('UPDATE teams SET join_code = ?, coach_code = ? WHERE id = ?').run(nextJoin, nextCoach, existing.id);
+    res.json(hydrateTeamForRole(db.prepare('SELECT * FROM teams WHERE id = ?').get(existing.id), 'coach'));
+  });
+
+  // =========================================================================
+  // FLEET STANDARDS: Export Backup, Import Backup, Reset (Coach Only)
+  // =========================================================================
+  router.get('/export-backup', requireRole('coach'), (req, res) => {
+    const snapshot = exportFullSnapshot();
+    const dateStr = new Date().toISOString().slice(0, 10);
+    res.setHeader('Content-Type', 'application/json');
+    res.setHeader('Content-Disposition', `attachment; filename="quizout_hub_backup_${dateStr}.json"`);
+    res.send(JSON.stringify(snapshot, null, 2));
+  });
+
+  router.post('/import-backup', requireRole('coach'), (req, res) => {
+    try {
+      importFullSnapshot(req.body);
+      io.emit('data:reloaded');
+      res.json({ ok: true, message: 'Backup restored successfully.' });
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  router.post('/reset', requireRole('coach'), (req, res) => {
+    try {
+      writeAtomicBackupJson();
+      seedDatabase(true);
+      io.emit('data:reloaded');
+      res.json({ ok: true, message: 'Database reset to default seed data.' });
+    } catch (err) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  // =========================================================================
+  // USERS & COACH ACCOUNT MANAGEMENT (Strictly Scoped to req.user.team_id)
+  // =========================================================================
+  router.get('/users', (req, res) => {
+    const all = db.prepare(`
+      SELECT * FROM users
+      WHERE team_id = ?
+      ORDER BY CASE role WHEN 'coach' THEN 1 WHEN 'parent' THEN 2 ELSE 3 END, id ASC
+    `).all(req.user.team_id).map(hydrateUser);
+
+    if (req.user.role === 'coach') {
+      return res.json(all);
+    }
+    if (req.user.role === 'parent') {
+      // Parents see themselves, all team quizzers (so they can link multiple kids), coaches, and fellow parents
+      return res.json(all);
+    }
+    // Quizzer sees quizzers + coaches on their team
+    return res.json(all.filter((u) => u.role === 'quizzer' || u.role === 'coach'));
+  });
+
+  router.post('/users', requireRole('coach'), (req, res) => {
+    const {
+      name,
+      username,
+      password,
+      role,
+      division = 'Intermediate',
+      linked_quizzer_id = null,
+      linked_quizzer_ids = [],
+      avatar_color = '#6366f1'
+    } = req.body || {};
+
+    if (!name || !username || !password || !['quizzer', 'parent', 'coach'].includes(role)) {
+      return res.status(400).json({ error: 'Name, username, password, and valid role are required.' });
+    }
+    if (String(password).length < 4) {
+      return res.status(400).json({ error: 'Password must be at least 4 characters.' });
+    }
+
+    const cleanUsername = String(username).trim().toLowerCase().replace(/[^a-z0-9_.-]/g, '');
+    if (!cleanUsername) {
+      return res.status(400).json({ error: 'Username must contain letters or numbers.' });
+    }
+
+    const existing = db.prepare('SELECT id FROM users WHERE LOWER(username) = LOWER(?)').get(cleanUsername);
+    if (existing) {
+      return res.status(409).json({ error: `Username "${cleanUsername}" is already taken.` });
+    }
+
+    const teamQuizzerIds = new Set(
+      db.prepare("SELECT id FROM users WHERE team_id = ? AND role = 'quizzer'").all(req.user.team_id).map((r) => r.id)
+    );
+    let validLinkedIds = [];
+    if (role === 'parent') {
+      const incomingIds = Array.isArray(linked_quizzer_ids) && linked_quizzer_ids.length > 0
+        ? linked_quizzer_ids
+        : (linked_quizzer_id ? [linked_quizzer_id] : []);
+      validLinkedIds = [...new Set(incomingIds.map(Number).filter((id) => teamQuizzerIds.has(id)))];
+    }
+
+    const { hash, salt } = hashPassword(password);
+    const id = db.prepare(`
+      INSERT INTO users (team_id, name, username, password_hash, password_salt, role, linked_quizzer_id, division, avatar_color)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      req.user.team_id,
+      String(name).trim(),
+      cleanUsername,
+      hash,
+      salt,
+      role,
+      validLinkedIds[0] || null,
+      division,
+      avatar_color
+    ).lastInsertRowid;
+
+    if (role === 'quizzer') {
+      const verses = db.prepare('SELECT id FROM verses').all();
+      const ins = db.prepare('INSERT OR IGNORE INTO quizzer_progress (quizzer_id, verse_id, mastery_level) VALUES (?, ?, 1)');
+      const tx = db.transaction(() => {
+        for (const v of verses) ins.run(id, v.id);
+      });
+      tx();
+    }
+
+    if (role === 'parent' && validLinkedIds.length > 0) {
+      const insLink = db.prepare('INSERT OR IGNORE INTO parent_quizzer_links (parent_id, quizzer_id) VALUES (?, ?)');
+      for (const qid of validLinkedIds) insLink.run(id, qid);
+    }
+
+    const created = db.prepare('SELECT * FROM users WHERE id = ?').get(id);
+    res.status(201).json(hydrateUser(created));
+  });
+
+  router.put('/users/:id/linked-quizzers', (req, res) => {
+    const targetId = Number(req.params.id);
+    const targetUser = db.prepare('SELECT * FROM users WHERE id = ?').get(targetId);
+    if (!targetUser || targetUser.team_id !== req.user.team_id) {
+      return res.status(404).json({ error: 'User not found on your team.' });
+    }
+    if (req.user.role !== 'coach' && !(req.user.role === 'parent' && targetId === req.user.id)) {
+      return res.status(403).json({ error: 'Forbidden' });
+    }
+
+    const { quizzer_ids = [] } = req.body || {};
+    const teamQuizzerIds = new Set(
+      db.prepare("SELECT id FROM users WHERE team_id = ? AND role = 'quizzer'").all(req.user.team_id).map((r) => r.id)
+    );
+    const validIds = [...new Set((Array.isArray(quizzer_ids) ? quizzer_ids : []).map(Number).filter((id) => teamQuizzerIds.has(id)))];
+
+    const tx = db.transaction(() => {
+      db.prepare('DELETE FROM parent_quizzer_links WHERE parent_id = ?').run(targetId);
+      const ins = db.prepare('INSERT OR IGNORE INTO parent_quizzer_links (parent_id, quizzer_id) VALUES (?, ?)');
+      for (const qid of validIds) {
+        ins.run(targetId, qid);
+      }
+      db.prepare('UPDATE users SET linked_quizzer_id = ? WHERE id = ?').run(validIds[0] || null, targetId);
+    });
+    tx();
+
+    const updated = db.prepare('SELECT * FROM users WHERE id = ?').get(targetId);
+    res.json(hydrateUser(updated));
+  });
+
+  router.patch('/users/:id/password', requireRole('coach'), (req, res) => {
+    const { newPassword } = req.body || {};
+    if (!newPassword || String(newPassword).length < 4) {
+      return res.status(400).json({ error: 'New password must be at least 4 characters.' });
+    }
+    const target = db.prepare('SELECT id, team_id FROM users WHERE id = ?').get(req.params.id);
+    if (!target || target.team_id !== req.user.team_id) {
+      return res.status(404).json({ error: 'User not found on your team.' });
+    }
+    const { hash, salt } = hashPassword(newPassword);
+    db.prepare('UPDATE users SET password_hash = ?, password_salt = ? WHERE id = ?').run(hash, salt, req.params.id);
+    res.json({ ok: true });
+  });
+
+  router.delete('/users/:id', requireRole('coach'), (req, res) => {
+    const targetId = Number(req.params.id);
+    if (targetId === req.user.id) {
+      return res.status(400).json({ error: 'You cannot delete your own logged-in coach account.' });
+    }
+    const target = db.prepare('SELECT id, team_id FROM users WHERE id = ?').get(targetId);
+    if (!target || target.team_id !== req.user.team_id) {
+      return res.status(404).json({ error: 'User not found on your team.' });
+    }
+    db.prepare('DELETE FROM users WHERE id = ?').run(targetId);
+    res.json({ ok: true });
+  });
+
+  router.patch('/users/:id/settings', (req, res) => {
+    const targetId = Number(req.params.id);
+    const existing = db.prepare('SELECT * FROM users WHERE id = ?').get(targetId);
+    if (!existing || existing.team_id !== req.user.team_id) {
+      return res.status(404).json({ error: 'User not found' });
+    }
+    if (req.user.role !== 'coach' && targetId !== req.user.id) {
+      return res.status(403).json({ error: 'Cannot modify another user\'s settings.' });
+    }
+    const { notification_webhook_url, push_subscription_json, linked_quizzer_id } = req.body;
+
+    db.prepare(`
+      UPDATE users
+      SET notification_webhook_url = ?,
+          push_subscription_json = ?,
+          linked_quizzer_id = ?
+      WHERE id = ?
+    `).run(
+      notification_webhook_url !== undefined ? notification_webhook_url : existing.notification_webhook_url,
+      push_subscription_json !== undefined ? push_subscription_json : existing.push_subscription_json,
+      req.user.role === 'coach' && linked_quizzer_id !== undefined ? linked_quizzer_id : existing.linked_quizzer_id,
+      targetId
+    );
+    const updated = db.prepare('SELECT * FROM users WHERE id = ?').get(targetId);
+    res.json(hydrateUser(updated));
+  });
+
+  router.post('/push/subscribe', (req, res) => {
+    const { userId, subscription } = req.body || {};
+    const targetId = userId ? Number(userId) : req.user.id;
+    if (req.user.role !== 'coach' && targetId !== req.user.id) {
+      return res.status(403).json({ error: 'Forbidden' });
+    }
+    db.prepare('UPDATE users SET push_subscription_json = ? WHERE id = ?').run(
+      subscription ? JSON.stringify(subscription) : null,
+      targetId
+    );
+    res.json({ ok: true, enabled: Boolean(subscription) });
+  });
+
+  // =========================================================================
+  // VERSES, CONTEXT-FIRST PASS, MATERIAL IMPORTER & QUICK REFERENCE
+  // =========================================================================
+  router.get('/verses', (req, res) => {
+    const { chapter, division, search } = req.query;
+    let sql = 'SELECT * FROM verses WHERE 1=1';
+    const params = [];
+    if (chapter && chapter !== 'all') {
+      sql += ' AND chapter = ?';
+      params.push(Number(chapter));
+    }
+    if (division && division !== 'All') {
+      sql += " AND (division_tag = ? OR division_tag = 'All')";
+      params.push(division);
+    }
+    if (search) {
+      sql += " AND (text LIKE ? OR book LIKE ? OR CAST(chapter AS TEXT) || ':' || CAST(verse AS TEXT) LIKE ?)";
+      const like = `%${search}%`;
+      params.push(like, like, like);
+    }
+    sql += ' ORDER BY book ASC, chapter ASC, verse ASC';
+    const rows = db.prepare(sql).all(...params).map((r) => ({
+      ...r,
+      unique_words: JSON.parse(r.unique_words || '[]'),
+      reference: `${r.book} ${r.chapter}:${r.verse}`
+    }));
+    res.json(rows);
+  });
+
+  router.get('/verses/:id/context', (req, res) => {
+    const verseId = Number(req.params.id);
+    const target = db.prepare('SELECT * FROM verses WHERE id = ?').get(verseId);
+    if (!target) return res.status(404).json({ error: 'Verse not found' });
+
+    const saved = db.prepare('SELECT * FROM verse_context_notes WHERE verse_id = ?').get(verseId);
+    const allVerses = db.prepare('SELECT * FROM verses ORDER BY book, chapter, verse').all();
+    const getContentWords = (txt) =>
+      tokenize(txt).map((w) => w.toLowerCase()).filter((w) => w.length >= 3 && !CONTEXT_STOP_WORDS.has(w));
+    const getBigrams = (toks) => {
+      const bigrams = new Set();
+      for (let i = 0; i < toks.length - 1; i++) bigrams.add(`${toks[i]} ${toks[i + 1]}`);
+      return bigrams;
+    };
+
+    const targetTokens = getContentWords(target.text);
+    const targetSet = new Set(targetTokens);
+    const targetBigrams = getBigrams(targetTokens);
+
+    const intraCounts = {};
+    for (const t of targetTokens) intraCounts[t] = (intraCounts[t] || 0) + 1;
+    const repeatedInVerse = Object.entries(intraCounts)
+      .filter(([, count]) => count >= 2)
+      .map(([word, count]) => ({ word, count }));
+
+    const similarVerses = [];
+    for (const other of allVerses) {
+      if (other.id === target.id) continue;
+      const otherTokens = getContentWords(other.text);
+      const otherSet = new Set(otherTokens);
+      const otherBigrams = getBigrams(otherTokens);
+
+      const sharedWords = [...targetSet].filter((w) => otherSet.has(w));
+      const sharedPhrases = [...targetBigrams].filter((b) => otherBigrams.has(b));
+      const score = sharedWords.length + sharedPhrases.length * 2;
+      if (sharedWords.length >= 2 || sharedPhrases.length >= 1) {
+        similarVerses.push({
+          verse_id: other.id,
+          reference: `${other.book} ${other.chapter}:${other.verse}`,
+          text: other.text,
+          sharedWords,
+          sharedPhrases,
+          score
+        });
+      }
+    }
+    similarVerses.sort((a, b) => b.score - a.score);
+
+    const qr = extractQuickReference([target]);
+    const autoNotes = {
+      verse_id: verseId,
+      who_text: qr.people.map((p) => p.item).join(', ') || 'Identify who is speaking or acting in this passage.',
+      what_text: 'Summarize the core action, command, or promise in one short phrase.',
+      where_text: qr.places.map((p) => p.item).join(', ') || `Acts Chapter ${target.chapter} setting`,
+      when_text: `Timeline position: Acts ${target.chapter}:${target.verse}`,
+      why_text: 'Connect why this verse sits right here in the chapter flow.',
+      hooks_text: repeatedInVerse.length
+        ? `Repeated words inside verse: ${repeatedInVerse.map((r) => `${r.word} (${r.count}x)`).join(', ')}`
+        : ''
+    };
+
+    res.json({
+      verse: { ...target, reference: `${target.book} ${target.chapter}:${target.verse}` },
+      notes: saved || autoNotes,
+      isSaved: Boolean(saved),
+      repeatedInVerse,
+      similarVerses: similarVerses.slice(0, 4)
+    });
+  });
+
+  router.put('/verses/:id/context', (req, res) => {
+    const verseId = Number(req.params.id);
+    const { who_text = '', what_text = '', where_text = '', when_text = '', why_text = '', hooks_text = '' } = req.body || {};
+    db.prepare(`
+      INSERT INTO verse_context_notes (verse_id, who_text, what_text, where_text, when_text, why_text, hooks_text, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, datetime('now'))
+      ON CONFLICT(verse_id) DO UPDATE SET
+        who_text = excluded.who_text,
+        what_text = excluded.what_text,
+        where_text = excluded.where_text,
+        when_text = excluded.when_text,
+        why_text = excluded.why_text,
+        hooks_text = excluded.hooks_text,
+        updated_at = datetime('now')
+    `).run(verseId, who_text, what_text, where_text, when_text, why_text, hooks_text);
+
+    res.json(db.prepare('SELECT * FROM verse_context_notes WHERE verse_id = ?').get(verseId));
+  });
+
+  router.post('/verses', requireRole('coach'), (req, res) => {
+    const { book, chapter, verse, text, division_tag = 'All' } = req.body;
+    if (!book || !chapter || !verse || !text) {
+      return res.status(400).json({ error: 'book, chapter, verse, and text are required' });
+    }
+    try {
+      db.prepare(`
+        INSERT INTO verses (book, chapter, verse, text, division_tag)
+        VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT(book, chapter, verse) DO UPDATE SET text = excluded.text, division_tag = excluded.division_tag
+      `).run(book.trim(), Number(chapter), Number(verse), text.trim(), division_tag);
+      recalculateUniqueWords();
+      const created = db.prepare('SELECT * FROM verses WHERE book = ? AND chapter = ? AND verse = ?').get(book.trim(), Number(chapter), Number(verse));
+      res.status(201).json({ ...created, unique_words: JSON.parse(created.unique_words || '[]') });
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  router.post('/verses/import', requireRole('coach'), (req, res) => {
+    const { verses: incoming, replaceExisting = false } = req.body;
+    if (!Array.isArray(incoming) || incoming.length === 0) {
+      return res.status(400).json({ error: 'Provide a non-empty verses array' });
+    }
+    try {
+      writeAtomicBackupJson();
+      const insert = db.prepare(`
+        INSERT INTO verses (book, chapter, verse, text, division_tag)
+        VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT(book, chapter, verse) DO UPDATE SET
+          text = excluded.text,
+          division_tag = excluded.division_tag
+      `);
+      let importedCount = 0;
+      const tx = db.transaction(() => {
+        if (replaceExisting) db.exec('DELETE FROM verses');
+        for (const v of incoming) {
+          if (!v.book || !v.chapter || !v.verse || !v.text) continue;
+          insert.run(
+            String(v.book).trim(),
+            Number(v.chapter),
+            Number(v.verse),
+            String(v.text).trim(),
+            v.division_tag ? String(v.division_tag).trim() : 'All'
+          );
+          importedCount++;
+        }
+      });
+      tx();
+      recalculateUniqueWords();
+
+      const quizzers = db.prepare("SELECT id FROM users WHERE role = 'quizzer'").all();
+      const allVerses = db.prepare('SELECT id FROM verses').all();
+      const ensureProg = db.prepare(
+        'INSERT OR IGNORE INTO quizzer_progress (quizzer_id, verse_id, mastery_level) VALUES (?, ?, 1)'
+      );
+      const progTx = db.transaction(() => {
+        for (const q of quizzers) {
+          for (const v of allVerses) ensureProg.run(q.id, v.id);
+        }
+      });
+      progTx();
+
+      io.emit('verses:updated');
+      res.json({ ok: true, importedCount });
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  router.delete('/verses/:id', requireRole('coach'), (req, res) => {
+    db.prepare('DELETE FROM verses WHERE id = ?').run(req.params.id);
+    recalculateUniqueWords();
+    io.emit('verses:updated');
+    res.json({ ok: true });
+  });
+
+  router.get('/quick-reference', (req, res) => {
+    const verses = db.prepare('SELECT * FROM verses ORDER BY book, chapter, verse').all();
+    res.json(extractQuickReference(verses));
+  });
+
+  // =========================================================================
+  // QUIZZER PROGRESS (Levels 1–4) & COACH TEAM MATRIX (Team + Multi-Kid Scoped)
+  // =========================================================================
+  router.get('/progress/:quizzerId', (req, res) => {
+    const quizzerId = Number(req.params.quizzerId);
+    const targetQuizzer = db.prepare('SELECT id, team_id FROM users WHERE id = ?').get(quizzerId);
+    if (!targetQuizzer || targetQuizzer.team_id !== req.user.team_id) {
+      return res.status(403).json({ error: 'Quizzer not found on your team.' });
+    }
+    if (req.user.role === 'quizzer' && quizzerId !== req.user.id) {
+      return res.status(403).json({ error: 'Quizzers can only view their own progress.' });
+    }
+    if (req.user.role === 'parent' && !isParentLinkedTo(req.user.id, quizzerId)) {
+      return res.status(403).json({ error: 'Parents can only view their linked quizzers.' });
+    }
+
+    const rows = db.prepare(`
+      SELECT
+        v.id AS verse_id, v.book, v.chapter, v.verse, v.text, v.unique_words, v.division_tag,
+        COALESCE(p.mastery_level, 1) AS mastery_level,
+        COALESCE(p.correct_streak, 0) AS correct_streak,
+        COALESCE(p.total_correct, 0) AS total_correct,
+        COALESCE(p.total_errors, 0) AS total_errors,
+        p.last_quizzed_at,
+        p.updated_at
+      FROM verses v
+      LEFT JOIN quizzer_progress p ON p.verse_id = v.id AND p.quizzer_id = ?
+      ORDER BY v.book ASC, v.chapter ASC, v.verse ASC
+    `).all(quizzerId).map((r) => ({
+      ...r,
+      reference: `${r.book} ${r.chapter}:${r.verse}`,
+      unique_words: JSON.parse(r.unique_words || '[]')
+    }));
+    res.json(rows);
+  });
+
+  router.post('/progress/update', (req, res) => {
+    const { quizzer_id, verse_id, mastery_level, self_grade } = req.body;
+    const targetQuizzerId = Number(quizzer_id);
+    if (!targetQuizzerId || !verse_id) {
+      return res.status(400).json({ error: 'quizzer_id and verse_id are required' });
+    }
+    const targetQuizzer = db.prepare('SELECT id, team_id FROM users WHERE id = ?').get(targetQuizzerId);
+    if (!targetQuizzer || targetQuizzer.team_id !== req.user.team_id) {
+      return res.status(403).json({ error: 'Quizzer not found on your team.' });
+    }
+    if (req.user.role === 'quizzer' && targetQuizzerId !== req.user.id) {
+      return res.status(403).json({ error: 'Cannot modify another quizzer\'s progress.' });
+    }
+    if (req.user.role === 'parent' && !isParentLinkedTo(req.user.id, targetQuizzerId)) {
+      return res.status(403).json({ error: 'Cannot modify an unlinked quizzer.' });
+    }
+
+    const existing = db.prepare(
+      'SELECT * FROM quizzer_progress WHERE quizzer_id = ? AND verse_id = ?'
+    ).get(targetQuizzerId, verse_id);
+
+    const prevLevel = existing ? existing.mastery_level : 1;
+    let newLevel = mastery_level ? Math.max(1, Math.min(4, Number(mastery_level))) : prevLevel;
+    let streak = existing ? existing.correct_streak : 0;
+    let totalCorrect = existing ? existing.total_correct : 0;
+    let totalErrors = existing ? existing.total_errors : 0;
+
+    if (self_grade === 'got_it') {
+      totalCorrect += 1;
+      streak += 1;
+      newLevel = prevLevel < 3 ? 3 : (streak >= 2 ? 4 : prevLevel);
+    } else if (self_grade === 'missed') {
+      totalErrors += 1;
+      streak = 0;
+      newLevel = prevLevel > 2 ? 2 : 1;
+    } else if (self_grade === 'reviewed') {
+      totalCorrect += 1;
+      newLevel = prevLevel < 2 ? 2 : prevLevel;
+    }
+
+    db.prepare(`
+      INSERT INTO quizzer_progress (quizzer_id, verse_id, mastery_level, correct_streak, total_correct, total_errors, last_quizzed_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, datetime('now'), datetime('now'))
+      ON CONFLICT(quizzer_id, verse_id) DO UPDATE SET
+        mastery_level = excluded.mastery_level,
+        correct_streak = excluded.correct_streak,
+        total_correct = excluded.total_correct,
+        total_errors = excluded.total_errors,
+        last_quizzed_at = datetime('now'),
+        updated_at = datetime('now')
+    `).run(targetQuizzerId, verse_id, newLevel, streak, totalCorrect, totalErrors);
+
+    const verse = db.prepare('SELECT book, chapter, verse FROM verses WHERE id = ?').get(verse_id);
+    const verseRef = verse ? `${verse.book} ${verse.chapter}:${verse.verse}` : `Verse #${verse_id}`;
+
+    if (newLevel >= 3) {
+      autoCompleteTodayAssignment(targetQuizzerId, verse_id, req.user.team_id);
+    }
+
+    io.to(`team:${req.user.team_id}`).emit('progress:updated', { quizzer_id: targetQuizzerId, verse_id, prevLevel, newLevel, verseRef });
+    res.json({ ok: true, prevLevel, newLevel, correct_streak: streak, verseRef });
+  });
+
+  router.get('/team-matrix', requireRole('coach'), (req, res) => {
+    const quizzers = db.prepare(
+      "SELECT id, name, username, division, avatar_color FROM users WHERE team_id = ? AND role = 'quizzer' ORDER BY name"
+    ).all(req.user.team_id);
+    const verses = db.prepare('SELECT id, book, chapter, verse FROM verses ORDER BY book, chapter, verse').all();
+    const progressRows = db.prepare('SELECT * FROM quizzer_progress').all();
+    const progMap = new Map();
+    for (const p of progressRows) {
+      progMap.set(`${p.quizzer_id}:${p.verse_id}`, p);
+    }
+
+    const matrix = quizzers.map((q) => {
+      const counts = { 1: 0, 2: 0, 3: 0, 4: 0 };
+      const byChapter = {};
+      for (const v of verses) {
+        const p = progMap.get(`${q.id}:${v.id}`);
+        const lvl = p ? p.mastery_level : 1;
+        counts[lvl]++;
+        const chKey = `${v.book} ${v.chapter}`;
+        if (!byChapter[chKey]) byChapter[chKey] = { total: 0, sum: 0, level4: 0 };
+        byChapter[chKey].total++;
+        byChapter[chKey].sum += lvl;
+        if (lvl === 4) byChapter[chKey].level4++;
+      }
+      const total = verses.length || 1;
+      const readinessPct = Math.round(((counts[3] * 0.7 + counts[4]) / total) * 100);
+      return {
+        ...q,
+        counts,
+        totalVerses: verses.length,
+        readinessPct,
+        byChapter
+      };
+    });
+
+    res.json({ quizzers: matrix, totalVerses: verses.length });
+  });
+
+  // =========================================================================
+  // REVIEW GAMES (Verse Rush, Verse Climb, Beat the Clock, Verse Snake)
+  // =========================================================================
+  function creditReviewedVerses(quizzerId, verseIds, teamId) {
+    if (!quizzerId || !Array.isArray(verseIds) || verseIds.length === 0) return;
+    const uniqueIds = [...new Set(verseIds.map(Number).filter(Boolean))];
+    const sel = db.prepare('SELECT mastery_level, total_correct FROM quizzer_progress WHERE quizzer_id = ? AND verse_id = ?');
+    const upsert = db.prepare(`
+      INSERT INTO quizzer_progress (quizzer_id, verse_id, mastery_level, total_correct, last_quizzed_at, updated_at)
+      VALUES (?, ?, ?, ?, datetime('now'), datetime('now'))
+      ON CONFLICT(quizzer_id, verse_id) DO UPDATE SET
+        mastery_level = excluded.mastery_level,
+        total_correct = excluded.total_correct,
+        last_quizzed_at = datetime('now'),
+        updated_at = datetime('now')
+    `);
+    for (const vid of uniqueIds) {
+      const existing = sel.get(quizzerId, vid);
+      const curLvl = existing ? existing.mastery_level : 1;
+      const nextLvl = curLvl < 2 ? 2 : curLvl;
+      const nextCorrect = (existing ? existing.total_correct : 0) + 1;
+      upsert.run(quizzerId, vid, nextLvl, nextCorrect);
+    }
+    io.to(`team:${teamId}`).emit('progress:updated', { quizzer_id: quizzerId });
+  }
+
+  router.get('/games/summary', (req, res) => {
+    const userId = req.user.id;
+    const targetQuizzerId = getTargetQuizzerId(req);
+
+    const bestRows = db.prepare(`
+      SELECT game_type, MAX(score) AS best_score, MAX(max_streak) AS best_streak, COUNT(*) AS plays
+      FROM game_scores
+      WHERE user_id = ?
+      GROUP BY game_type
+    `).all(userId);
+    const bestByGame = {};
+    for (const r of bestRows) bestByGame[r.game_type] = r;
+
+    const recentScores = db.prepare(`
+      SELECT * FROM game_scores
+      WHERE user_id = ?
+      ORDER BY played_at DESC, id DESC
+      LIMIT 10
+    `).all(userId);
+
+    const climbStops = db.prepare('SELECT * FROM verse_climb_progress WHERE user_id = ?').all(userId);
+    const totalClimbStars = climbStops.reduce((acc, s) => acc + (s.stars || 0), 0);
+
+    let reviewedToday = 0;
+    let reachedVersesCount = 0;
+    if (targetQuizzerId) {
+      reviewedToday = db.prepare(`
+        SELECT COUNT(*) AS c FROM quizzer_progress
+        WHERE quizzer_id = ? AND date(last_quizzed_at) = date('now')
+      `).get(targetQuizzerId).c;
+      reachedVersesCount = db.prepare(`
+        SELECT COUNT(*) AS c FROM quizzer_progress
+        WHERE quizzer_id = ? AND mastery_level >= 2
+      `).get(targetQuizzerId).c;
+    }
+
+    res.json({
+      bestByGame,
+      recentScores,
+      climbStops,
+      totalClimbStars,
+      reviewedToday,
+      reachedVersesCount
+    });
+  });
+
+  router.post('/games/score', (req, res) => {
+    const {
+      game_type,
+      score = 0,
+      verses_completed = 0,
+      max_streak = 0,
+      accuracy_pct = 100,
+      reviewed_verse_ids = []
+    } = req.body || {};
+
+    if (!['rush', 'climb', 'clock', 'snake'].includes(game_type)) {
+      return res.status(400).json({ error: 'Invalid game_type' });
+    }
+
+    const targetQuizzerId = getTargetQuizzerId(req);
+    let insertedId = null;
+
+    const tx = db.transaction(() => {
+      insertedId = db.prepare(`
+        INSERT INTO game_scores (user_id, game_type, score, verses_completed, max_streak, accuracy_pct)
+        VALUES (?, ?, ?, ?, ?, ?)
+      `).run(
+        req.user.id,
+        game_type,
+        Number(score) || 0,
+        Number(verses_completed) || 0,
+        Number(max_streak) || 0,
+        Number(accuracy_pct) || 100
+      ).lastInsertRowid;
+
+      creditReviewedVerses(targetQuizzerId, reviewed_verse_ids, req.user.team_id);
+    });
+    tx();
+
+    res.status(201).json({ ok: true, id: Number(insertedId) });
+  });
+
+  router.post('/games/climb/stop', (req, res) => {
+    const { stop_key, stars = 1, score = 0, reviewed_verse_ids = [] } = req.body || {};
+    if (!stop_key) return res.status(400).json({ error: 'stop_key is required' });
+
+    const clampedStars = Math.max(0, Math.min(3, Number(stars) || 0));
+    const targetQuizzerId = getTargetQuizzerId(req);
+
+    const tx = db.transaction(() => {
+      db.prepare(`
+        INSERT INTO verse_climb_progress (user_id, stop_key, stars, best_score, updated_at)
+        VALUES (?, ?, ?, ?, datetime('now'))
+        ON CONFLICT(user_id, stop_key) DO UPDATE SET
+          stars = MAX(verse_climb_progress.stars, excluded.stars),
+          best_score = MAX(verse_climb_progress.best_score, excluded.best_score),
+          updated_at = datetime('now')
+      `).run(req.user.id, String(stop_key), clampedStars, Number(score) || 0);
+
+      creditReviewedVerses(targetQuizzerId, reviewed_verse_ids, req.user.team_id);
+    });
+    tx();
+
+    const climbStops = db.prepare('SELECT * FROM verse_climb_progress WHERE user_id = ?').all(req.user.id);
+    res.json({ ok: true, climbStops });
+  });
+
+  // =========================================================================
+  // WEEKLY STUDY GOALS (Scoped to req.user.team_id)
+  // =========================================================================
+  router.get('/goals', (req, res) => {
+    res.json(db.prepare('SELECT * FROM weekly_goals WHERE team_id = ? ORDER BY due_date ASC').all(req.user.team_id));
+  });
+
+  router.post('/goals', requireRole('coach'), (req, res) => {
+    const { title, verse_range, target_level = 3, due_date } = req.body;
+    if (!title || !verse_range || !due_date) {
+      return res.status(400).json({ error: 'title, verse_range, and due_date are required' });
+    }
+    const id = db.prepare(
+      'INSERT INTO weekly_goals (team_id, title, verse_range, target_level, due_date, assigned_by) VALUES (?, ?, ?, ?, ?, ?)'
+    ).run(req.user.team_id, title, verse_range, Number(target_level), due_date, req.user.name).lastInsertRowid;
+    const goal = db.prepare('SELECT * FROM weekly_goals WHERE id = ?').get(id);
+    io.to(`team:${req.user.team_id}`).emit('goals:updated');
+    res.status(201).json(goal);
+  });
+
+  router.delete('/goals/:id', requireRole('coach'), (req, res) => {
+    db.prepare('DELETE FROM weekly_goals WHERE id = ? AND team_id = ?').run(req.params.id, req.user.team_id);
+    io.to(`team:${req.user.team_id}`).emit('goals:updated');
+    res.json({ ok: true });
+  });
+
+  // =========================================================================
+  // DIVISION PRESETS & MOCK QUIZ SIMULATOR (Scoped to req.user.team_id)
+  // =========================================================================
+  router.get('/division-presets', (req, res) => {
+    res.json(db.prepare('SELECT * FROM division_presets').all());
+  });
+
+  router.put('/division-presets/:id', requireRole('coach'), (req, res) => {
+    const p = req.body;
+    db.prepare(`
+      UPDATE division_presets SET
+        question_count = ?, points_correct = ?, points_error = ?,
+        team_error_threshold = ?, foul_penalty = ?, foul_threshold = ?,
+        quiz_out_correct = ?, error_out_errors = ?,
+        third_quizzer_bonus = ?, fourth_quizzer_bonus = ?, fifth_quizzer_bonus = ?,
+        answer_timer_sec = ?, jump_timer_sec = ?, timeouts_per_team = ?, timeout_duration_sec = ?
+      WHERE id = ?
+    `).run(
+      Number(p.question_count), Number(p.points_correct), Number(p.points_error),
+      Number(p.team_error_threshold), Number(p.foul_penalty), Number(p.foul_threshold),
+      Number(p.quiz_out_correct), Number(p.error_out_errors),
+      Number(p.third_quizzer_bonus), Number(p.fourth_quizzer_bonus), Number(p.fifth_quizzer_bonus),
+      Number(p.answer_timer_sec), Number(p.jump_timer_sec), Number(p.timeouts_per_team), Number(p.timeout_duration_sec),
+      req.params.id
+    );
+    res.json(db.prepare('SELECT * FROM division_presets WHERE id = ?').get(req.params.id));
+  });
+
+  function hydrateMatch(matchRow) {
+    if (!matchRow) return null;
+    const events = db.prepare(`
+      SELECT e.*, v.book, v.chapter, v.verse
+      FROM match_events e
+      LEFT JOIN verses v ON e.verse_id = v.id
+      WHERE e.match_id = ?
+      ORDER BY e.id DESC
+    `).all(matchRow.id).map((e) => ({
+      ...e,
+      verse_ref: e.book ? `${e.book} ${e.chapter}:${e.verse}` : null
+    }));
+    return {
+      ...matchRow,
+      rules: JSON.parse(matchRow.rules_json || '{}'),
+      roster: JSON.parse(matchRow.roster_json || '{}'),
+      events
+    };
+  }
+
+  router.get('/matches', (req, res) => {
+    const rows = db.prepare('SELECT * FROM matches WHERE team_id = ? ORDER BY id DESC LIMIT 20').all(req.user.team_id);
+    res.json(rows.map((m) => ({
+      ...m,
+      rules: JSON.parse(m.rules_json || '{}'),
+      roster: JSON.parse(m.roster_json || '{}')
+    })));
+  });
+
+  router.post('/matches', (req, res) => {
+    const { division = 'intermediate', red_team_name = 'Red Team', blue_team_name = 'Blue Team', roster } = req.body;
+    const preset = db.prepare('SELECT * FROM division_presets WHERE id = ?').get(division.toLowerCase())
+      || db.prepare('SELECT * FROM division_presets LIMIT 1').get();
+
+    const quizzers = db.prepare("SELECT id, name FROM users WHERE team_id = ? AND role = 'quizzer' ORDER BY id ASC").all(req.user.team_id);
+    const defaultRoster = roster || {
+      red: [
+        { seat: 1, quizzer_id: quizzers[0]?.id || null, name: quizzers[0]?.name || 'Red Seat 1', correct: 0, errors: 0, fouls: 0, quizzed_out: false, errored_out: false },
+        { seat: 2, quizzer_id: null, name: 'Red Seat 2', correct: 0, errors: 0, fouls: 0, quizzed_out: false, errored_out: false },
+        { seat: 3, quizzer_id: null, name: 'Red Seat 3', correct: 0, errors: 0, fouls: 0, quizzed_out: false, errored_out: false },
+        { seat: 4, quizzer_id: null, name: 'Red Seat 4', correct: 0, errors: 0, fouls: 0, quizzed_out: false, errored_out: false }
+      ],
+      blue: [
+        { seat: 1, quizzer_id: quizzers[1]?.id || null, name: quizzers[1]?.name || 'Blue Seat 1', correct: 0, errors: 0, fouls: 0, quizzed_out: false, errored_out: false },
+        { seat: 2, quizzer_id: null, name: 'Blue Seat 2', correct: 0, errors: 0, fouls: 0, quizzed_out: false, errored_out: false },
+        { seat: 3, quizzer_id: null, name: 'Blue Seat 3', correct: 0, errors: 0, fouls: 0, quizzed_out: false, errored_out: false },
+        { seat: 4, quizzer_id: null, name: 'Blue Seat 4', correct: 0, errors: 0, fouls: 0, quizzed_out: false, errored_out: false }
+      ]
+    };
+
+    const id = db.prepare(`
+      INSERT INTO matches (
+        team_id, division, red_team_name, blue_team_name,
+        red_timeouts_left, blue_timeouts_left,
+        rules_json, roster_json
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      req.user.team_id,
+      preset.name,
+      red_team_name,
+      blue_team_name,
+      preset.timeouts_per_team,
+      preset.timeouts_per_team,
+      JSON.stringify(preset),
+      JSON.stringify(defaultRoster)
+    ).lastInsertRowid;
+
+    const created = db.prepare('SELECT * FROM matches WHERE id = ?').get(id);
+    res.status(201).json(hydrateMatch(created));
+  });
+
+  router.get('/matches/:id', (req, res) => {
+    const row = db.prepare('SELECT * FROM matches WHERE id = ? AND team_id = ?').get(req.params.id, req.user.team_id);
+    if (!row) return res.status(404).json({ error: 'Match not found' });
+    res.json(hydrateMatch(row));
+  });
+
+  router.patch('/matches/:id/roster', (req, res) => {
+    const { red_team_name, blue_team_name, roster } = req.body;
+    const match = db.prepare('SELECT * FROM matches WHERE id = ? AND team_id = ?').get(req.params.id, req.user.team_id);
+    if (!match) return res.status(404).json({ error: 'Match not found' });
+    db.prepare(`
+      UPDATE matches
+      SET red_team_name = ?, blue_team_name = ?, roster_json = ?, updated_at = datetime('now')
+      WHERE id = ?
+    `).run(
+      red_team_name || match.red_team_name,
+      blue_team_name || match.blue_team_name,
+      roster ? JSON.stringify(roster) : match.roster_json,
+      match.id
+    );
+    res.json(hydrateMatch(db.prepare('SELECT * FROM matches WHERE id = ?').get(match.id)));
+  });
+
+  router.post('/matches/:id/events', (req, res) => {
+    const matchId = Number(req.params.id);
+    const {
+      team,
+      seat,
+      quizzer_id,
+      quizzer_name,
+      verse_id,
+      result,
+      foul_type,
+      question_type = 'Question',
+      response_time_sec = null,
+      notes = ''
+    } = req.body;
+
+    const match = db.prepare('SELECT * FROM matches WHERE id = ? AND team_id = ?').get(matchId, req.user.team_id);
+    if (!match) return res.status(404).json({ error: 'Match not found' });
+
+    const rules = JSON.parse(match.rules_json || '{}');
+    const roster = JSON.parse(match.roster_json || '{"red":[],"blue":[]}');
+
+    const prevMatchState = {
+      red_score: match.red_score,
+      blue_score: match.blue_score,
+      red_errors: match.red_errors,
+      blue_errors: match.blue_errors,
+      red_fouls: match.red_fouls,
+      blue_fouls: match.blue_fouls,
+      red_timeouts_left: match.red_timeouts_left,
+      blue_timeouts_left: match.blue_timeouts_left,
+      current_question: match.current_question,
+      roster_json: match.roster_json
+    };
+
+    let redScore = match.red_score;
+    let blueScore = match.blue_score;
+    let redErrors = match.red_errors;
+    let blueErrors = match.blue_errors;
+    let redFouls = match.red_fouls;
+    let blueFouls = match.blue_fouls;
+    let redTimeouts = match.red_timeouts_left;
+    let blueTimeouts = match.blue_timeouts_left;
+    let currentQuestion = match.current_question;
+
+    let pointsDelta = 0;
+    let bonusAwardedText = '';
+    let triggerRebound = false;
+
+    const teamRoster = team ? (roster[team] || []) : [];
+    const seatObj = seat ? teamRoster.find((s) => s.seat === Number(seat)) : null;
+    const effectiveQuizzerId = quizzer_id || seatObj?.quizzer_id || null;
+    const effectiveQuizzerName = quizzer_name || seatObj?.name || (team === 'red' ? match.red_team_name : match.blue_team_name);
+
+    if (result === 'correct' || result === 'bonus_correct') {
+      const basePts = result === 'bonus_correct' ? Math.round((rules.points_correct || 20) / 2) : (rules.points_correct || 20);
+      pointsDelta = basePts;
+
+      if (seatObj) {
+        const hadCorrectBefore = seatObj.correct > 0;
+        seatObj.correct += 1;
+        if (seatObj.correct >= (rules.quiz_out_correct || 4)) {
+          seatObj.quizzed_out = true;
+        }
+        if (!hadCorrectBefore && result === 'correct') {
+          const scorersCount = teamRoster.filter((s) => s.correct > 0).length;
+          if (scorersCount === 3 && rules.third_quizzer_bonus) {
+            pointsDelta += rules.third_quizzer_bonus;
+            bonusAwardedText = ` (+${rules.third_quizzer_bonus} 3rd-Quizzer Bonus)`;
+          } else if (scorersCount === 4 && rules.fourth_quizzer_bonus) {
+            pointsDelta += rules.fourth_quizzer_bonus;
+            bonusAwardedText = ` (+${rules.fourth_quizzer_bonus} 4th-Quizzer Bonus)`;
+          } else if (scorersCount === 5 && rules.fifth_quizzer_bonus) {
+            pointsDelta += rules.fifth_quizzer_bonus;
+            bonusAwardedText = ` (+${rules.fifth_quizzer_bonus} 5th-Quizzer Bonus)`;
+          }
+        }
+      }
+
+      if (team === 'red') redScore += pointsDelta;
+      if (team === 'blue') blueScore += pointsDelta;
+      if (result === 'correct' || result === 'bonus_correct') currentQuestion += 1;
+    } else if (result === 'error' || result === 'bonus_error') {
+      if (seatObj) {
+        seatObj.errors += 1;
+        if (seatObj.errors >= (rules.error_out_errors || 3)) {
+          seatObj.errored_out = true;
+        }
+      }
+      if (team === 'red') {
+        redErrors += 1;
+        if (result === 'error' && redErrors >= (rules.team_error_threshold || 3)) {
+          pointsDelta = rules.points_error || -10;
+          redScore += pointsDelta;
+        }
+      } else if (team === 'blue') {
+        blueErrors += 1;
+        if (result === 'error' && blueErrors >= (rules.team_error_threshold || 3)) {
+          pointsDelta = rules.points_error || -10;
+          blueScore += pointsDelta;
+        }
+      }
+      if (result === 'error') {
+        triggerRebound = true;
+      } else {
+        currentQuestion += 1;
+      }
+    } else if (result === 'foul') {
+      if (seatObj) seatObj.fouls += 1;
+      const threshold = rules.foul_threshold || 2;
+      const penalty = rules.foul_penalty || -5;
+      if (team === 'red') {
+        redFouls += 1;
+        if (redFouls >= threshold) {
+          pointsDelta = penalty;
+          redScore += pointsDelta;
+        }
+      } else if (team === 'blue') {
+        blueFouls += 1;
+        if (blueFouls >= threshold) {
+          pointsDelta = penalty;
+          blueScore += pointsDelta;
+        }
+      }
+    } else if (result === 'timeout') {
+      if (team === 'red' && redTimeouts > 0) redTimeouts -= 1;
+      if (team === 'blue' && blueTimeouts > 0) blueTimeouts -= 1;
+    }
+
+    let masteryChange = null;
+    let prevLevel = null;
+    let prevStreak = null;
+    let newLevel = null;
+
+    const tx = db.transaction(() => {
+      if (effectiveQuizzerId && verse_id && ['correct', 'bonus_correct', 'error', 'bonus_error'].includes(result)) {
+        const prog = db.prepare(
+          'SELECT * FROM quizzer_progress WHERE quizzer_id = ? AND verse_id = ?'
+        ).get(effectiveQuizzerId, verse_id);
+
+        prevLevel = prog ? prog.mastery_level : 1;
+        prevStreak = prog ? prog.correct_streak : 0;
+        let totalCorrect = prog ? prog.total_correct : 0;
+        let totalErrors = prog ? prog.total_errors : 0;
+        let nextStreak = prevStreak;
+        newLevel = prevLevel;
+
+        if (result === 'correct' || result === 'bonus_correct') {
+          totalCorrect += 1;
+          nextStreak = prevStreak + 1;
+          if (prevLevel <= 2) {
+            newLevel = 3;
+          } else if (prevLevel === 3) {
+            if (nextStreak >= 2 || (response_time_sec !== null && Number(response_time_sec) <= 12)) {
+              newLevel = 4;
+            }
+          }
+        } else if (result === 'error' || result === 'bonus_error') {
+          totalErrors += 1;
+          nextStreak = 0;
+          if (prevLevel > 2) {
+            newLevel = prevLevel - 1;
+          }
+        }
+
+        db.prepare(`
+          INSERT INTO quizzer_progress (quizzer_id, verse_id, mastery_level, correct_streak, total_correct, total_errors, last_quizzed_at, updated_at)
+          VALUES (?, ?, ?, ?, ?, ?, datetime('now'), datetime('now'))
+          ON CONFLICT(quizzer_id, verse_id) DO UPDATE SET
+            mastery_level = excluded.mastery_level,
+            correct_streak = excluded.correct_streak,
+            total_correct = excluded.total_correct,
+            total_errors = excluded.total_errors,
+            last_quizzed_at = datetime('now'),
+            updated_at = datetime('now')
+        `).run(effectiveQuizzerId, verse_id, newLevel, nextStreak, totalCorrect, totalErrors);
+
+        const verseRow = db.prepare('SELECT book, chapter, verse FROM verses WHERE id = ?').get(verse_id);
+        if (newLevel >= 3) {
+          autoCompleteTodayAssignment(effectiveQuizzerId, verse_id, req.user.team_id);
+        }
+        masteryChange = {
+          quizzer_id: effectiveQuizzerId,
+          quizzerName: effectiveQuizzerName,
+          verse_id,
+          verseRef: verseRow ? `${verseRow.book} ${verseRow.chapter}:${verseRow.verse}` : `Verse #${verse_id}`,
+          prevLevel,
+          newLevel
+        };
+      }
+
+      db.prepare(`
+        INSERT INTO match_events (
+          match_id, question_number, team, quizzer_id, quizzer_name, verse_id,
+          result, foul_type, question_type, points_delta, response_time_sec,
+          prev_level, prev_streak, new_level, prev_match_state_json, notes
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        matchId,
+        match.current_question,
+        team || null,
+        effectiveQuizzerId,
+        effectiveQuizzerName,
+        verse_id || null,
+        result,
+        foul_type || null,
+        question_type,
+        pointsDelta,
+        response_time_sec !== null ? Number(response_time_sec) : null,
+        prevLevel,
+        prevStreak,
+        newLevel,
+        JSON.stringify(prevMatchState),
+        `${notes}${bonusAwardedText}`.trim()
+      );
+
+      db.prepare(`
+        UPDATE matches SET
+          red_score = ?, blue_score = ?,
+          red_errors = ?, blue_errors = ?,
+          red_fouls = ?, blue_fouls = ?,
+          red_timeouts_left = ?, blue_timeouts_left = ?,
+          current_question = ?, roster_json = ?,
+          updated_at = datetime('now')
+        WHERE id = ?
+      `).run(
+        redScore, blueScore, redErrors, blueErrors, redFouls, blueFouls,
+        redTimeouts, blueTimeouts, currentQuestion, JSON.stringify(roster), matchId
+      );
+    });
+
+    tx();
+
+    if (masteryChange) {
+      io.to(`team:${req.user.team_id}`).emit('progress:updated', masteryChange);
+    }
+
+    const updatedMatch = hydrateMatch(db.prepare('SELECT * FROM matches WHERE id = ?').get(matchId));
+    res.json({
+      match: updatedMatch,
+      masteryChange,
+      prevLevel,
+      newLevel,
+      triggerRebound,
+      reboundTeam: team === 'red' ? 'blue' : 'red'
+    });
+  });
+
+  router.post('/matches/:id/undo', (req, res) => {
+    const matchId = Number(req.params.id);
+    const match = db.prepare('SELECT id, team_id FROM matches WHERE id = ? AND team_id = ?').get(matchId, req.user.team_id);
+    if (!match) return res.status(404).json({ error: 'Match not found' });
+
+    const lastEvent = db.prepare(
+      'SELECT * FROM match_events WHERE match_id = ? ORDER BY id DESC LIMIT 1'
+    ).get(matchId);
+
+    if (!lastEvent) {
+      return res.status(400).json({ error: 'No actions to undo in this match.' });
+    }
+
+    const prevState = JSON.parse(lastEvent.prev_match_state_json || '{}');
+
+    const tx = db.transaction(() => {
+      db.prepare(`
+        UPDATE matches SET
+          red_score = ?, blue_score = ?,
+          red_errors = ?, blue_errors = ?,
+          red_fouls = ?, blue_fouls = ?,
+          red_timeouts_left = ?, blue_timeouts_left = ?,
+          current_question = ?, roster_json = ?,
+          updated_at = datetime('now')
+        WHERE id = ?
+      `).run(
+        prevState.red_score ?? 0,
+        prevState.blue_score ?? 0,
+        prevState.red_errors ?? 0,
+        prevState.blue_errors ?? 0,
+        prevState.red_fouls ?? 0,
+        prevState.blue_fouls ?? 0,
+        prevState.red_timeouts_left ?? 2,
+        prevState.blue_timeouts_left ?? 2,
+        prevState.current_question ?? 1,
+        prevState.roster_json ?? '{}',
+        matchId
+      );
+
+      if (lastEvent.quizzer_id && lastEvent.verse_id && lastEvent.prev_level !== null) {
+        const isCorrect = lastEvent.result === 'correct' || lastEvent.result === 'bonus_correct';
+        const isError = lastEvent.result === 'error' || lastEvent.result === 'bonus_error';
+        db.prepare(`
+          UPDATE quizzer_progress SET
+            mastery_level = ?,
+            correct_streak = ?,
+            total_correct = MAX(0, total_correct - ?),
+            total_errors = MAX(0, total_errors - ?),
+            updated_at = datetime('now')
+          WHERE quizzer_id = ? AND verse_id = ?
+        `).run(
+          lastEvent.prev_level,
+          lastEvent.prev_streak ?? 0,
+          isCorrect ? 1 : 0,
+          isError ? 1 : 0,
+          lastEvent.quizzer_id,
+          lastEvent.verse_id
+        );
+      }
+
+      db.prepare('DELETE FROM match_events WHERE id = ?').run(lastEvent.id);
+    });
+
+    tx();
+
+    if (lastEvent.quizzer_id && lastEvent.verse_id) {
+      io.to(`team:${req.user.team_id}`).emit('progress:updated', { quizzer_id: lastEvent.quizzer_id, verse_id: lastEvent.verse_id });
+    }
+
+    const updatedMatch = hydrateMatch(db.prepare('SELECT * FROM matches WHERE id = ?').get(matchId));
+    res.json({ ok: true, undoneEvent: lastEvent, match: updatedMatch });
+  });
+
+  router.get('/matches/:id/export', (req, res) => {
+    const match = hydrateMatch(db.prepare('SELECT * FROM matches WHERE id = ? AND team_id = ?').get(req.params.id, req.user.team_id));
+    if (!match) return res.status(404).json({ error: 'Match not found' });
+
+    const format = (req.query.format || 'json').toLowerCase();
+    if (format === 'csv') {
+      const headers = ['Question', 'Team', 'Quizzer', 'Result', 'Type', 'FoulType', 'Points', 'ResponseSec', 'Verse', 'MasteryChange', 'Notes', 'Timestamp'];
+      const rows = [...match.events].reverse().map((e) => [
+        e.question_number,
+        e.team || '',
+        `"${(e.quizzer_name || '').replace(/"/g, '""')}"`,
+        e.result,
+        e.question_type || '',
+        e.foul_type || '',
+        e.points_delta,
+        e.response_time_sec ?? '',
+        `"${e.verse_ref || ''}"`,
+        e.prev_level && e.new_level ? `L${e.prev_level}->L${e.new_level}` : '',
+        `"${(e.notes || '').replace(/"/g, '""')}"`,
+        e.created_at
+      ].join(','));
+      const csv = [headers.join(','), ...rows].join('\n');
+      res.setHeader('Content-Type', 'text/csv');
+      res.setHeader('Content-Disposition', `attachment; filename="match_${match.id}_summary.csv"`);
+      return res.send(csv);
+    }
+
+    res.setHeader('Content-Type', 'application/json');
+    res.setHeader('Content-Disposition', `attachment; filename="match_${match.id}_summary.json"`);
+    res.send(JSON.stringify(match, null, 2));
+  });
+
+  // =========================================================================
+  // CROSS-DEVICE SYNCED PARENT QUOTING SESSIONS (Multi-Kid & Team Scoped)
+  // =========================================================================
+  function hydrateSession(row) {
+    if (!row) return null;
+    const queue = JSON.parse(row.verse_queue_json || '[]');
+    const results = JSON.parse(row.results_json || '{}');
+    const quizzer = db.prepare('SELECT id, name, division FROM users WHERE id = ?').get(row.quizzer_id);
+
+    let verses = [];
+    if (queue.length > 0) {
+      const placeholders = queue.map(() => '?').join(',');
+      const vRows = db.prepare(`SELECT * FROM verses WHERE id IN (${placeholders})`).all(...queue);
+      const vMap = new Map(vRows.map((v) => [v.id, {
+        ...v,
+        unique_words: JSON.parse(v.unique_words || '[]'),
+        reference: `${v.book} ${v.chapter}:${v.verse}`
+      }]));
+      verses = queue.map((id) => vMap.get(id)).filter(Boolean);
+    }
+
+    const currentVerse = verses[row.current_index] || verses[0] || null;
+    return {
+      ...row,
+      verse_queue: queue,
+      results,
+      quizzer_name: quizzer?.name || 'Quizzer',
+      verses,
+      current_reference: currentVerse ? currentVerse.reference : 'Completed',
+      total_verses: verses.length
+    };
+  }
+
+  router.get('/quoting-sessions', requireRole('parent', 'coach'), (req, res) => {
+    const { quizzerId, includeCompleted } = req.query;
+    let sql = 'SELECT * FROM quoting_sessions WHERE team_id = ?';
+    const params = [req.user.team_id];
+
+    if (req.user.role === 'parent') {
+      const linkedIds = getParentLinkedQuizzerIds(req.user.id);
+      if (linkedIds.length === 0) {
+        return res.json([]);
+      }
+      sql += ` AND quizzer_id IN (${linkedIds.map(() => '?').join(',')})`;
+      params.push(...linkedIds);
+    } else if (quizzerId) {
+      sql += ' AND quizzer_id = ?';
+      params.push(Number(quizzerId));
+    }
+
+    if (!includeCompleted) {
+      sql += " AND status IN ('active', 'paused')";
+    }
+    sql += ' ORDER BY updated_at DESC';
+    const rows = db.prepare(sql).all(...params);
+    res.json(rows.map(hydrateSession));
+  });
+
+  router.get('/quoting-sessions/:id', requireRole('parent', 'coach'), (req, res) => {
+    const row = db.prepare('SELECT * FROM quoting_sessions WHERE id = ? AND team_id = ?').get(req.params.id, req.user.team_id);
+    if (!row) return res.status(404).json({ error: 'Quoting session not found' });
+    if (req.user.role === 'parent' && !isParentLinkedTo(req.user.id, row.quizzer_id)) {
+      return res.status(403).json({ error: 'Access denied to another family\'s quoting session.' });
+    }
+    res.json(hydrateSession(row));
+  });
+
+  router.post('/quoting-sessions', requireRole('parent', 'coach'), (req, res) => {
+    const {
+      quizzer_id,
+      material_scope = 'All Material',
+      chapter = 'all',
+      mode = 'standard'
+    } = req.body;
+
+    const targetQuizzerId = Number(quizzer_id);
+    if (!targetQuizzerId) return res.status(400).json({ error: 'quizzer_id is required' });
+
+    const qRow = db.prepare("SELECT id, team_id FROM users WHERE id = ? AND role = 'quizzer'").get(targetQuizzerId);
+    if (!qRow || qRow.team_id !== req.user.team_id) {
+      return res.status(403).json({ error: 'Quizzer does not belong to your team.' });
+    }
+    if (req.user.role === 'parent' && !isParentLinkedTo(req.user.id, targetQuizzerId)) {
+      return res.status(403).json({ error: 'You are not linked to that quizzer.' });
+    }
+
+    let verseRows;
+    if (chapter && chapter !== 'all') {
+      verseRows = db.prepare('SELECT id FROM verses WHERE chapter = ? ORDER BY book, chapter, verse').all(Number(chapter));
+    } else {
+      verseRows = db.prepare('SELECT id FROM verses ORDER BY book, chapter, verse').all();
+    }
+    const queue = verseRows.map((v) => v.id);
+    if (queue.length === 0) {
+      return res.status(400).json({ error: 'No verses found for the selected scope.' });
+    }
+
+    const id = db.prepare(`
+      INSERT INTO quoting_sessions (
+        team_id, quizzer_id, active_parent_id, material_scope, verse_queue_json,
+        current_index, word_cursor, results_json, mode, status, updated_at, updated_by_name
+      ) VALUES (?, ?, ?, ?, ?, 0, -1, '{}', ?, 'active', datetime('now'), ?)
+    `).run(req.user.team_id, targetQuizzerId, req.user.id, material_scope, JSON.stringify(queue), mode, req.user.name).lastInsertRowid;
+
+    const hydrated = hydrateSession(db.prepare('SELECT * FROM quoting_sessions WHERE id = ?').get(id));
+    io.to(`quizzer:${targetQuizzerId}`).emit('session:updated', { session: hydrated, action: 'created', by: req.user.name });
+    io.to(`team:${req.user.team_id}`).emit('sessions:changed');
+    res.status(201).json(hydrated);
+  });
+
+  router.patch('/quoting-sessions/:id/sync', requireRole('parent', 'coach'), async (req, res) => {
+    const sessionId = Number(req.params.id);
+    const existing = db.prepare('SELECT * FROM quoting_sessions WHERE id = ? AND team_id = ?').get(sessionId, req.user.team_id);
+    if (!existing) return res.status(404).json({ error: 'Quoting session not found' });
+    if (req.user.role === 'parent' && !isParentLinkedTo(req.user.id, existing.quizzer_id)) {
+      return res.status(403).json({ error: 'Forbidden' });
+    }
+
+    const {
+      current_index,
+      word_cursor,
+      results,
+      mode,
+      status,
+      grade_verse_id,
+      grade_value
+    } = req.body;
+
+    const prevStatus = existing.status;
+    const nextStatus = status || existing.status;
+    const nextIndex = current_index !== undefined ? Number(current_index) : existing.current_index;
+    const nextWordCursor = word_cursor !== undefined ? Number(word_cursor) : existing.word_cursor;
+    const nextMode = mode || existing.mode;
+    const nextParentId = req.user.id;
+    const nextByName = req.user.name;
+
+    let nextResults = JSON.parse(existing.results_json || '{}');
+    if (results && typeof results === 'object') nextResults = results;
+    if (grade_verse_id && grade_value) nextResults[grade_verse_id] = grade_value;
+
+    db.prepare(`
+      UPDATE quoting_sessions SET
+        active_parent_id = ?,
+        current_index = ?,
+        word_cursor = ?,
+        results_json = ?,
+        mode = ?,
+        status = ?,
+        updated_by_name = ?,
+        updated_at = datetime('now')
+      WHERE id = ?
+    `).run(
+      nextParentId,
+      nextIndex,
+      nextWordCursor,
+      JSON.stringify(nextResults),
+      nextMode,
+      nextStatus,
+      nextByName,
+      sessionId
+    );
+
+    if (grade_verse_id && grade_value) {
+      const prog = db.prepare('SELECT * FROM quizzer_progress WHERE quizzer_id = ? AND verse_id = ?').get(existing.quizzer_id, grade_verse_id);
+      const prevLevel = prog ? prog.mastery_level : 1;
+      let streak = prog ? prog.correct_streak : 0;
+      let totalCorrect = prog ? prog.total_correct : 0;
+      let totalErrors = prog ? prog.total_errors : 0;
+      let newLevel = prevLevel;
+
+      if (grade_value === 'got_it') {
+        totalCorrect += 1;
+        streak += 1;
+        newLevel = prevLevel < 3 ? 3 : (streak >= 2 ? 4 : prevLevel);
+      } else if (grade_value === 'missed') {
+        totalErrors += 1;
+        streak = 0;
+        newLevel = prevLevel > 2 ? prevLevel - 1 : prevLevel;
+      }
+      db.prepare(`
+        INSERT INTO quizzer_progress (quizzer_id, verse_id, mastery_level, correct_streak, total_correct, total_errors, last_quizzed_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, datetime('now'), datetime('now'))
+        ON CONFLICT(quizzer_id, verse_id) DO UPDATE SET
+          mastery_level = excluded.mastery_level,
+          correct_streak = excluded.correct_streak,
+          total_correct = excluded.total_correct,
+          total_errors = excluded.total_errors,
+          last_quizzed_at = datetime('now'),
+          updated_at = datetime('now')
+      `).run(existing.quizzer_id, grade_verse_id, newLevel, streak, totalCorrect, totalErrors);
+      io.to(`team:${req.user.team_id}`).emit('progress:updated', { quizzer_id: existing.quizzer_id, verse_id: grade_verse_id, prevLevel, newLevel });
+      if (newLevel >= 3) {
+        autoCompleteTodayAssignment(existing.quizzer_id, grade_verse_id, req.user.team_id);
+      }
+    }
+
+    const hydrated = hydrateSession(db.prepare('SELECT * FROM quoting_sessions WHERE id = ?').get(sessionId));
+
+    io.to(`quizzer:${existing.quizzer_id}`).emit('session:updated', {
+      session: hydrated,
+      by: nextByName,
+      byUserId: nextParentId
+    });
+    io.to(`team:${req.user.team_id}`).emit('sessions:changed');
+
+    if (prevStatus === 'active' && nextStatus === 'paused') {
+      const quizzer = db.prepare('SELECT id, team_id, name FROM users WHERE id = ?').get(existing.quizzer_id);
+      if (quizzer) {
+        await sendPausedSessionNotifications({
+          io,
+          session: hydrated,
+          quizzer,
+          actingUserId: nextParentId,
+          actingUserName: nextByName,
+          currentRef: hydrated.current_reference,
+          verseNum: Math.min(hydrated.current_index + 1, hydrated.total_verses),
+          totalVerses: hydrated.total_verses
+        });
+      }
+    }
+
+    res.json(hydrated);
+  });
+
+  router.post('/quoting-sessions/:id/resume', requireRole('parent', 'coach'), (req, res) => {
+    const sessionId = Number(req.params.id);
+    const existing = db.prepare('SELECT * FROM quoting_sessions WHERE id = ? AND team_id = ?').get(sessionId, req.user.team_id);
+    if (!existing) return res.status(404).json({ error: 'Quoting session not found' });
+    if (req.user.role === 'parent' && !isParentLinkedTo(req.user.id, existing.quizzer_id)) {
+      return res.status(403).json({ error: 'Forbidden' });
+    }
+
+    db.prepare(`
+      UPDATE quoting_sessions SET
+        status = 'active',
+        active_parent_id = ?,
+        updated_by_name = ?,
+        updated_at = datetime('now')
+      WHERE id = ?
+    `).run(req.user.id, req.user.name, sessionId);
+
+    db.prepare('UPDATE notifications SET is_read = 1 WHERE session_id = ?').run(sessionId);
+
+    const hydrated = hydrateSession(db.prepare('SELECT * FROM quoting_sessions WHERE id = ?').get(sessionId));
+    io.to(`quizzer:${existing.quizzer_id}`).emit('session:updated', {
+      session: hydrated,
+      by: req.user.name,
+      byUserId: req.user.id,
+      action: 'resumed'
+    });
+    io.to(`team:${req.user.team_id}`).emit('session:resumed', { sessionId, resumedBy: req.user.name });
+    io.to(`team:${req.user.team_id}`).emit('sessions:changed');
+
+    res.json(hydrated);
+  });
+
+  router.delete('/quoting-sessions/:id', requireRole('parent', 'coach'), (req, res) => {
+    const existing = db.prepare('SELECT * FROM quoting_sessions WHERE id = ? AND team_id = ?').get(req.params.id, req.user.team_id);
+    if (!existing) return res.status(404).json({ error: 'Not found' });
+    if (req.user.role === 'parent' && !isParentLinkedTo(req.user.id, existing.quizzer_id)) {
+      return res.status(403).json({ error: 'Forbidden' });
+    }
+    db.prepare('DELETE FROM quoting_sessions WHERE id = ?').run(req.params.id);
+    io.to(`team:${req.user.team_id}`).emit('sessions:changed');
+    res.json({ ok: true });
+  });
+
+  // =========================================================================
+  // COMMUNICATION CHANNELS & MESSAGES (Strictly Scoped to req.user.team_id)
+  // =========================================================================
+  router.get('/channels', (req, res) => {
+    const channels = db.prepare('SELECT * FROM channels WHERE team_id = ? ORDER BY id ASC').all(req.user.team_id).map((c) => ({
+      ...c,
+      allowed_roles: JSON.parse(c.allowed_roles_json || '[]')
+    }));
+    res.json(channels.filter((c) => c.allowed_roles.includes(req.user.role)));
+  });
+
+  router.get('/channels/:id/messages', (req, res) => {
+    const channel = db.prepare('SELECT * FROM channels WHERE id = ? AND team_id = ?').get(req.params.id, req.user.team_id);
+    if (!channel) return res.status(404).json({ error: 'Channel not found' });
+    const allowed = JSON.parse(channel.allowed_roles_json || '[]');
+    if (!allowed.includes(req.user.role)) {
+      return res.status(403).json({ error: 'You do not have access to this channel.' });
+    }
+    const rows = db.prepare(
+      'SELECT * FROM messages WHERE channel_id = ? ORDER BY created_at ASC, id ASC'
+    ).all(channel.id);
+    res.json(rows);
+  });
+
+  router.post('/channels/:id/messages', (req, res) => {
+    const channelId = Number(req.params.id);
+    const channel = db.prepare('SELECT * FROM channels WHERE id = ? AND team_id = ?').get(channelId, req.user.team_id);
+    if (!channel) return res.status(404).json({ error: 'Channel not found' });
+    const allowed = JSON.parse(channel.allowed_roles_json || '[]');
+    if (!allowed.includes(req.user.role)) {
+      return res.status(403).json({ error: 'You do not have permission to post in this channel.' });
+    }
+
+    const { content, is_pinned = 0 } = req.body;
+    if (!content || !content.trim()) return res.status(400).json({ error: 'Message content is required' });
+
+    const pinVal = req.user.role === 'coach' && is_pinned ? 1 : 0;
+    const id = db.prepare(`
+      INSERT INTO messages (channel_id, sender_id, sender_name, sender_role, content, is_pinned)
+      VALUES (?, ?, ?, ?, ?, ?)
+    `).run(channelId, req.user.id, req.user.name, req.user.role, content.trim(), pinVal).lastInsertRowid;
+
+    const msg = db.prepare('SELECT * FROM messages WHERE id = ?').get(id);
+    io.to(`team:${req.user.team_id}`).emit('chat:message', msg);
+    res.status(201).json(msg);
+  });
+
+  router.patch('/messages/:id/pin', requireRole('coach'), (req, res) => {
+    const msg = db.prepare(`
+      SELECT m.*, c.team_id
+      FROM messages m
+      JOIN channels c ON c.id = m.channel_id
+      WHERE m.id = ? AND c.team_id = ?
+    `).get(req.params.id, req.user.team_id);
+    if (!msg) return res.status(404).json({ error: 'Message not found' });
+    const nextPinned = msg.is_pinned ? 0 : 1;
+    db.prepare('UPDATE messages SET is_pinned = ? WHERE id = ?').run(nextPinned, msg.id);
+    const updated = db.prepare('SELECT * FROM messages WHERE id = ?').get(msg.id);
+    io.to(`team:${req.user.team_id}`).emit('chat:updated', updated);
+    res.json(updated);
+  });
+
+  router.delete('/messages/:id', requireRole('coach'), (req, res) => {
+    const msg = db.prepare(`
+      SELECT m.*, c.team_id
+      FROM messages m
+      JOIN channels c ON c.id = m.channel_id
+      WHERE m.id = ? AND c.team_id = ?
+    `).get(req.params.id, req.user.team_id);
+    if (!msg) return res.status(404).json({ error: 'Message not found' });
+    db.prepare('DELETE FROM messages WHERE id = ?').run(msg.id);
+    io.to(`team:${req.user.team_id}`).emit('chat:deleted', { id: msg.id, channel_id: msg.channel_id });
+    res.json({ ok: true });
+  });
+
+  // =========================================================================
+  // TOURNAMENT SCHEDULE (Scoped to req.user.team_id)
+  // =========================================================================
+  router.get('/tournaments', (req, res) => {
+    res.json(db.prepare('SELECT * FROM tournaments WHERE team_id = ? ORDER BY date ASC').all(req.user.team_id));
+  });
+
+  router.post('/tournaments', requireRole('coach'), (req, res) => {
+    const { name, date, location, divisions, material_coverage, arrival_time, notes = '', packing_list = '' } = req.body;
+    if (!name || !date || !location) return res.status(400).json({ error: 'name, date, and location are required' });
+    const id = db.prepare(`
+      INSERT INTO tournaments (team_id, name, date, location, divisions, material_coverage, arrival_time, notes, packing_list)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(req.user.team_id, name, date, location, divisions || 'All Divisions', material_coverage || 'TBD', arrival_time || '8:00 AM', notes, packing_list).lastInsertRowid;
+    const created = db.prepare('SELECT * FROM tournaments WHERE id = ?').get(id);
+    io.to(`team:${req.user.team_id}`).emit('tournaments:updated');
+    res.status(201).json(created);
+  });
+
+  router.put('/tournaments/:id', requireRole('coach'), (req, res) => {
+    const { name, date, location, divisions, material_coverage, arrival_time, notes = '', packing_list = '' } = req.body;
+    db.prepare(`
+      UPDATE tournaments SET
+        name = ?, date = ?, location = ?, divisions = ?,
+        material_coverage = ?, arrival_time = ?, notes = ?, packing_list = ?
+      WHERE id = ? AND team_id = ?
+    `).run(name, date, location, divisions, material_coverage, arrival_time, notes, packing_list, req.params.id, req.user.team_id);
+    const updated = db.prepare('SELECT * FROM tournaments WHERE id = ? AND team_id = ?').get(req.params.id, req.user.team_id);
+    io.to(`team:${req.user.team_id}`).emit('tournaments:updated');
+    res.json(updated);
+  });
+
+  router.delete('/tournaments/:id', requireRole('coach'), (req, res) => {
+    db.prepare('DELETE FROM tournaments WHERE id = ? AND team_id = ?').run(req.params.id, req.user.team_id);
+    io.to(`team:${req.user.team_id}`).emit('tournaments:updated');
+    res.json({ ok: true });
+  });
+
+  // =========================================================================
+  // DIVISION-BASED DAILY ASSIGNMENTS & 80% BY FIRST TOURNAMENT PACING
+  // =========================================================================
+  function getIncludedDivisionTags(division) {
+    const d = String(division || 'Intermediate').toLowerCase();
+    if (d === 'beginner') return ['All', 'Beginner'];
+    if (d === 'junior') return ['All', 'Beginner', 'Junior'];
+    if (d === 'intermediate') return ['All', 'Beginner', 'Junior', 'Intermediate'];
+    return ['All', 'Beginner', 'Junior', 'Intermediate', 'Senior'];
+  }
+
+  function autoCompleteTodayAssignment(quizzerId, verseId, teamId) {
+    const todayStr = db.prepare("SELECT date('now') AS d").get().d;
+    const res = db.prepare(`
+      UPDATE daily_assignments
+      SET status = 'completed', completed_at = datetime('now')
+      WHERE quizzer_id = ? AND verse_id = ? AND assigned_date = ? AND status = 'pending'
+    `).run(quizzerId, verseId, todayStr);
+    if (res.changes > 0) {
+      io.to(`team:${teamId}`).emit('assignments:updated', { quizzer_id: quizzerId });
+    }
+  }
+
+  function getDailyPlanPayload(quizzerRow, teamId, requestedDate = null) {
+    const todayStr = db.prepare("SELECT date('now') AS d").get().d;
+    const dateStr = requestedDate || todayStr;
+    const tags = getIncludedDivisionTags(quizzerRow.division);
+    const placeholders = tags.map(() => '?').join(',');
+
+    let divisionVerses = db.prepare(`
+      SELECT
+        v.id AS verse_id, v.book, v.chapter, v.verse, v.text, v.division_tag,
+        COALESCE(p.mastery_level, 1) AS mastery_level,
+        COALESCE(p.correct_streak, 0) AS correct_streak,
+        COALESCE(p.total_correct, 0) AS total_correct,
+        COALESCE(p.total_errors, 0) AS total_errors
+      FROM verses v
+      LEFT JOIN quizzer_progress p ON p.verse_id = v.id AND p.quizzer_id = ?
+      WHERE v.division_tag IN (${placeholders})
+      ORDER BY v.book ASC, v.chapter ASC, v.verse ASC
+    `).all(quizzerRow.id, ...tags);
+
+    if (divisionVerses.length === 0) {
+      divisionVerses = db.prepare(`
+        SELECT
+          v.id AS verse_id, v.book, v.chapter, v.verse, v.text, v.division_tag,
+          COALESCE(p.mastery_level, 1) AS mastery_level,
+          COALESCE(p.correct_streak, 0) AS correct_streak,
+          COALESCE(p.total_correct, 0) AS total_correct,
+          COALESCE(p.total_errors, 0) AS total_errors
+        FROM verses v
+        LEFT JOIN quizzer_progress p ON p.verse_id = v.id AND p.quizzer_id = ?
+        ORDER BY v.book ASC, v.chapter ASC, v.verse ASC
+      `).all(quizzerRow.id);
+    }
+
+    divisionVerses = divisionVerses.map((v) => ({
+      ...v,
+      reference: `${v.book} ${v.chapter}:${v.verse}`
+    }));
+
+    const firstTournament =
+      db.prepare("SELECT * FROM tournaments WHERE team_id = ? AND date >= date('now') ORDER BY date ASC LIMIT 1").get(teamId) ||
+      db.prepare('SELECT * FROM tournaments WHERE team_id = ? ORDER BY date ASC LIMIT 1').get(teamId) ||
+      null;
+
+    const totalDivisionVerses = divisionVerses.length;
+    const target80Count = Math.ceil(totalDivisionVerses * 0.8);
+    const memorizedCount = divisionVerses.filter((v) => v.mastery_level >= 3).length;
+    const masteredCount = divisionVerses.filter((v) => v.mastery_level === 4).length;
+    const currentPct = totalDivisionVerses ? Math.round((memorizedCount / totalDivisionVerses) * 100) : 0;
+    const remainingTo80 = Math.max(0, target80Count - memorizedCount);
+
+    let daysUntilTournament = 30;
+    if (firstTournament && firstTournament.date) {
+      const todayMs = new Date(`${todayStr}T00:00:00Z`).getTime();
+      const tourneyMs = new Date(`${firstTournament.date}T00:00:00Z`).getTime();
+      const diffDays = Math.ceil((tourneyMs - todayMs) / 86400000);
+      daysUntilTournament = Math.max(1, Number.isFinite(diffDays) ? diffDays : 30);
+    }
+
+    const recommendedPerDay = remainingTo80 > 0 ? Math.ceil(remainingTo80 / daysUntilTournament) : 0;
+    const hit80Goal = remainingTo80 === 0;
+
+    const assignments = db.prepare(`
+      SELECT
+        a.*,
+        v.book, v.chapter, v.verse, v.text, v.division_tag,
+        COALESCE(p.mastery_level, 1) AS mastery_level
+      FROM daily_assignments a
+      JOIN verses v ON v.id = a.verse_id
+      LEFT JOIN quizzer_progress p ON p.verse_id = v.id AND p.quizzer_id = a.quizzer_id
+      WHERE a.quizzer_id = ? AND a.assigned_date = ?
+      ORDER BY CASE a.status WHEN 'pending' THEN 0 ELSE 1 END, v.book ASC, v.chapter ASC, v.verse ASC
+    `).all(quizzerRow.id, dateStr).map((a) => ({
+      ...a,
+      reference: `${a.book} ${a.chapter}:${a.verse}`
+    }));
+
+    return {
+      quizzer: { id: quizzerRow.id, name: quizzerRow.name, division: quizzerRow.division },
+      date: dateStr,
+      firstTournament,
+      pacing: {
+        totalDivisionVerses,
+        target80Count,
+        memorizedCount,
+        masteredCount,
+        currentPct,
+        remainingTo80,
+        daysUntilTournament,
+        recommendedPerDay,
+        hit80Goal,
+        hasTournament: Boolean(firstTournament)
+      },
+      assignments,
+      divisionVerses
+    };
+  }
+
+  function authorizeQuizzerAccess(req, res, quizzerId, requireManager = false) {
+    const qRow = db.prepare("SELECT * FROM users WHERE id = ? AND role = 'quizzer'").get(quizzerId);
+    if (!qRow || qRow.team_id !== req.user.team_id) {
+      res.status(403).json({ error: 'Quizzer not found on your team.' });
+      return null;
+    }
+    if (requireManager && !['parent', 'coach'].includes(req.user.role)) {
+      res.status(403).json({ error: 'Only parents or coaches can assign daily verses.' });
+      return null;
+    }
+    if (req.user.role === 'quizzer' && qRow.id !== req.user.id) {
+      res.status(403).json({ error: 'Cannot access another quizzer\'s daily plan.' });
+      return null;
+    }
+    if (req.user.role === 'parent' && !isParentLinkedTo(req.user.id, qRow.id)) {
+      res.status(403).json({ error: 'You are not linked to this quizzer.' });
+      return null;
+    }
+    return qRow;
+  }
+
+  router.get('/daily-assignments/:quizzerId', (req, res) => {
+    const qRow = authorizeQuizzerAccess(req, res, Number(req.params.quizzerId), false);
+    if (!qRow) return;
+    const dateStr = req.query.date ? String(req.query.date) : null;
+    res.json(getDailyPlanPayload(qRow, req.user.team_id, dateStr));
+  });
+
+  router.put('/daily-assignments/:quizzerId', requireRole('parent', 'coach'), (req, res) => {
+    const qRow = authorizeQuizzerAccess(req, res, Number(req.params.quizzerId), true);
+    if (!qRow) return;
+
+    const { verse_ids = [], date = null, notes = '' } = req.body || {};
+    const todayStr = db.prepare("SELECT date('now') AS d").get().d;
+    const dateStr = date || todayStr;
+    const cleanIds = [...new Set((Array.isArray(verse_ids) ? verse_ids : []).map(Number).filter(Boolean))];
+
+    const tx = db.transaction(() => {
+      const existing = db.prepare(
+        'SELECT verse_id, status, completed_at FROM daily_assignments WHERE quizzer_id = ? AND assigned_date = ?'
+      ).all(qRow.id, dateStr);
+      const statusMap = new Map(existing.map((r) => [r.verse_id, r]));
+
+      db.prepare('DELETE FROM daily_assignments WHERE quizzer_id = ? AND assigned_date = ?').run(qRow.id, dateStr);
+      const ins = db.prepare(`
+        INSERT INTO daily_assignments (team_id, quizzer_id, verse_id, assigned_date, assigned_by_id, assigned_by_name, status, notes, completed_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `);
+      for (const vid of cleanIds) {
+        const prev = statusMap.get(vid);
+        ins.run(
+          req.user.team_id,
+          qRow.id,
+          vid,
+          dateStr,
+          req.user.id,
+          req.user.name,
+          prev ? prev.status : 'pending',
+          String(notes || '').trim(),
+          prev ? prev.completed_at : null
+        );
+      }
+    });
+    tx();
+
+    io.to(`team:${req.user.team_id}`).emit('assignments:updated', { quizzer_id: qRow.id });
+    res.json(getDailyPlanPayload(qRow, req.user.team_id, dateStr));
+  });
+
+  router.post('/daily-assignments/:quizzerId/auto-pick', requireRole('parent', 'coach'), (req, res) => {
+    const qRow = authorizeQuizzerAccess(req, res, Number(req.params.quizzerId), true);
+    if (!qRow) return;
+
+    const { count, date = null, notes = 'Auto-picked for 80% tournament pace' } = req.body || {};
+    const payload = getDailyPlanPayload(qRow, req.user.team_id, date);
+    const pickCount = Math.max(1, Number(count) || payload.pacing.recommendedPerDay || 1);
+
+    const alreadyAssigned = new Set(payload.assignments.map((a) => a.verse_id));
+    const candidates = payload.divisionVerses
+      .filter((v) => v.mastery_level < 3 && !alreadyAssigned.has(v.verse_id))
+      .sort((a, b) => a.mastery_level - b.mastery_level || a.chapter - b.chapter || a.verse - b.verse);
+
+    const selected = candidates.slice(0, pickCount);
+    const ins = db.prepare(`
+      INSERT OR IGNORE INTO daily_assignments (team_id, quizzer_id, verse_id, assigned_date, assigned_by_id, assigned_by_name, status, notes)
+      VALUES (?, ?, ?, ?, ?, ?, 'pending', ?)
+    `);
+    const tx = db.transaction(() => {
+      for (const v of selected) {
+        ins.run(req.user.team_id, qRow.id, v.verse_id, payload.date, req.user.id, req.user.name, notes);
+      }
+    });
+    tx();
+
+    io.to(`team:${req.user.team_id}`).emit('assignments:updated', { quizzer_id: qRow.id });
+    res.json(getDailyPlanPayload(qRow, req.user.team_id, payload.date));
+  });
+
+  router.patch('/daily-assignments/item/:id', (req, res) => {
+    const item = db.prepare('SELECT * FROM daily_assignments WHERE id = ?').get(req.params.id);
+    if (!item || item.team_id !== req.user.team_id) {
+      return res.status(404).json({ error: 'Assignment not found' });
+    }
+    const qRow = authorizeQuizzerAccess(req, res, item.quizzer_id, false);
+    if (!qRow) return;
+
+    const nextStatus = item.status === 'completed' ? 'pending' : 'completed';
+    db.prepare(`
+      UPDATE daily_assignments
+      SET status = ?, completed_at = CASE WHEN ? = 'completed' THEN datetime('now') ELSE NULL END
+      WHERE id = ?
+    `).run(nextStatus, nextStatus, item.id);
+
+    if (nextStatus === 'completed') {
+      const prog = db.prepare('SELECT * FROM quizzer_progress WHERE quizzer_id = ? AND verse_id = ?').get(item.quizzer_id, item.verse_id);
+      const curLvl = prog ? prog.mastery_level : 1;
+      const nextLvl = curLvl < 2 ? 2 : curLvl;
+      db.prepare(`
+        INSERT INTO quizzer_progress (quizzer_id, verse_id, mastery_level, total_correct, last_quizzed_at, updated_at)
+        VALUES (?, ?, ?, 1, datetime('now'), datetime('now'))
+        ON CONFLICT(quizzer_id, verse_id) DO UPDATE SET
+          mastery_level = MAX(quizzer_progress.mastery_level, excluded.mastery_level),
+          last_quizzed_at = datetime('now'),
+          updated_at = datetime('now')
+      `).run(item.quizzer_id, item.verse_id, nextLvl);
+      io.to(`team:${req.user.team_id}`).emit('progress:updated', { quizzer_id: item.quizzer_id, verse_id: item.verse_id });
+    }
+
+    io.to(`team:${req.user.team_id}`).emit('assignments:updated', { quizzer_id: item.quizzer_id });
+    res.json({ ok: true, status: nextStatus });
+  });
+
+  router.delete('/daily-assignments/item/:id', requireRole('parent', 'coach'), (req, res) => {
+    const item = db.prepare('SELECT * FROM daily_assignments WHERE id = ?').get(req.params.id);
+    if (!item || item.team_id !== req.user.team_id) {
+      return res.status(404).json({ error: 'Assignment not found' });
+    }
+    const qRow = authorizeQuizzerAccess(req, res, item.quizzer_id, true);
+    if (!qRow) return;
+
+    db.prepare('DELETE FROM daily_assignments WHERE id = ?').run(item.id);
+    io.to(`team:${req.user.team_id}`).emit('assignments:updated', { quizzer_id: item.quizzer_id });
+    res.json({ ok: true });
+  });
+
+  // =========================================================================
+  // NOTIFICATIONS BELL
+  // =========================================================================
+  router.get('/notifications/:userId', (req, res) => {
+    const targetId = Number(req.params.userId);
+    if (req.user.role !== 'coach' && targetId !== req.user.id) {
+      return res.status(403).json({ error: 'Forbidden' });
+    }
+    const rows = db.prepare(
+      'SELECT * FROM notifications WHERE user_id = ? ORDER BY created_at DESC LIMIT 30'
+    ).all(targetId);
+    res.json(rows);
+  });
+
+  router.post('/notifications/:userId/read', (req, res) => {
+    const targetId = Number(req.params.userId);
+    if (req.user.role !== 'coach' && targetId !== req.user.id) {
+      return res.status(403).json({ error: 'Forbidden' });
+    }
+    const { notificationId } = req.body || {};
+    if (notificationId) {
+      db.prepare('UPDATE notifications SET is_read = 1 WHERE id = ? AND user_id = ?').run(notificationId, targetId);
+    } else {
+      db.prepare('UPDATE notifications SET is_read = 1 WHERE user_id = ?').run(targetId);
+    }
+    res.json({ ok: true });
+  });
+
+  return router;
+}
+
+module.exports = createApiRouter;

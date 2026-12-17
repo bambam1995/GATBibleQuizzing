@@ -1,0 +1,1546 @@
+import React, { useEffect, useState, useMemo, useRef } from 'react';
+import {
+  BookOpen,
+  Volume2,
+  Square,
+  Sparkles,
+  Search,
+  Eye,
+  EyeOff,
+  Layers,
+  ListChecks,
+  RotateCw,
+  Check,
+  X,
+  Repeat,
+  ChevronLeft,
+  ChevronRight,
+  Mic,
+  Play,
+  Save,
+  AlertTriangle,
+  Link2,
+  Pencil,
+  Eraser,
+  Headphones,
+  Users
+} from 'lucide-react';
+import { useApp } from '../context/AppContext';
+import { apiFetch, MASTERY_META } from '../utils/api';
+
+function splitIntoNaturalPhrases(text) {
+  if (!text) return [];
+  // Split first on natural clause punctuation while keeping punctuation attached
+  const rawSegments = text
+    .split(/(?<=[,;:.?!])\s+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  const phrases = [];
+  for (const seg of rawSegments) {
+    const words = seg.split(/\s+/);
+    if (words.length <= 7) {
+      phrases.push(seg);
+    } else {
+      for (let i = 0; i < words.length; i += 5) {
+        phrases.push(words.slice(i, i + 5).join(' '));
+      }
+    }
+  }
+  return phrases;
+}
+
+function verifyExactVerse(expectedText, typedText) {
+  const expectedTokens = (expectedText || '').trim().split(/\s+/).filter(Boolean);
+  const typedTokens = (typedText || '').trim().split(/\s+/).filter(Boolean);
+
+  const stripPunct = (w) => w.replace(/[.,;:!?"'()—–-]/g, '').toLowerCase();
+
+  let exactMatches = 0;
+  const results = expectedTokens.map((exp, idx) => {
+    const got = typedTokens[idx] || '';
+    if (exp === got) {
+      exactMatches++;
+      return { expected: exp, got, status: 'exact' };
+    }
+    if (got && stripPunct(exp) === stripPunct(got)) {
+      return { expected: exp, got, status: 'punct' };
+    }
+    return { expected: exp, got, status: 'miss' };
+  });
+
+  const extraTokens = typedTokens.slice(expectedTokens.length);
+  const accuracy = expectedTokens.length
+    ? Math.round((exactMatches / expectedTokens.length) * 100)
+    : 0;
+
+  return { results, extraTokens, accuracy, exactMatches, total: expectedTokens.length };
+}
+
+export default function StudyHubPage() {
+  const {
+    defaultQuizzerId,
+    studyFocusVerseId,
+    setStudyFocusVerseId,
+    versesVersion,
+    addToast
+  } = useApp();
+
+  const [subTab, setSubTab] = useState('reader'); // 'reader' | 'memorize' | 'quickref'
+  const [verses, setVerses] = useState([]);
+  const [quickRef, setQuickRef] = useState({ numbers: [], people: [], places: [], lists: [] });
+  const [quickRefFilter, setQuickRefFilter] = useState('numbers');
+
+  // Reader filters
+  const [chapterFilter, setChapterFilter] = useState('all');
+  const [search, setSearch] = useState('');
+  const [showVerseNums, setShowVerseNums] = useState(true);
+  const [highlightUniques, setHighlightUniques] = useState(true);
+
+  // Audio / TTS
+  const [speakingId, setSpeakingId] = useState(null);
+  const [speechRate, setSpeechRate] = useState(0.95);
+  const [audioLoop, setAudioLoop] = useState(false);
+  const loopRef = useRef(false);
+  loopRef.current = audioLoop;
+
+  // Memorization Methods State (5 core methods + Flashcards)
+  const [memMethod, setMemMethod] = useState('phrase-chain');
+  const [selectedIdx, setSelectedIdx] = useState(0);
+
+  // 1. Phrase-Chaining (10x–15x)
+  const [phraseStage, setPhraseStage] = useState(1);
+  const [phraseReps, setPhraseReps] = useState(0);
+  const [targetReps, setTargetReps] = useState(10);
+  const [peeking, setPeeking] = useState(false);
+
+  // 2. Whole-Verse Drilling
+  const [wholeReps, setWholeReps] = useState(0);
+  const [wholeStep, setWholeStep] = useState('read'); // 'read' | 'recall' | 'verify'
+  const [wholeTyped, setWholeTyped] = useState('');
+  const [wholeVerifyResult, setWholeVerifyResult] = useState(null);
+
+  // 3. Write-and-Erase / First-Letter
+  const [writeSubMode, setWriteSubMode] = useState('write'); // 'write' | 'erase' | 'first-letter'
+  const [writeInput, setWriteInput] = useState('');
+  const [showWriteGuide, setShowWriteGuide] = useState(true);
+  const [maskPercent, setMaskPercent] = useState(50);
+  const [revealedWords, setRevealedWords] = useState({});
+
+  // 4. Audio & Partner Call-and-Response
+  const [recording, setRecording] = useState(false);
+  const [recordedUrl, setRecordedUrl] = useState('');
+  const [loopRecording, setLoopRecording] = useState(false);
+  const [micError, setMicError] = useState('');
+  const mediaRecorderRef = useRef(null);
+  const chunksRef = useRef([]);
+  const audioElemRef = useRef(null);
+
+  const [chapterLoopRunning, setChapterLoopRunning] = useState(false);
+  const [pauseBetweenSec, setPauseBetweenSec] = useState(3);
+  const chapterLoopRef = useRef(false);
+  chapterLoopRef.current = chapterLoopRunning;
+
+  const [partnerActive, setPartnerActive] = useState(false);
+  const [partnerIdx, setPartnerIdx] = useState(0);
+  const [partnerWaitSec, setPartnerWaitSec] = useState(4);
+  const [partnerCountdown, setPartnerCountdown] = useState(0);
+  const partnerTimerRef = useRef(null);
+
+  // 5. Context-First Pass
+  const [contextData, setContextData] = useState(null);
+  const [contextForm, setContextForm] = useState({
+    who_text: '',
+    what_text: '',
+    where_text: '',
+    when_text: '',
+    why_text: '',
+    hooks_text: ''
+  });
+  const [savingContext, setSavingContext] = useState(false);
+
+  // Flashcards quick flip
+  const [cardFlipped, setCardFlipped] = useState(false);
+
+  useEffect(() => {
+    Promise.all([apiFetch('/api/verses'), apiFetch('/api/quick-reference')]).then(([v, qr]) => {
+      setVerses(v);
+      setQuickRef(qr);
+      if (studyFocusVerseId) {
+        const idx = v.findIndex((x) => x.id === studyFocusVerseId);
+        if (idx >= 0) {
+          setSelectedIdx(idx);
+          setSubTab('memorize');
+        }
+        setStudyFocusVerseId(null);
+      }
+    });
+    return () => {
+      if ('speechSynthesis' in window) window.speechSynthesis.cancel();
+      clearInterval(partnerTimerRef.current);
+    };
+  }, [versesVersion, studyFocusVerseId, setStudyFocusVerseId]);
+
+  const chapters = useMemo(
+    () => [...new Set(verses.map((v) => v.chapter))].sort((a, b) => a - b),
+    [verses]
+  );
+
+  const filteredVerses = useMemo(() => {
+    return verses.filter((v) => {
+      if (chapterFilter !== 'all' && v.chapter !== Number(chapterFilter)) return false;
+      if (search.trim()) {
+        const q = search.toLowerCase();
+        return v.text.toLowerCase().includes(q) || v.reference.toLowerCase().includes(q);
+      }
+      return true;
+    });
+  }, [verses, chapterFilter, search]);
+
+  const currentVerse = verses[selectedIdx] || verses[0] || null;
+  const phrases = useMemo(() => splitIntoNaturalPhrases(currentVerse?.text || ''), [currentVerse?.text]);
+  const words = useMemo(() => (currentVerse ? currentVerse.text.split(/\s+/) : []), [currentVerse]);
+
+  // Reset per-verse memorization UI when verse or method changes
+  useEffect(() => {
+    setPhraseStage(1);
+    setPhraseReps(0);
+    setPeeking(false);
+    setWholeReps(0);
+    setWholeStep('read');
+    setWholeTyped('');
+    setWholeVerifyResult(null);
+    setWriteInput('');
+    setRevealedWords({});
+    setCardFlipped(false);
+    setPartnerActive(false);
+    setPartnerIdx(0);
+    setPartnerCountdown(0);
+    clearInterval(partnerTimerRef.current);
+  }, [selectedIdx, memMethod]);
+
+  // Load Context-First Pass data when verse is selected in Memorize or Context method
+  useEffect(() => {
+    if (!currentVerse || memMethod !== 'context-first') return;
+    apiFetch(`/api/verses/${currentVerse.id}/context`)
+      .then((data) => {
+        setContextData(data);
+        setContextForm({
+          who_text: data.notes?.who_text || '',
+          what_text: data.notes?.what_text || '',
+          where_text: data.notes?.where_text || '',
+          when_text: data.notes?.when_text || '',
+          why_text: data.notes?.why_text || '',
+          hooks_text: data.notes?.hooks_text || ''
+        });
+      })
+      .catch(() => {});
+  }, [currentVerse?.id, memMethod]);
+
+  const stopSpeech = () => {
+    if ('speechSynthesis' in window) window.speechSynthesis.cancel();
+    setSpeakingId(null);
+    setChapterLoopRunning(false);
+  };
+
+  const speakVerse = (verse) => {
+    if (!('speechSynthesis' in window)) {
+      addToast({ type: 'error', title: 'TTS Unavailable', body: 'Your browser does not support Web Speech API.' });
+      return;
+    }
+    window.speechSynthesis.cancel();
+    const utter = new SpeechSynthesisUtterance(`${verse.reference}. ${verse.text}`);
+    utter.rate = speechRate;
+    utter.onend = () => {
+      if (loopRef.current) {
+        setTimeout(() => speakVerse(verse), pauseBetweenSec * 1000);
+      } else {
+        setSpeakingId(null);
+      }
+    };
+    utter.onerror = () => setSpeakingId(null);
+    setSpeakingId(verse.id);
+    window.speechSynthesis.speak(utter);
+  };
+
+  const startCarRideChapterLoop = () => {
+    if (!('speechSynthesis' in window) || !currentVerse) return;
+    const chVerses = verses.filter((v) => v.chapter === currentVerse.chapter);
+    if (chVerses.length === 0) return;
+
+    window.speechSynthesis.cancel();
+    setChapterLoopRunning(true);
+    chapterLoopRef.current = true;
+
+    let idx = Math.max(0, chVerses.findIndex((v) => v.id === currentVerse.id));
+    const speakNext = () => {
+      if (!chapterLoopRef.current) return;
+      const v = chVerses[idx % chVerses.length];
+      setSpeakingId(v.id);
+      const utter = new SpeechSynthesisUtterance(`${v.reference}. ${v.text}`);
+      utter.rate = speechRate;
+      utter.onend = () => {
+        if (!chapterLoopRef.current) return;
+        idx++;
+        setTimeout(speakNext, pauseBetweenSec * 1000);
+      };
+      utter.onerror = () => setChapterLoopRunning(false);
+      window.speechSynthesis.speak(utter);
+    };
+    speakNext();
+  };
+
+  // Partner Call-and-Response ("Repeat After Me")
+  const runPartnerPhrase = (idx) => {
+    if (!('speechSynthesis' in window) || idx >= phrases.length) {
+      setPartnerActive(false);
+      setPartnerCountdown(0);
+      return;
+    }
+    clearInterval(partnerTimerRef.current);
+    window.speechSynthesis.cancel();
+    setPartnerIdx(idx);
+    setPartnerCountdown(0);
+
+    const textToSpeak = idx === 0 ? `${currentVerse.reference}. ${phrases[idx]}` : phrases[idx];
+    const utter = new SpeechSynthesisUtterance(textToSpeak);
+    utter.rate = speechRate;
+    utter.onend = () => {
+      let left = partnerWaitSec;
+      setPartnerCountdown(left);
+      partnerTimerRef.current = setInterval(() => {
+        left -= 1;
+        setPartnerCountdown(left);
+        if (left <= 0) {
+          clearInterval(partnerTimerRef.current);
+          if (idx + 1 < phrases.length) {
+            runPartnerPhrase(idx + 1);
+          } else {
+            setPartnerActive(false);
+          }
+        }
+      }, 1000);
+    };
+    window.speechSynthesis.speak(utter);
+  };
+
+  const togglePartnerDrill = () => {
+    if (partnerActive) {
+      setPartnerActive(false);
+      setPartnerCountdown(0);
+      clearInterval(partnerTimerRef.current);
+      if ('speechSynthesis' in window) window.speechSynthesis.cancel();
+    } else {
+      setPartnerActive(true);
+      runPartnerPhrase(0);
+    }
+  };
+
+  // Self-Recording Studio (MediaRecorder)
+  const toggleRecording = async () => {
+    setMicError('');
+    if (recording) {
+      mediaRecorderRef.current?.stop();
+      setRecording(false);
+      return;
+    }
+    try {
+      if (!navigator.mediaDevices?.getUserMedia) {
+        throw new Error('Microphone recording requires HTTPS or localhost.');
+      }
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const mr = new MediaRecorder(stream);
+      chunksRef.current = [];
+      mr.ondataavailable = (e) => {
+        if (e.data.size > 0) chunksRef.current.push(e.data);
+      };
+      mr.onstop = () => {
+        const blob = new Blob(chunksRef.current, { type: 'audio/webm' });
+        const url = URL.createObjectURL(blob);
+        setRecordedUrl(url);
+        stream.getTracks().forEach((t) => t.stop());
+      };
+      mediaRecorderRef.current = mr;
+      mr.start();
+      setRecording(true);
+    } catch (err) {
+      setMicError(err.message || 'Could not access microphone.');
+    }
+  };
+
+  const renderHighlightedText = (verse) => {
+    if (!highlightUniques || !verse.unique_words?.length) return verse.text;
+    const uniqueSet = new Set(verse.unique_words.map((w) => w.toLowerCase()));
+    return verse.text.split(/(\s+)/).map((token, idx) => {
+      const clean = token.replace(/[.,;:!?"'()—–-]/g, '').toLowerCase();
+      if (clean && uniqueSet.has(clean)) {
+        return (
+          <mark
+            key={idx}
+            className="bg-amber-500/25 text-amber-200 px-1 rounded border border-amber-500/40 font-semibold"
+            title="Unique word (appears once in season material)"
+          >
+            {token}
+          </mark>
+        );
+      }
+      return <React.Fragment key={idx}>{token}</React.Fragment>;
+    });
+  };
+
+  // Deterministic pseudo-random word mask for Write-and-Erase
+  const hiddenSet = useMemo(() => {
+    if (!currentVerse) return new Set();
+    const set = new Set();
+    const total = words.length;
+    const countToHide = Math.round((maskPercent / 100) * total);
+    const indices = words.map((_, i) => i);
+    let seed = currentVerse.id * 9301 + 49297;
+    for (let i = indices.length - 1; i > 0; i--) {
+      seed = (seed * 9301 + 49297) % 233280;
+      const j = seed % (i + 1);
+      [indices[i], indices[j]] = [indices[j], indices[i]];
+    }
+    indices.slice(0, countToHide).forEach((i) => set.add(i));
+    return set;
+  }, [currentVerse, maskPercent, words.length]);
+
+  const recordStudyReview = async (grade = 'got_it') => {
+    if (!currentVerse || !defaultQuizzerId) return;
+    try {
+      const res = await apiFetch('/api/progress/update', {
+        method: 'POST',
+        body: JSON.stringify({
+          quizzer_id: defaultQuizzerId,
+          verse_id: currentVerse.id,
+          self_grade: grade
+        })
+      });
+      addToast({
+        type: grade === 'missed' ? 'warning' : 'success',
+        title: `${currentVerse.reference} Recorded`,
+        body: `Mastery is now ${MASTERY_META[res.newLevel].label}`,
+        duration: 3000
+      });
+    } catch (err) {
+      addToast({ type: 'error', title: 'Update Failed', body: err.message });
+    }
+  };
+
+  // Method 1: Phrase-Chaining rep handler
+  const handlePhraseRep = () => {
+    const nextRep = phraseReps + 1;
+    if (nextRep >= targetReps) {
+      if (phraseStage < phrases.length) {
+        setPhraseStage((s) => s + 1);
+        setPhraseReps(0);
+        addToast({
+          type: 'info',
+          title: `Phrase ${phraseStage} Locked!`,
+          body: `Adding Phrase ${phraseStage + 1} to the chain.`,
+          duration: 2500
+        });
+      } else {
+        setPhraseReps(targetReps);
+        recordStudyReview('got_it');
+      }
+    } else {
+      setPhraseReps(nextRep);
+    }
+  };
+
+  // Method 2: Whole-Verse Verification
+  const handleVerifyWholeVerse = () => {
+    if (!currentVerse) return;
+    const res = verifyExactVerse(currentVerse.text, wholeTyped);
+    setWholeVerifyResult(res);
+    setWholeStep('verify');
+  };
+
+  // Method 5: Save Context Notes
+  const handleSaveContext = async (e) => {
+    e.preventDefault();
+    if (!currentVerse) return;
+    setSavingContext(true);
+    try {
+      await apiFetch(`/api/verses/${currentVerse.id}/context`, {
+        method: 'PUT',
+        body: JSON.stringify(contextForm)
+      });
+      addToast({ type: 'success', title: 'Context Hooks Saved', body: `${currentVerse.reference} 5W notes saved.` });
+    } catch (err) {
+      addToast({ type: 'error', title: 'Save Failed', body: err.message });
+    } finally {
+      setSavingContext(false);
+    }
+  };
+
+  const writeTypedWords = writeInput.trim() ? writeInput.trim().split(/\s+/) : [];
+
+  return (
+    <div className="space-y-5">
+      {/* Sub-Navigation Pills */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="inline-flex bg-[#111827] border border-slate-800 rounded-xl p-1 gap-1">
+          {[
+            { id: 'reader', label: 'Verse Reader', icon: BookOpen },
+            { id: 'memorize', label: '5 Memorization Methods', icon: Layers },
+            { id: 'quickref', label: 'Quick Reference', icon: ListChecks }
+          ].map((t) => {
+            const Icon = t.icon;
+            return (
+              <button
+                key={t.id}
+                onClick={() => setSubTab(t.id)}
+                className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-bold transition ${
+                  subTab === t.id
+                    ? 'bg-indigo-600 text-white shadow'
+                    : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                <Icon className="w-3.5 h-3.5" /> {t.label}
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Audio Speed & Loop Controls */}
+        <div className="flex items-center gap-2 text-xs">
+          <label className="flex items-center gap-1.5 text-slate-400 bg-[#111827] border border-slate-800 px-2.5 py-1.5 rounded-lg">
+            <span>Speed</span>
+            <select
+              value={speechRate}
+              onChange={(e) => setSpeechRate(Number(e.target.value))}
+              className="bg-transparent text-white font-semibold focus:outline-none"
+            >
+              <option value={0.75} className="bg-slate-900">0.75x</option>
+              <option value={0.95} className="bg-slate-900">1.0x</option>
+              <option value={1.15} className="bg-slate-900">1.15x</option>
+              <option value={1.35} className="bg-slate-900">1.35x</option>
+            </select>
+          </label>
+          <button
+            onClick={() => setAudioLoop((v) => !v)}
+            className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border font-semibold ${
+              audioLoop
+                ? 'bg-emerald-500/20 border-emerald-500/40 text-emerald-300'
+                : 'bg-[#111827] border-slate-800 text-slate-400'
+            }`}
+          >
+            <Repeat className="w-3.5 h-3.5" /> Loop
+          </button>
+        </div>
+      </div>
+
+      {/* TAB 1: VERSE READER & REFERENCE LOOKUP */}
+      {subTab === 'reader' && (
+        <div className="space-y-4">
+          <div className="rounded-2xl bg-[#111827] border border-slate-800 p-4 flex flex-wrap items-center gap-3">
+            <div className="relative flex-1 min-w-[200px]">
+              <Search className="w-4 h-4 text-slate-500 absolute left-3 top-2.5" />
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Search keyword or reference (e.g., Pentecost, 2:38)..."
+                className="w-full bg-[#0b0f19] border border-slate-700 rounded-xl pl-9 pr-3 py-2 text-xs text-white focus:outline-none focus:border-indigo-500"
+              />
+            </div>
+
+            <select
+              value={chapterFilter}
+              onChange={(e) => setChapterFilter(e.target.value)}
+              className="bg-[#0b0f19] border border-slate-700 rounded-xl px-3 py-2 text-xs text-white"
+            >
+              <option value="all">All Chapters</option>
+              {chapters.map((c) => (
+                <option key={c} value={c}>Chapter {c}</option>
+              ))}
+            </select>
+
+            <button
+              onClick={() => setShowVerseNums((v) => !v)}
+              className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-semibold ${
+                showVerseNums
+                  ? 'bg-sky-500/20 border-sky-500/40 text-sky-300'
+                  : 'bg-slate-900 border-slate-700 text-slate-400'
+              }`}
+            >
+              {showVerseNums ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
+              Verse #s
+            </button>
+
+            <button
+              onClick={() => setHighlightUniques((v) => !v)}
+              className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-semibold ${
+                highlightUniques
+                  ? 'bg-amber-500/20 border-amber-500/40 text-amber-300'
+                  : 'bg-slate-900 border-slate-700 text-slate-400'
+              }`}
+            >
+              <Sparkles className="w-3.5 h-3.5" /> Unique Words
+            </button>
+          </div>
+
+          <div className="space-y-3">
+            {filteredVerses.map((v) => {
+              const isSpeaking = speakingId === v.id;
+              return (
+                <div
+                  key={v.id}
+                  className="rounded-2xl bg-[#111827] border border-slate-800 hover:border-slate-700 p-4 sm:p-5 transition"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+                    <div className="flex items-center gap-2">
+                      {showVerseNums && (
+                        <span className="px-2.5 py-0.5 rounded-lg bg-indigo-500/20 border border-indigo-500/30 text-indigo-300 text-xs font-extrabold">
+                          {v.reference}
+                        </span>
+                      )}
+                      <span className="text-[11px] text-slate-500">{v.division_tag}</span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        onClick={() => (isSpeaking ? stopSpeech() : speakVerse(v))}
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold border ${
+                          isSpeaking
+                            ? 'bg-rose-500/20 border-rose-500/40 text-rose-300'
+                            : 'bg-slate-800 border-slate-700 text-slate-300 hover:text-white'
+                        }`}
+                      >
+                        {isSpeaking ? <Square className="w-3 h-3 fill-current" /> : <Volume2 className="w-3.5 h-3.5" />}
+                        {isSpeaking ? 'Stop' : 'Read Aloud'}
+                      </button>
+                      <button
+                        onClick={() => {
+                          const idx = verses.findIndex((x) => x.id === v.id);
+                          if (idx >= 0) setSelectedIdx(idx);
+                          setSubTab('memorize');
+                        }}
+                        className="px-2.5 py-1.5 rounded-lg bg-indigo-600/20 hover:bg-indigo-600/30 border border-indigo-500/40 text-indigo-300 text-xs font-semibold"
+                      >
+                        Memorize
+                      </button>
+                    </div>
+                  </div>
+                  <p className="text-sm sm:text-base text-slate-100 leading-relaxed">
+                    {renderHighlightedText(v)}
+                  </p>
+                  {highlightUniques && v.unique_words?.length > 0 && (
+                    <div className="mt-3 flex flex-wrap items-center gap-1.5">
+                      <span className="text-[10px] uppercase tracking-wider text-slate-500 font-bold mr-1">
+                        Unique:
+                      </span>
+                      {v.unique_words.slice(0, 8).map((uw, i) => (
+                        <span
+                          key={i}
+                          className="px-2 py-0.5 rounded-md bg-amber-500/10 border border-amber-500/25 text-amber-300 text-[11px]"
+                        >
+                          {uw}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* TAB 2: ALL 5 REQUESTED MEMORIZATION METHODS (+ FLASHCARDS) */}
+      {subTab === 'memorize' && currentVerse && (
+        <div className="space-y-4">
+          {/* Method Selector + Verse Picker */}
+          <div className="rounded-2xl bg-[#111827] border border-slate-800 p-4 flex flex-col xl:flex-row xl:items-center justify-between gap-3">
+            <div className="flex flex-wrap gap-1.5">
+              {[
+                { id: 'phrase-chain', label: '1. Phrase-Chaining (10–15x)' },
+                { id: 'whole-verse', label: '2. Whole-Verse Drill' },
+                { id: 'write-erase', label: '3. Write & Erase / First-Letter' },
+                { id: 'audio-partner', label: '4. Audio & Call-Response' },
+                { id: 'context-first', label: '5. Context-First Pass' },
+                { id: 'flashcards', label: 'Flashcards' }
+              ].map((m) => (
+                <button
+                  key={m.id}
+                  onClick={() => setMemMethod(m.id)}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition ${
+                    memMethod === m.id
+                      ? 'bg-emerald-600/25 border-emerald-500/50 text-emerald-300'
+                      : 'bg-slate-900 border-slate-700 text-slate-400 hover:text-white'
+                  }`}
+                >
+                  {m.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                onClick={() => setSelectedIdx((i) => (i - 1 + verses.length) % verses.length)}
+                className="p-2 rounded-lg bg-slate-900 border border-slate-700 text-slate-300 hover:text-white"
+              >
+                <ChevronLeft className="w-4 h-4" />
+              </button>
+              <select
+                value={selectedIdx}
+                onChange={(e) => setSelectedIdx(Number(e.target.value))}
+                className="bg-[#0b0f19] border border-slate-700 rounded-lg px-3 py-1.5 text-xs font-bold text-white"
+              >
+                {verses.map((v, i) => (
+                  <option key={v.id} value={i}>
+                    {v.reference}
+                  </option>
+                ))}
+              </select>
+              <button
+                onClick={() => setSelectedIdx((i) => (i + 1) % verses.length)}
+                className="p-2 rounded-lg bg-slate-900 border border-slate-700 text-slate-300 hover:text-white"
+              >
+                <ChevronRight className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+
+          {/* Interactive Memorization Canvas */}
+          <div className="rounded-2xl bg-[#111827] border border-slate-800 p-5 sm:p-7 space-y-6">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="px-3 py-1 rounded-full bg-indigo-500/20 border border-indigo-500/40 text-indigo-300 text-sm font-extrabold">
+                {currentVerse.reference}
+              </span>
+              <button
+                onClick={() => (speakingId === currentVerse.id ? stopSpeech() : speakVerse(currentVerse))}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-slate-200"
+              >
+                {speakingId === currentVerse.id ? <Square className="w-3.5 h-3.5 text-rose-400" /> : <Volume2 className="w-3.5 h-3.5 text-sky-400" />}
+                {speakingId === currentVerse.id ? 'Stop Audio' : 'Listen'}
+              </button>
+            </div>
+
+            {/* METHOD 1: PHRASE-CHAINING (10x–15x REPETITION) */}
+            {memMethod === 'phrase-chain' && (
+              <div className="space-y-5">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h4 className="text-base font-extrabold text-white">Phrase-Chaining (Stack & Lock)</h4>
+                    <p className="text-xs text-slate-400">
+                      Say the reference + stacked phrases aloud {targetReps}x: first 5 reps looking, remaining reps blind!
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-1.5 text-xs">
+                    <span className="text-slate-400 font-semibold">Reps / Stage:</span>
+                    {[10, 12, 15].map((r) => (
+                      <button
+                        key={r}
+                        onClick={() => {
+                          setTargetReps(r);
+                          setPhraseReps(0);
+                        }}
+                        className={`px-2.5 py-1 rounded-lg font-bold border ${
+                          targetReps === r
+                            ? 'bg-indigo-600 text-white border-indigo-500'
+                            : 'bg-slate-900 text-slate-400 border-slate-700'
+                        }`}
+                      >
+                        {r}x
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Phrase Stage Progress Dots */}
+                <div className="flex flex-wrap items-center gap-2">
+                  {phrases.map((_, i) => {
+                    const st = i + 1;
+                    const done = st < phraseStage || (st === phrases.length && phraseReps >= targetReps);
+                    const active = st === phraseStage;
+                    return (
+                      <button
+                        key={i}
+                        onClick={() => {
+                          setPhraseStage(st);
+                          setPhraseReps(0);
+                        }}
+                        className={`px-3 py-1 rounded-full text-xs font-bold border transition ${
+                          done
+                            ? 'bg-emerald-500/20 border-emerald-500/40 text-emerald-300'
+                            : active
+                            ? 'bg-indigo-600 border-indigo-400 text-white'
+                            : 'bg-slate-900 border-slate-800 text-slate-500'
+                        }`}
+                      >
+                        Phrase {st} {done ? '✓' : ''}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* Stacked Chain Display (Looking Reps 1-5 vs Blind Reps 6-Target) */}
+                {(() => {
+                  const isBlindMode = phraseReps >= 5 && !peeking;
+                  const stackedText = phrases.slice(0, phraseStage).join(' ');
+                  return (
+                    <div className="rounded-2xl bg-[#0b0f19] border border-slate-800 p-6 space-y-3">
+                      <div className="flex items-center justify-between">
+                        <span
+                          className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold uppercase ${
+                            phraseReps >= 5
+                              ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
+                              : 'bg-sky-500/20 text-sky-300 border border-sky-500/40'
+                          }`}
+                        >
+                          {phraseReps >= 5 ? 'Blind Mode (Say From Memory!)' : 'Looking Mode (Read Aloud)'}
+                        </span>
+                        <span className="text-xs font-bold text-slate-400">
+                          Stage {phraseStage} of {phrases.length}
+                        </span>
+                      </div>
+
+                      <div className="text-lg sm:text-xl font-semibold leading-relaxed">
+                        <span className="text-indigo-400 font-extrabold mr-2">{currentVerse.reference} —</span>
+                        <span className={isBlindMode ? 'blur-md select-none text-slate-400 transition' : 'text-white transition'}>
+                          {stackedText}
+                        </span>
+                      </div>
+
+                      {phraseReps >= 5 && (
+                        <button
+                          type="button"
+                          onMouseDown={() => setPeeking(true)}
+                          onMouseUp={() => setPeeking(false)}
+                          onMouseLeave={() => setPeeking(false)}
+                          onTouchStart={() => setPeeking(true)}
+                          onTouchEnd={() => setPeeking(false)}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-slate-300"
+                        >
+                          <Eye className="w-3.5 h-3.5" /> Hold to Peek
+                        </button>
+                      )}
+                    </div>
+                  );
+                })()}
+
+                {/* Rep Tap Button */}
+                <div className="flex flex-col sm:flex-row items-center gap-3">
+                  <button
+                    onClick={handlePhraseRep}
+                    className="w-full sm:flex-1 py-4 rounded-2xl bg-gradient-to-r from-indigo-600 to-emerald-600 hover:from-indigo-500 hover:to-emerald-500 active:scale-[0.99] text-white font-black text-base shadow-xl transition"
+                  >
+                    {phraseStage === phrases.length && phraseReps >= targetReps
+                      ? 'Verse Locked! Tap to Record Mastery ✓'
+                      : `Say Aloud & Tap Rep (${phraseReps} / ${targetReps})`}
+                  </button>
+                  <button
+                    onClick={() => {
+                      setPhraseStage(1);
+                      setPhraseReps(0);
+                    }}
+                    className="px-4 py-4 rounded-2xl bg-slate-800 hover:bg-slate-700 text-xs font-bold text-slate-300"
+                  >
+                    Reset Chain
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* METHOD 2: WHOLE-VERSE DRILLING */}
+            {memMethod === 'whole-verse' && (
+              <div className="space-y-5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h4 className="text-base font-extrabold text-white">Whole-Verse Drilling</h4>
+                    <p className="text-xs text-slate-400">
+                      Read the whole verse aloud ~10x, test recall blind, and verify every small word & punctuation mark.
+                    </p>
+                  </div>
+                  <div className="flex gap-1.5">
+                    {['read', 'recall', 'verify'].map((st) => (
+                      <button
+                        key={st}
+                        onClick={() => setWholeStep(st)}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-bold capitalize border ${
+                          wholeStep === st
+                            ? 'bg-indigo-600 text-white border-indigo-500'
+                            : 'bg-slate-900 text-slate-400 border-slate-700'
+                        }`}
+                      >
+                        {st}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {wholeStep === 'read' && (
+                  <div className="space-y-4">
+                    <div className="rounded-2xl bg-[#0b0f19] border border-slate-800 p-5 text-lg text-slate-100 leading-relaxed">
+                      <span className="text-indigo-400 font-extrabold mr-2">{currentVerse.reference}:</span>
+                      {currentVerse.text}
+                    </div>
+                    <div className="flex flex-col sm:flex-row gap-3">
+                      <button
+                        onClick={() => {
+                          const next = wholeReps + 1;
+                          setWholeReps(next);
+                          if (next >= 10) setWholeStep('recall');
+                        }}
+                        className="flex-1 py-3.5 rounded-xl bg-sky-600 hover:bg-sky-500 text-white font-extrabold text-sm"
+                      >
+                        Read Out Loud Tap ({wholeReps} / 10)
+                      </button>
+                      <button
+                        onClick={() => setWholeStep('recall')}
+                        className="px-5 py-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold text-sm"
+                      >
+                        Test Recall Without Looking →
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {wholeStep === 'recall' && (
+                  <div className="space-y-3">
+                    <label className="block text-xs font-bold text-amber-300">
+                      Type the complete verse from memory (every small word and punctuation mark!):
+                    </label>
+                    <textarea
+                      rows={4}
+                      value={wholeTyped}
+                      onChange={(e) => setWholeTyped(e.target.value)}
+                      placeholder={`Type ${currentVerse.reference} word-for-word...`}
+                      className="w-full bg-[#0b0f19] border border-slate-700 focus:border-indigo-500 rounded-xl p-4 text-base text-white focus:outline-none"
+                    />
+                    <div className="flex gap-2">
+                      <button
+                        onClick={handleVerifyWholeVerse}
+                        className="px-5 py-3 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-extrabold text-sm"
+                      >
+                        Verify Words & Punctuation
+                      </button>
+                      <button
+                        onClick={() => setWholeStep('read')}
+                        className="px-4 py-3 rounded-xl bg-slate-800 text-slate-300 text-xs font-bold"
+                      >
+                        Back to Verse
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {wholeStep === 'verify' && wholeVerifyResult && (
+                  <div className="space-y-4">
+                    <div className="flex items-center justify-between p-4 rounded-xl bg-slate-900 border border-slate-800">
+                      <div>
+                        <div className="text-xs text-slate-400">Exact Word + Punctuation Accuracy</div>
+                        <div className="text-2xl font-black text-white">
+                          {wholeVerifyResult.accuracy}%{' '}
+                          <span className="text-xs font-normal text-slate-400">
+                            ({wholeVerifyResult.exactMatches}/{wholeVerifyResult.total} exact)
+                          </span>
+                        </div>
+                      </div>
+                      <div className="flex gap-2">
+                        <button
+                          onClick={() => {
+                            setWholeTyped('');
+                            setWholeStep('recall');
+                          }}
+                          className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-bold text-white"
+                        >
+                          Try Again
+                        </button>
+                        <button
+                          onClick={() => recordStudyReview(wholeVerifyResult.accuracy >= 90 ? 'got_it' : 'missed')}
+                          className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs font-bold text-white"
+                        >
+                          Save Result
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap gap-2 p-4 rounded-2xl bg-[#0b0f19] border border-slate-800">
+                      {wholeVerifyResult.results.map((tok, i) => (
+                        <span
+                          key={i}
+                          className={`px-2.5 py-1 rounded-lg text-sm font-semibold border ${
+                            tok.status === 'exact'
+                              ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                              : tok.status === 'punct'
+                              ? 'bg-amber-500/20 border-amber-500/40 text-amber-200'
+                              : 'bg-rose-500/20 border-rose-500/40 text-rose-200'
+                          }`}
+                          title={tok.status !== 'exact' ? `Expected "${tok.expected}", typed "${tok.got || '—'}"` : 'Exact match'}
+                        >
+                          {tok.expected}
+                          {tok.status !== 'exact' && (
+                            <span className="ml-1.5 text-[10px] opacity-85">
+                              (you: {tok.got || '∅'})
+                            </span>
+                          )}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* METHOD 3: WRITE-AND-ERASE / FIRST-LETTER PROMPTS */}
+            {memMethod === 'write-erase' && (
+              <div className="space-y-5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h4 className="text-base font-extrabold text-white">Write-and-Erase / First-Letter Prompts</h4>
+                    <p className="text-xs text-slate-400">
+                      Write out the verse for motor memory, then erase words progressively or drop to initial letters.
+                    </p>
+                  </div>
+                  <div className="flex gap-1.5">
+                    {[
+                      { id: 'write', label: 'Write Mode', icon: Pencil },
+                      { id: 'erase', label: 'Progressive Erase', icon: Eraser },
+                      { id: 'first-letter', label: 'First-Letter Only', icon: Layers }
+                    ].map((sm) => {
+                      const Icon = sm.icon;
+                      return (
+                        <button
+                          key={sm.id}
+                          onClick={() => setWriteSubMode(sm.id)}
+                          className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-bold border ${
+                            writeSubMode === sm.id
+                              ? 'bg-amber-500/25 border-amber-500/50 text-amber-200'
+                              : 'bg-slate-900 border-slate-700 text-slate-400'
+                          }`}
+                        >
+                          <Icon className="w-3.5 h-3.5" /> {sm.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {writeSubMode === 'write' && (
+                  <div className="space-y-4">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-semibold text-slate-400">
+                        Live word-by-word motor feedback ({writeTypedWords.length}/{words.length} words)
+                      </span>
+                      <button
+                        onClick={() => setShowWriteGuide((g) => !g)}
+                        className="text-xs font-bold text-indigo-400 hover:text-indigo-300"
+                      >
+                        {showWriteGuide ? 'Hide Text Guide' : 'Show Text Guide'}
+                      </button>
+                    </div>
+
+                    <div className="flex flex-wrap gap-1.5 p-4 rounded-xl bg-[#0b0f19] border border-slate-800">
+                      {words.map((w, idx) => {
+                        const typed = writeTypedWords[idx];
+                        const cleanExp = w.replace(/[.,;:!?"'()—–-]/g, '').toLowerCase();
+                        const cleanGot = (typed || '').replace(/[.,;:!?"'()—–-]/g, '').toLowerCase();
+                        const matched = typed && cleanExp === cleanGot;
+                        const wrong = typed && cleanExp !== cleanGot;
+                        return (
+                          <span
+                            key={idx}
+                            className={`px-2 py-0.5 rounded text-sm font-medium ${
+                              matched
+                                ? 'bg-emerald-500/20 text-emerald-300'
+                                : wrong
+                                ? 'bg-rose-500/20 text-rose-300'
+                                : showWriteGuide
+                                ? 'text-slate-400'
+                                : 'bg-slate-800 text-transparent select-none'
+                            }`}
+                          >
+                            {w}
+                          </span>
+                        );
+                      })}
+                    </div>
+
+                    <textarea
+                      rows={3}
+                      value={writeInput}
+                      onChange={(e) => setWriteInput(e.target.value)}
+                      placeholder="Write/type the verse out here to lock in motor + visual memory..."
+                      className="w-full bg-[#0b0f19] border border-slate-700 focus:border-amber-500 rounded-xl p-3.5 text-sm text-white focus:outline-none"
+                    />
+                    <div className="flex justify-between items-center">
+                      <button
+                        onClick={() => setWriteInput('')}
+                        className="px-3 py-1.5 rounded-lg bg-slate-800 text-xs font-semibold text-slate-300"
+                      >
+                        Clear Writing
+                      </button>
+                      <button
+                        onClick={() => setWriteSubMode('erase')}
+                        className="px-4 py-2 rounded-xl bg-amber-500/20 border border-amber-500/40 text-amber-300 text-xs font-bold"
+                      >
+                        Now Erase Words Progressively →
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {writeSubMode === 'erase' && (
+                  <div className="space-y-4">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-xs font-bold text-slate-400 mr-1">Erased:</span>
+                      {[0, 25, 50, 75, 100].map((pct) => (
+                        <button
+                          key={pct}
+                          onClick={() => {
+                            setMaskPercent(pct);
+                            setRevealedWords({});
+                          }}
+                          className={`px-3 py-1.5 rounded-lg text-xs font-bold border ${
+                            maskPercent === pct
+                              ? 'bg-amber-500/25 border-amber-500/50 text-amber-300'
+                              : 'bg-slate-900 border-slate-700 text-slate-400'
+                          }`}
+                        >
+                          {pct}%
+                        </button>
+                      ))}
+                      <input
+                        type="range"
+                        min={0}
+                        max={100}
+                        step={5}
+                        value={maskPercent}
+                        onChange={(e) => {
+                          setMaskPercent(Number(e.target.value));
+                          setRevealedWords({});
+                        }}
+                        className="ml-2 accent-amber-400"
+                      />
+                    </div>
+
+                    <div className="flex flex-wrap gap-2 text-lg leading-loose bg-[#0b0f19] border border-slate-800 rounded-xl p-4">
+                      {words.map((word, idx) => {
+                        const isHidden = hiddenSet.has(idx) && !revealedWords[idx];
+                        return (
+                          <button
+                            key={idx}
+                            onClick={() => setRevealedWords((p) => ({ ...p, [idx]: !p[idx] }))}
+                            className={`px-2 py-1 rounded-lg transition ${
+                              isHidden
+                                ? 'bg-slate-800 border border-dashed border-slate-600 text-transparent select-none hover:border-amber-400'
+                                : 'text-slate-100 hover:bg-slate-800/70'
+                            }`}
+                          >
+                            {word}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                {writeSubMode === 'first-letter' && (
+                  <div className="space-y-4">
+                    <p className="text-xs text-slate-400">
+                      Recite aloud from initial letters only. Tap any letter chip to reveal/hide the word.
+                    </p>
+                    <div className="flex flex-wrap gap-2">
+                      {words.map((word, idx) => {
+                        const isRev = Boolean(revealedWords[idx]);
+                        const firstChar = word.replace(/^["'‘“]+/, '').slice(0, 1);
+                        return (
+                          <button
+                            key={idx}
+                            onClick={() => setRevealedWords((prev) => ({ ...prev, [idx]: !prev[idx] }))}
+                            className={`px-3 py-2 rounded-xl font-bold text-base border transition ${
+                              isRev
+                                ? 'bg-emerald-500/20 border-emerald-500/50 text-emerald-200'
+                                : 'bg-slate-900 border-slate-700 text-indigo-300 hover:border-indigo-400'
+                            }`}
+                          >
+                            {isRev ? word : firstChar}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <div className="flex gap-2">
+                      <button
+                        onClick={() => {
+                          const all = {};
+                          words.forEach((_, i) => (all[i] = true));
+                          setRevealedWords(all);
+                        }}
+                        className="px-3 py-1.5 rounded-lg bg-slate-800 text-xs font-semibold text-slate-200"
+                      >
+                        Reveal All
+                      </button>
+                      <button
+                        onClick={() => setRevealedWords({})}
+                        className="px-3 py-1.5 rounded-lg bg-slate-800 text-xs font-semibold text-slate-200"
+                      >
+                        Hide All
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* METHOD 4: AUDIO & PARTNER CALL-AND-RESPONSE */}
+            {memMethod === 'audio-partner' && (
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+                {/* Self-Recording & Car-Ride Loop */}
+                <div className="rounded-2xl bg-[#0b0f19] border border-slate-800 p-5 space-y-4">
+                  <div className="flex items-center gap-2 text-sm font-extrabold text-white">
+                    <Headphones className="w-4 h-4 text-sky-400" />
+                    Self-Recording & Car-Ride Loop
+                  </div>
+
+                  <div className="space-y-2">
+                    <div className="text-xs font-semibold text-slate-400">Record Yourself Quoting:</div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        onClick={toggleRecording}
+                        className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold ${
+                          recording
+                            ? 'bg-rose-600 text-white animate-pulse'
+                            : 'bg-indigo-600 hover:bg-indigo-500 text-white'
+                        }`}
+                      >
+                        <Mic className="w-3.5 h-3.5" />
+                        {recording ? 'Stop Recording' : 'Record Voice'}
+                      </button>
+                      {recordedUrl && (
+                        <label className="inline-flex items-center gap-1.5 text-xs text-slate-300 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={loopRecording}
+                            onChange={(e) => {
+                              setLoopRecording(e.target.checked);
+                              if (audioElemRef.current) audioElemRef.current.loop = e.target.checked;
+                            }}
+                          />
+                          Loop Playback
+                        </label>
+                      )}
+                    </div>
+                    {micError && (
+                      <div className="text-xs text-amber-300 bg-amber-500/10 border border-amber-500/30 rounded-lg p-2">
+                        {micError}
+                      </div>
+                    )}
+                    {recordedUrl && (
+                      <audio
+                        ref={audioElemRef}
+                        src={recordedUrl}
+                        controls
+                        loop={loopRecording}
+                        className="w-full h-9 mt-2"
+                      />
+                    )}
+                  </div>
+
+                  <div className="pt-3 border-t border-slate-800 space-y-2.5">
+                    <div className="text-xs font-semibold text-slate-400">
+                      Hands-Free Chapter Audio (Car Rides / Chores):
+                    </div>
+                    <div className="flex items-center gap-2 text-xs">
+                      <span className="text-slate-400">Pause between verses:</span>
+                      <select
+                        value={pauseBetweenSec}
+                        onChange={(e) => setPauseBetweenSec(Number(e.target.value))}
+                        className="bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-white"
+                      >
+                        {[2, 3, 4, 5, 6].map((s) => (
+                          <option key={s} value={s}>{s}s</option>
+                        ))}
+                      </select>
+                    </div>
+                    <button
+                      onClick={chapterLoopRunning ? stopSpeech : startCarRideChapterLoop}
+                      className={`w-full py-2.5 rounded-xl text-xs font-extrabold flex items-center justify-center gap-1.5 ${
+                        chapterLoopRunning
+                          ? 'bg-rose-600 text-white'
+                          : 'bg-sky-600 hover:bg-sky-500 text-white'
+                      }`}
+                    >
+                      {chapterLoopRunning ? <Square className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
+                      {chapterLoopRunning
+                        ? 'Stop Chapter Audio Loop'
+                        : `Play Chapter ${currentVerse.chapter} Hands-Free Loop`}
+                    </button>
+                  </div>
+                </div>
+
+                {/* Partner "Repeat After Me" Call-and-Response */}
+                <div className="rounded-2xl bg-[#0b0f19] border border-slate-800 p-5 space-y-4">
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-2 text-sm font-extrabold text-white">
+                      <Users className="w-4 h-4 text-emerald-400" />
+                      Partner "Repeat After Me" Drill
+                    </div>
+                    <select
+                      value={partnerWaitSec}
+                      onChange={(e) => setPartnerWaitSec(Number(e.target.value))}
+                      className="bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-xs text-white"
+                    >
+                      {[3, 4, 5, 6, 8].map((s) => (
+                        <option key={s} value={s}>Repeat Window: {s}s</option>
+                      ))}
+                    </select>
+                  </div>
+
+                  {partnerCountdown > 0 && (
+                    <div className="p-3 rounded-xl bg-emerald-500/20 border border-emerald-500/50 text-emerald-200 text-center font-black text-sm animate-pulse">
+                      YOUR TURN — REPEAT ALOUD! ({partnerCountdown}s)
+                    </div>
+                  )}
+
+                  <div className="space-y-2 max-h-52 overflow-y-auto">
+                    {phrases.map((ph, i) => (
+                      <div
+                        key={i}
+                        onClick={() => {
+                          setPartnerActive(true);
+                          runPartnerPhrase(i);
+                        }}
+                        className={`p-3 rounded-xl border text-xs cursor-pointer transition ${
+                          partnerActive && partnerIdx === i
+                            ? 'bg-indigo-600/25 border-indigo-500 text-white font-bold'
+                            : 'bg-slate-900/70 border-slate-800 text-slate-300 hover:border-slate-600'
+                        }`}
+                      >
+                        <span className="text-indigo-400 font-mono mr-2">#{i + 1}</span>
+                        {ph}
+                      </div>
+                    ))}
+                  </div>
+
+                  <div className="flex gap-2">
+                    <button
+                      onClick={togglePartnerDrill}
+                      className={`flex-1 py-2.5 rounded-xl text-xs font-extrabold ${
+                        partnerActive
+                          ? 'bg-rose-600 text-white'
+                          : 'bg-emerald-600 hover:bg-emerald-500 text-white'
+                      }`}
+                    >
+                      {partnerActive ? 'Stop Drill' : 'Start Call-and-Response'}
+                    </button>
+                    {partnerActive && partnerIdx + 1 < phrases.length && (
+                      <button
+                        onClick={() => runPartnerPhrase(partnerIdx + 1)}
+                        className="px-3.5 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-bold text-white"
+                      >
+                        Next Cue →
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* METHOD 5: CONTEXT-FIRST PASS */}
+            {memMethod === 'context-first' && (
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+                {/* 5W Context Hooks Form */}
+                <form onSubmit={handleSaveContext} className="rounded-2xl bg-[#0b0f19] border border-slate-800 p-5 space-y-3">
+                  <div className="flex items-center justify-between">
+                    <h4 className="text-sm font-extrabold text-white">5W Context-First Pass</h4>
+                    <span className="text-[11px] text-slate-400">Build hooks before rote reps</span>
+                  </div>
+                  <p className="text-xs text-slate-400 bg-slate-900/80 rounded-xl p-3 border border-slate-800">
+                    {currentVerse.text}
+                  </p>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+                    {[
+                      ['who_text', 'Who (Speaker / People)'],
+                      ['what_text', 'What (Action / Command)'],
+                      ['where_text', 'Where (Location)'],
+                      ['when_text', 'When (Timeline)'],
+                      ['why_text', 'Why (Purpose / Flow)']
+                    ].map(([field, label]) => (
+                      <label key={field} className={field === 'why_text' ? 'sm:col-span-2 block' : 'block'}>
+                        <span className="text-slate-400 font-semibold">{label}</span>
+                        <input
+                          value={contextForm[field]}
+                          onChange={(e) => setContextForm({ ...contextForm, [field]: e.target.value })}
+                          className="mt-1 w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-white"
+                        />
+                      </label>
+                    ))}
+                  </div>
+                  <label className="block text-xs">
+                    <span className="text-amber-300 font-semibold">Memory Hooks & Tricky Distinctions</span>
+                    <textarea
+                      rows={2}
+                      value={contextForm.hooks_text}
+                      onChange={(e) => setContextForm({ ...contextForm, hooks_text: e.target.value })}
+                      className="mt-1 w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-white"
+                    />
+                  </label>
+                  <button
+                    type="submit"
+                    disabled={savingContext}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-xs font-bold text-white"
+                  >
+                    <Save className="w-3.5 h-3.5" /> {savingContext ? 'Saving...' : 'Save Context Notes'}
+                  </button>
+                </form>
+
+                {/* Repeated Words & Similar Verses Watch-Out */}
+                <div className="rounded-2xl bg-[#0b0f19] border border-slate-800 p-5 space-y-4">
+                  <div className="flex items-center gap-2 text-sm font-extrabold text-amber-300">
+                    <AlertTriangle className="w-4 h-4" />
+                    Repeated Words & Similar Verses Watch-Out
+                  </div>
+
+                  {contextData?.repeatedInVerse?.length > 0 && (
+                    <div className="space-y-1.5">
+                      <div className="text-xs font-bold text-slate-300">Repeated inside this verse:</div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {contextData.repeatedInVerse.map((r) => (
+                          <span
+                            key={r.word}
+                            className="px-2.5 py-1 rounded-lg bg-sky-500/15 border border-sky-500/30 text-sky-300 text-xs font-bold"
+                          >
+                            "{r.word}" ({r.count}x)
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="space-y-2.5">
+                    <div className="text-xs font-bold text-slate-300 flex items-center gap-1.5">
+                      <Link2 className="w-3.5 h-3.5 text-indigo-400" />
+                      Verses That Sound Similar (Compare Side-by-Side):
+                    </div>
+                    {(contextData?.similarVerses || []).length === 0 ? (
+                      <div className="text-xs text-slate-500 p-4 rounded-xl bg-slate-900/70 border border-slate-800">
+                        No strong word overlap found with other verses in this set.
+                      </div>
+                    ) : (
+                      contextData.similarVerses.map((sv) => (
+                        <div key={sv.verse_id} className="rounded-xl bg-slate-900/80 border border-slate-800 p-3 space-y-1.5">
+                          <div className="flex items-center justify-between">
+                            <span className="text-xs font-extrabold text-indigo-300">{sv.reference}</span>
+                            <div className="flex flex-wrap gap-1">
+                              {sv.sharedWords.slice(0, 4).map((w) => (
+                                <span key={w} className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 text-[10px] font-bold">
+                                  {w}
+                                </span>
+                              ))}
+                            </div>
+                          </div>
+                          <p className="text-xs text-slate-400 leading-relaxed">{sv.text}</p>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* FLASHCARDS (FLIP MODE + AUTO PROGRESS UPDATE) */}
+            {memMethod === 'flashcards' && (
+              <div className="space-y-5">
+                <div
+                  onClick={() => setCardFlipped((f) => !f)}
+                  className="min-h-[210px] rounded-2xl bg-gradient-to-br from-slate-900 to-[#0f172a] border-2 border-indigo-500/40 p-6 flex flex-col items-center justify-center text-center cursor-pointer hover:border-indigo-400 transition"
+                >
+                  {!cardFlipped ? (
+                    <>
+                      <div className="text-xs uppercase tracking-widest text-indigo-400 font-bold mb-2">
+                        Quote From Reference
+                      </div>
+                      <div className="text-3xl font-black text-white">{currentVerse.reference}</div>
+                      <div className="mt-4 inline-flex items-center gap-1.5 text-xs text-slate-400">
+                        <RotateCw className="w-3.5 h-3.5" /> Tap card to flip & verify
+                      </div>
+                    </>
+                  ) : (
+                    <>
+                      <div className="text-xs uppercase tracking-widest text-emerald-400 font-bold mb-3">
+                        {currentVerse.reference}
+                      </div>
+                      <p className="text-lg sm:text-xl text-slate-100 leading-relaxed max-w-2xl">
+                        {currentVerse.text}
+                      </p>
+                    </>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <button
+                    onClick={() => {
+                      recordStudyReview('missed');
+                      setSelectedIdx((i) => (i + 1) % verses.length);
+                    }}
+                    className="py-3 rounded-xl bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/40 text-rose-300 font-extrabold text-sm flex items-center justify-center gap-2"
+                  >
+                    <X className="w-4 h-4" /> Missed (Level 1/2)
+                  </button>
+                  <button
+                    onClick={() => {
+                      recordStudyReview('got_it');
+                      setSelectedIdx((i) => (i + 1) % verses.length);
+                    }}
+                    className="py-3 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/40 text-emerald-300 font-extrabold text-sm flex items-center justify-center gap-2"
+                  >
+                    <Check className="w-4 h-4" /> Got It! (Level 3/4)
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* TAB 3: QUICK REFERENCE SHEET */}
+      {subTab === 'quickref' && (
+        <div className="space-y-4">
+          <div className="flex flex-wrap gap-2">
+            {[
+              { id: 'numbers', label: `Numbers (${quickRef.numbers.length})` },
+              { id: 'people', label: `People (${quickRef.people.length})` },
+              { id: 'places', label: `Places (${quickRef.places.length})` },
+              { id: 'lists', label: `Lists (${quickRef.lists.length})` }
+            ].map((cat) => (
+              <button
+                key={cat.id}
+                onClick={() => setQuickRefFilter(cat.id)}
+                className={`px-3.5 py-2 rounded-xl text-xs font-bold border ${
+                  quickRefFilter === cat.id
+                    ? 'bg-indigo-600/25 border-indigo-500/50 text-indigo-300'
+                    : 'bg-[#111827] border-slate-800 text-slate-400 hover:text-white'
+                }`}
+              >
+                {cat.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            {(quickRef[quickRefFilter] || []).map((entry, idx) => (
+              <div
+                key={`${entry.verse_id}-${entry.item}-${idx}`}
+                className="rounded-xl bg-[#111827] border border-slate-800 p-4 space-y-1.5"
+              >
+                <div className="flex items-center justify-between">
+                  <span className="text-sm font-extrabold text-amber-300">{entry.item}</span>
+                  <span className="px-2 py-0.5 rounded-md bg-indigo-500/20 text-indigo-300 text-xs font-bold">
+                    {entry.reference}
+                  </span>
+                </div>
+                <p className="text-xs text-slate-400 leading-relaxed">{entry.snippet}</p>
+              </div>
+            ))}
+            {(quickRef[quickRefFilter] || []).length === 0 && (
+              <div className="text-xs text-slate-500 p-6">No entries detected in this category yet.</div>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

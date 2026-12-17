@@ -1,0 +1,9 @@
+node_modules/
+client/node_modules/
+client/dist/
+data/
+.env
+*.zip
+deploy_to_pi.py
+deploy_to_pi.bat
+*.log

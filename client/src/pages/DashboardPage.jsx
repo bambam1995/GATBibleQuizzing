@@ -1,0 +1,1322 @@
+import React, { useEffect, useState, useCallback } from 'react';
+import {
+  Play,
+  Pause,
+  BookOpen,
+  Zap,
+  Calendar,
+  Target,
+  Upload,
+  Sliders,
+  Plus,
+  Trash2,
+  Mic,
+  CheckCircle2,
+  AlertCircle,
+  Clock,
+  Users,
+  KeyRound,
+  UserPlus,
+  Gamepad2,
+  Building2,
+  Copy,
+  RefreshCw,
+  Link2,
+  X
+} from 'lucide-react';
+import { useApp } from '../context/AppContext';
+import { apiFetch, formatRelativeTime, MASTERY_META } from '../utils/api';
+import MaterialImporterModal from '../components/MaterialImporterModal';
+import DailyMemorizationCard from '../components/DailyMemorizationCard';
+
+const ALL_DIVISIONS = ['Beginner', 'Junior', 'Intermediate', 'Senior'];
+
+export default function DashboardPage() {
+  const {
+    users,
+    currentUser,
+    refreshMe,
+    refreshUsers,
+    activeSessions,
+    openQuotingSession,
+    setActiveTab,
+    openStudyForVerse,
+    linkedQuizzers,
+    selectedQuizzerId,
+    setSelectedQuizzerId,
+    defaultQuizzerId,
+    activeDivisions,
+    progressVersion,
+    versesVersion,
+    addToast
+  } = useApp();
+
+  const [progress, setProgress] = useState([]);
+  const [teamMatrix, setTeamMatrix] = useState(null);
+  const [tournaments, setTournaments] = useState([]);
+  const [goals, setGoals] = useState([]);
+  const [presets, setPresets] = useState([]);
+  const [showImporter, setShowImporter] = useState(false);
+  const [editingPreset, setEditingPreset] = useState(null);
+
+  // Coach Team Setup State
+  const [teamNameDraft, setTeamNameDraft] = useState(currentUser.team?.name || '');
+  const [teamDivsDraft, setTeamDivsDraft] = useState(activeDivisions);
+  const [savingTeam, setSavingTeam] = useState(false);
+
+  // Parent Multi-Kid Link Modal State
+  const [showLinkKidsModal, setShowLinkKidsModal] = useState(false);
+  const [linkKidsDraft, setLinkKidsDraft] = useState([]);
+  const [savingKidsLink, setSavingKidsLink] = useState(false);
+  const [coachPlanQuizzer, setCoachPlanQuizzer] = useState(null);
+
+  const [newGoal, setNewGoal] = useState({ title: '', verse_range: '', target_level: 3, due_date: '2027-01-28' });
+  const [newUserForm, setNewUserForm] = useState({
+    name: '',
+    username: '',
+    password: '',
+    role: 'quizzer',
+    division: activeDivisions[0] || 'Beginner',
+    linked_quizzer_ids: []
+  });
+  const [resetPwUser, setResetPwUser] = useState(null);
+  const [resetPwValue, setResetPwValue] = useState('');
+
+  useEffect(() => {
+    setTeamNameDraft(currentUser.team?.name || '');
+    setTeamDivsDraft(currentUser.team?.active_divisions || ALL_DIVISIONS);
+  }, [currentUser.team?.name, currentUser.team?.active_divisions]);
+
+  const loadData = useCallback(async () => {
+    try {
+      const [tourneys, goalList] = await Promise.all([
+        apiFetch('/api/tournaments'),
+        apiFetch('/api/goals')
+      ]);
+      setTournaments(tourneys);
+      setGoals(goalList);
+
+      if (currentUser.role === 'coach') {
+        const [matrix, presetList] = await Promise.all([
+          apiFetch('/api/team-matrix'),
+          apiFetch('/api/division-presets')
+        ]);
+        setTeamMatrix(matrix);
+        setPresets(presetList);
+      } else if (defaultQuizzerId) {
+        const prog = await apiFetch(`/api/progress/${defaultQuizzerId}`);
+        setProgress(prog);
+      } else {
+        setProgress([]);
+      }
+    } catch {}
+  }, [currentUser.role, defaultQuizzerId]);
+
+  useEffect(() => {
+    loadData();
+  }, [loadData, progressVersion, versesVersion]);
+
+  const handleAddGoal = async (e) => {
+    e.preventDefault();
+    if (!newGoal.title || !newGoal.verse_range) return;
+    try {
+      await apiFetch('/api/goals', {
+        method: 'POST',
+        body: JSON.stringify({ ...newGoal, assigned_by: currentUser.name })
+      });
+      setNewGoal({ title: '', verse_range: '', target_level: 3, due_date: '2027-01-28' });
+      loadData();
+      addToast({ type: 'success', title: 'Study Goal Assigned', body: newGoal.title });
+    } catch (err) {
+      addToast({ type: 'error', title: 'Error', body: err.message });
+    }
+  };
+
+  const handleDeleteGoal = async (id) => {
+    await apiFetch(`/api/goals/${id}`, { method: 'DELETE' });
+    loadData();
+  };
+
+  const handleSavePreset = async (e) => {
+    e.preventDefault();
+    try {
+      await apiFetch(`/api/division-presets/${editingPreset.id}`, {
+        method: 'PUT',
+        body: JSON.stringify(editingPreset)
+      });
+      setEditingPreset(null);
+      loadData();
+      addToast({ type: 'success', title: 'Division Rules Updated', body: `${editingPreset.name} preset saved.` });
+    } catch (err) {
+      addToast({ type: 'error', title: 'Save Failed', body: err.message });
+    }
+  };
+
+  const handleCreateUser = async (e) => {
+    e.preventDefault();
+    try {
+      await apiFetch('/api/users', {
+        method: 'POST',
+        body: JSON.stringify({
+          ...newUserForm,
+          linked_quizzer_ids: newUserForm.role === 'parent' ? newUserForm.linked_quizzer_ids : []
+        })
+      });
+      setNewUserForm({
+        name: '',
+        username: '',
+        password: '',
+        role: 'quizzer',
+        division: activeDivisions[0] || 'Beginner',
+        linked_quizzer_ids: []
+      });
+      await refreshUsers();
+      loadData();
+      addToast({ type: 'success', title: 'Account Created', body: `Added ${newUserForm.name} (@${newUserForm.username}).` });
+    } catch (err) {
+      addToast({ type: 'error', title: 'Create User Failed', body: err.message });
+    }
+  };
+
+  const handleSaveTeamSettings = async (e) => {
+    e.preventDefault();
+    if (teamDivsDraft.length === 0) {
+      addToast({ type: 'error', title: 'Division Required', body: 'Select at least one active division.' });
+      return;
+    }
+    setSavingTeam(true);
+    try {
+      await apiFetch('/api/team', {
+        method: 'PATCH',
+        body: JSON.stringify({ name: teamNameDraft, active_divisions: teamDivsDraft })
+      });
+      await refreshMe();
+      addToast({ type: 'success', title: 'Team Updated', body: 'Church name & active divisions saved.' });
+    } catch (err) {
+      addToast({ type: 'error', title: 'Update Failed', body: err.message });
+    } finally {
+      setSavingTeam(false);
+    }
+  };
+
+  const handleRotateCode = async (rotateJoin, rotateCoach) => {
+    try {
+      await apiFetch('/api/team/rotate-codes', {
+        method: 'POST',
+        body: JSON.stringify({ rotateJoin, rotateCoach })
+      });
+      await refreshMe();
+      addToast({ type: 'info', title: 'Invite Code Rotated', body: 'Previous code is now retired.' });
+    } catch (err) {
+      addToast({ type: 'error', title: 'Rotate Failed', body: err.message });
+    }
+  };
+
+  const handleCopyCode = (code, label) => {
+    if (navigator.clipboard) navigator.clipboard.writeText(code).catch(() => {});
+    addToast({ type: 'success', title: `${label} Copied`, body: code, duration: 2200 });
+  };
+
+  const handleSaveParentLinks = async () => {
+    setSavingKidsLink(true);
+    try {
+      await apiFetch(`/api/users/${currentUser.id}/linked-quizzers`, {
+        method: 'PUT',
+        body: JSON.stringify({ quizzer_ids: linkKidsDraft })
+      });
+      await refreshMe();
+      setShowLinkKidsModal(false);
+      addToast({ type: 'success', title: 'Linked Children Saved', body: 'Your Parent View has been updated.' });
+    } catch (err) {
+      addToast({ type: 'error', title: 'Save Failed', body: err.message });
+    } finally {
+      setSavingKidsLink(false);
+    }
+  };
+
+  const handleResetUserPassword = async (e) => {
+    e.preventDefault();
+    if (!resetPwUser || !resetPwValue) return;
+    try {
+      await apiFetch(`/api/users/${resetPwUser.id}/password`, {
+        method: 'PATCH',
+        body: JSON.stringify({ newPassword: resetPwValue })
+      });
+      addToast({ type: 'success', title: 'Password Reset', body: `Updated password for ${resetPwUser.name}.` });
+      setResetPwUser(null);
+      setResetPwValue('');
+    } catch (err) {
+      addToast({ type: 'error', title: 'Reset Failed', body: err.message });
+    }
+  };
+
+  const handleDeleteUser = async (u) => {
+    if (!window.confirm(`Delete account for ${u.name} (@${u.username})?`)) return;
+    try {
+      await apiFetch(`/api/users/${u.id}`, { method: 'DELETE' });
+      await refreshUsers();
+      loadData();
+      addToast({ type: 'info', title: 'Account Removed', body: u.name });
+    } catch (err) {
+      addToast({ type: 'error', title: 'Delete Failed', body: err.message });
+    }
+  };
+
+  // Compute personal/linked progress stats
+  const counts = { 1: 0, 2: 0, 3: 0, 4: 0 };
+  progress.forEach((p) => {
+    counts[p.mastery_level] = (counts[p.mastery_level] || 0) + 1;
+  });
+  const totalV = progress.length || 1;
+  const quizReadyPct = Math.round((counts[4] / totalV) * 100);
+  const needsAttention = progress.filter((p) => p.mastery_level <= 2).slice(0, 5);
+  const nextTourney = tournaments[0];
+
+  // Relevant active/paused quoting sessions for Parent (ALL linked kids) or Coach
+  const parentLinkedIds = currentUser.linked_quizzer_ids || [];
+  const visibleSessions =
+    currentUser.role === 'parent'
+      ? activeSessions.filter((s) => parentLinkedIds.includes(s.quizzer_id))
+      : currentUser.role === 'coach'
+      ? activeSessions
+      : [];
+
+  const activeChildObj = linkedQuizzers.find((q) => q.id === selectedQuizzerId) || linkedQuizzers[0] || null;
+  const filteredPresets = presets.filter((p) => activeDivisions.includes(p.name));
+
+  return (
+    <div className="space-y-6">
+      {/* Greeting & Quick Actions */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div>
+          <h2 className="text-2xl font-extrabold text-white tracking-tight">
+            Welcome back, {currentUser.name}
+          </h2>
+          <p className="text-sm text-slate-400 mt-0.5">
+            {currentUser.role === 'coach'
+              ? `${currentUser.team?.name || 'Team'} • Active Divisions: ${activeDivisions.join(', ')}`
+              : currentUser.role === 'parent'
+              ? activeChildObj
+                ? `Tracking ${activeChildObj.name} (${activeChildObj.division}) • ${linkedQuizzers.length} linked child(ren)`
+                : 'Link your child(ren) below to track progress and synced quoting.'
+              : `${currentUser.team?.name || 'Team'} • ${currentUser.division} Division`}
+          </p>
+        </div>
+
+        <div className="flex flex-wrap gap-2">
+          {currentUser.role === 'coach' && (
+            <button
+              onClick={() => setShowImporter(true)}
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-xs font-bold text-white shadow-lg shadow-indigo-500/20"
+            >
+              <Upload className="w-4 h-4" /> Material Importer
+            </button>
+          )}
+          {(currentUser.role === 'parent' || currentUser.role === 'coach') && (
+            <button
+              onClick={() => openQuotingSession(visibleSessions[0]?.id || null)}
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-xs font-bold text-amber-300"
+            >
+              <Mic className="w-4 h-4" /> Synced Quoting
+            </button>
+          )}
+          <button
+            onClick={() => setActiveTab('games')}
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-sky-600/20 hover:bg-sky-600/30 border border-sky-500/40 text-xs font-bold text-sky-300"
+          >
+            <Gamepad2 className="w-4 h-4" /> Review Games
+          </button>
+          <button
+            onClick={() => setActiveTab('mockquiz')}
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/40 text-xs font-bold text-emerald-300"
+          >
+            <Zap className="w-4 h-4" /> Mock Quiz
+          </button>
+        </div>
+      </div>
+
+      {/* PARENT MULTI-KID SWITCHER BAR */}
+      {currentUser.role === 'parent' && (
+        <div className="rounded-2xl bg-[#111827] border border-slate-800 p-3.5 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-xs font-bold uppercase tracking-wider text-slate-400 mr-1">
+              Viewing Child:
+            </span>
+            {linkedQuizzers.length === 0 ? (
+              <span className="text-xs text-amber-300 font-semibold">
+                No quizzers linked yet.
+              </span>
+            ) : (
+              linkedQuizzers.map((q) => (
+                <button
+                  key={q.id}
+                  onClick={() => setSelectedQuizzerId(q.id)}
+                  className={`px-3.5 py-1.5 rounded-xl text-xs font-bold border transition ${
+                    selectedQuizzerId === q.id
+                      ? 'bg-indigo-600 border-indigo-400 text-white shadow'
+                      : 'bg-slate-900 border-slate-700 text-slate-300 hover:text-white'
+                  }`}
+                >
+                  {q.name} ({q.division})
+                </button>
+              ))
+            )}
+          </div>
+          <button
+            onClick={() => {
+              setLinkKidsDraft(currentUser.linked_quizzer_ids || []);
+              setShowLinkKidsModal(true);
+            }}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/40 text-emerald-300 text-xs font-bold"
+          >
+            <Link2 className="w-3.5 h-3.5" /> Link / Manage Kids
+          </button>
+        </div>
+      )}
+
+      {/* PROMINENT SYNCED QUOTING SESSION HANDOFF BANNER (Parent & Coach View) */}
+      {visibleSessions.length > 0 && (
+        <div className="space-y-3">
+          {visibleSessions.map((sess) => {
+            const isPaused = sess.status === 'paused';
+            const verseNum = Math.min(sess.current_index + 1, sess.total_verses || 1);
+            return (
+              <div
+                key={sess.id}
+                className={`rounded-2xl border p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-xl ${
+                  isPaused
+                    ? 'bg-gradient-to-r from-amber-500/15 via-[#1e293b] to-[#111827] border-amber-500/50'
+                    : 'bg-gradient-to-r from-emerald-500/15 via-[#1e293b] to-[#111827] border-emerald-500/50'
+                }`}
+              >
+                <div className="space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span
+                      className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold uppercase tracking-wide ${
+                        isPaused
+                          ? 'bg-amber-500/25 text-amber-300 border border-amber-500/40'
+                          : 'bg-emerald-500/25 text-emerald-300 border border-emerald-500/40'
+                      }`}
+                    >
+                      {isPaused ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3" />}
+                      {isPaused ? 'Paused Quoting Session' : 'Live Active Session'}
+                    </span>
+                    <span className="text-xs font-semibold text-slate-300">
+                      {sess.quizzer_name} • {sess.material_scope}
+                    </span>
+                  </div>
+                  <div className="text-base sm:text-lg font-extrabold text-white">
+                    {sess.current_reference}{' '}
+                    <span className="text-sm font-semibold text-slate-400">
+                      (Verse {verseNum} of {sess.total_verses})
+                    </span>
+                  </div>
+                  <div className="text-xs text-slate-400 flex items-center gap-1.5">
+                    <Clock className="w-3.5 h-3.5" />
+                    {isPaused ? 'Paused' : 'Updated'} by{' '}
+                    <span className="text-slate-200 font-semibold">{sess.updated_by_name}</span>{' '}
+                    {formatRelativeTime(sess.updated_at)}
+                  </div>
+                </div>
+
+                <button
+                  onClick={() => openQuotingSession(sess.id)}
+                  className="inline-flex items-center justify-center gap-2 px-5 py-3 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-sm shadow-lg shadow-amber-500/20 shrink-0 transition"
+                >
+                  <Play className="w-4 h-4 fill-current" />
+                  Resume Session
+                </button>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {/* COACH VIEW: Team Setup/Codes + Matrix + Weekly Goals + Division Presets */}
+      {currentUser.role === 'coach' && teamMatrix && (
+        <>
+          {/* Church Team Setup, Active Divisions & Invite Codes */}
+          <div className="rounded-2xl bg-[#111827] border border-slate-800 p-5 grid grid-cols-1 lg:grid-cols-2 gap-6">
+            <form onSubmit={handleSaveTeamSettings} className="space-y-3">
+              <div className="flex items-center gap-2">
+                <Building2 className="w-4 h-4 text-indigo-400" />
+                <h3 className="text-base font-bold text-white">Church Team & Active Divisions</h3>
+              </div>
+              <input
+                type="text"
+                value={teamNameDraft}
+                onChange={(e) => setTeamNameDraft(e.target.value)}
+                placeholder="Church / Team Name"
+                className="w-full bg-[#0b0f19] border border-slate-700 rounded-xl px-3 py-2 text-sm font-semibold text-white"
+              />
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                {ALL_DIVISIONS.map((div) => {
+                  const active = teamDivsDraft.includes(div);
+                  return (
+                    <button
+                      key={div}
+                      type="button"
+                      onClick={() =>
+                        setTeamDivsDraft((prev) =>
+                          prev.includes(div) ? prev.filter((d) => d !== div) : [...prev, div]
+                        )
+                      }
+                      className={`py-2 px-2.5 rounded-xl text-xs font-bold border transition ${
+                        active
+                          ? 'bg-indigo-600/25 border-indigo-400 text-indigo-200'
+                          : 'bg-slate-900 border-slate-800 text-slate-500 hover:text-slate-300'
+                      }`}
+                    >
+                      {active ? '✓ ' : ''}{div}
+                    </button>
+                  );
+                })}
+              </div>
+              <button
+                type="submit"
+                disabled={savingTeam}
+                className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-xs font-bold text-white"
+              >
+                {savingTeam ? 'Saving...' : 'Save Team & Divisions'}
+              </button>
+            </form>
+
+            <div className="space-y-3">
+              <div className="text-sm font-bold text-white flex items-center gap-2">
+                <KeyRound className="w-4 h-4 text-amber-400" /> Shareable Team Onboarding Codes
+              </div>
+              <p className="text-xs text-slate-400">
+                Give the <strong>Team Join Code</strong> to quizzers and parents, or the <strong>Coach Code</strong> to assistant coaches.
+              </p>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="rounded-xl bg-slate-900/90 border border-slate-800 p-3 space-y-2">
+                  <div className="text-[11px] font-bold uppercase text-emerald-400">Team Join Code</div>
+                  <div className="text-lg font-black font-mono text-white tracking-wider">
+                    {currentUser.team?.join_code}
+                  </div>
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      onClick={() => handleCopyCode(currentUser.team?.join_code, 'Team Join Code')}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-[11px] font-bold text-slate-200"
+                    >
+                      <Copy className="w-3 h-3" /> Copy
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleRotateCode(true, false)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-[11px] font-bold text-slate-400 hover:text-white"
+                    >
+                      <RefreshCw className="w-3 h-3" /> Rotate
+                    </button>
+                  </div>
+                </div>
+
+                <div className="rounded-xl bg-slate-900/90 border border-slate-800 p-3 space-y-2">
+                  <div className="text-[11px] font-bold uppercase text-indigo-400">Coach Invite Code</div>
+                  <div className="text-lg font-black font-mono text-white tracking-wider">
+                    {currentUser.team?.coach_code}
+                  </div>
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      onClick={() => handleCopyCode(currentUser.team?.coach_code, 'Coach Invite Code')}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-[11px] font-bold text-slate-200"
+                    >
+                      <Copy className="w-3 h-3" /> Copy
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleRotateCode(false, true)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-[11px] font-bold text-slate-400 hover:text-white"
+                    >
+                      <RefreshCw className="w-3 h-3" /> Rotate
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div className="rounded-2xl bg-[#111827] border border-slate-800 p-5">
+            <div className="flex items-center justify-between mb-4">
+              <div>
+                <h3 className="text-base font-bold text-white">Team Mastery Progress Matrix</h3>
+                <p className="text-xs text-slate-400">
+                  Real-time Levels 1–4 breakdown across all {teamMatrix.totalVerses} season verses.
+                </p>
+              </div>
+              <button
+                onClick={() => setActiveTab('progress')}
+                className="text-xs font-semibold text-indigo-400 hover:text-indigo-300"
+              >
+                Full Heatmap →
+              </button>
+            </div>
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="border-b border-slate-800 text-[11px] uppercase tracking-wider text-slate-400">
+                    <th className="py-2.5 pr-4">Quizzer</th>
+                    <th className="py-2.5 px-3">Division</th>
+                    <th className="py-2.5 px-3 text-rose-400">L1 Exposed</th>
+                    <th className="py-2.5 px-3 text-amber-400">L2 Familiar</th>
+                    <th className="py-2.5 px-3 text-sky-400">L3 Recitable</th>
+                    <th className="py-2.5 px-3 text-emerald-400">L4 Quiz-Ready</th>
+                    <th className="py-2.5 px-3 text-right">Readiness</th>
+                    <th className="py-2.5 pl-3 text-right">Plan</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-800/70 text-sm">
+                  {teamMatrix.quizzers.map((q) => (
+                    <tr key={q.id} className="hover:bg-slate-800/40">
+                      <td className="py-3 pr-4 font-semibold text-white flex items-center gap-2.5">
+                        <span
+                          className="w-7 h-7 rounded-full flex items-center justify-center text-[11px] font-bold text-white"
+                          style={{ backgroundColor: q.avatar_color }}
+                        >
+                          {q.name.slice(0, 2).toUpperCase()}
+                        </span>
+                        {q.name}
+                      </td>
+                      <td className="py-3 px-3 text-xs text-slate-400">{q.division}</td>
+                      <td className="py-3 px-3 font-bold text-rose-300">{q.counts[1]}</td>
+                      <td className="py-3 px-3 font-bold text-amber-300">{q.counts[2]}</td>
+                      <td className="py-3 px-3 font-bold text-sky-300">{q.counts[3]}</td>
+                      <td className="py-3 px-3 font-bold text-emerald-300">{q.counts[4]}</td>
+                      <td className="py-3 px-3 text-right">
+                        <div className="inline-flex items-center gap-2">
+                          <div className="w-20 h-2 rounded-full bg-slate-800 overflow-hidden">
+                            <div
+                              className="h-full bg-emerald-500 rounded-full"
+                              style={{ width: `${q.readinessPct}%` }}
+                            />
+                          </div>
+                          <span className="text-xs font-bold text-white w-9">{q.readinessPct}%</span>
+                        </div>
+                      </td>
+                      <td className="py-3 pl-3 text-right">
+                        <button
+                          onClick={() => setCoachPlanQuizzer(q)}
+                          className="px-2.5 py-1 rounded-lg bg-indigo-600/20 hover:bg-indigo-600/30 border border-indigo-500/40 text-indigo-300 text-xs font-bold"
+                        >
+                          Daily Plan
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            {/* Weekly Goals Manager */}
+            <div className="rounded-2xl bg-[#111827] border border-slate-800 p-5 space-y-4">
+              <div className="flex items-center gap-2">
+                <Target className="w-4 h-4 text-emerald-400" />
+                <h3 className="text-base font-bold text-white">Weekly Study Goals</h3>
+              </div>
+
+              <div className="space-y-2.5">
+                {goals.map((g) => (
+                  <div
+                    key={g.id}
+                    className="flex items-center justify-between p-3 rounded-xl bg-slate-900/90 border border-slate-800"
+                  >
+                    <div>
+                      <div className="text-sm font-bold text-white">{g.title}</div>
+                      <div className="text-xs text-slate-400">
+                        {g.verse_range} • Target Level {g.target_level} • Due {g.due_date}
+                      </div>
+                    </div>
+                    <button
+                      onClick={() => handleDeleteGoal(g.id)}
+                      className="p-1.5 text-slate-500 hover:text-rose-400"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+
+              <form onSubmit={handleAddGoal} className="pt-2 border-t border-slate-800 space-y-2.5">
+                <div className="text-xs font-semibold text-slate-400">Assign New Goal</div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <input
+                    type="text"
+                    placeholder="Goal title (e.g., Acts Ch. 3)"
+                    value={newGoal.title}
+                    onChange={(e) => setNewGoal({ ...newGoal, title: e.target.value })}
+                    className="bg-[#0b0f19] border border-slate-700 rounded-lg px-3 py-2 text-xs text-white"
+                    required
+                  />
+                  <input
+                    type="text"
+                    placeholder="Verses (e.g., Acts 3:1–19)"
+                    value={newGoal.verse_range}
+                    onChange={(e) => setNewGoal({ ...newGoal, verse_range: e.target.value })}
+                    className="bg-[#0b0f19] border border-slate-700 rounded-lg px-3 py-2 text-xs text-white"
+                    required
+                  />
+                </div>
+                <div className="flex gap-2">
+                  <select
+                    value={newGoal.target_level}
+                    onChange={(e) => setNewGoal({ ...newGoal, target_level: Number(e.target.value) })}
+                    className="bg-[#0b0f19] border border-slate-700 rounded-lg px-3 py-2 text-xs text-white"
+                  >
+                    <option value={2}>Target Level 2</option>
+                    <option value={3}>Target Level 3</option>
+                    <option value={4}>Target Level 4</option>
+                  </select>
+                  <input
+                    type="date"
+                    value={newGoal.due_date}
+                    onChange={(e) => setNewGoal({ ...newGoal, due_date: e.target.value })}
+                    className="bg-[#0b0f19] border border-slate-700 rounded-lg px-3 py-2 text-xs text-white flex-1"
+                  />
+                  <button
+                    type="submit"
+                    className="inline-flex items-center gap-1 px-3.5 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-bold text-white"
+                  >
+                    <Plus className="w-3.5 h-3.5" /> Assign
+                  </button>
+                </div>
+              </form>
+            </div>
+
+            {/* Division Rule Presets Manager */}
+            <div className="rounded-2xl bg-[#111827] border border-slate-800 p-5 space-y-4">
+              <div className="flex items-center gap-2">
+                <Sliders className="w-4 h-4 text-sky-400" />
+                <h3 className="text-base font-bold text-white">Division Rule Presets</h3>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                {(filteredPresets.length > 0 ? filteredPresets : presets).map((p) => (
+                  <div key={p.id} className="rounded-xl bg-slate-900/90 border border-slate-800 p-3.5 space-y-2">
+                    <div className="flex items-center justify-between">
+                      <span className="font-bold text-sm text-white">{p.name}</span>
+                      <button
+                        onClick={() => setEditingPreset({ ...p })}
+                        className="text-xs text-indigo-400 hover:text-indigo-300 font-semibold"
+                      >
+                        Edit
+                      </button>
+                    </div>
+                    <div className="text-[11px] text-slate-400 space-y-0.5">
+                      <div>{p.question_count} Questions • +{p.points_correct} / {p.points_error} pts</div>
+                      <div>Error Penalty after {p.team_error_threshold} • Foul ({p.foul_penalty}) at {p.foul_threshold}</div>
+                      <div>Quiz-Out: {p.quiz_out_correct} • Error-Out: {p.error_out_errors}</div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          {/* Team Accounts & Passwords Manager (Coach Only) */}
+          <div className="rounded-2xl bg-[#111827] border border-slate-800 p-5 space-y-4">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Users className="w-4 h-4 text-indigo-400" />
+                <h3 className="text-base font-bold text-white">Team Accounts & Passwords</h3>
+              </div>
+              <span className="text-xs text-slate-400">{users.length} accounts</span>
+            </div>
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="border-b border-slate-800 text-[11px] uppercase tracking-wider text-slate-400">
+                    <th className="py-2 pr-3">Name</th>
+                    <th className="py-2 px-3">Username</th>
+                    <th className="py-2 px-3">Role</th>
+                    <th className="py-2 px-3">Division / Linked</th>
+                    <th className="py-2 pl-3 text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-800/70">
+                  {users.map((u) => (
+                    <tr key={u.id} className="hover:bg-slate-800/40">
+                      <td className="py-2.5 pr-3 font-bold text-white">{u.name}</td>
+                      <td className="py-2.5 px-3 font-mono text-slate-300">@{u.username}</td>
+                      <td className="py-2.5 px-3 capitalize text-slate-300">{u.role}</td>
+                      <td className="py-2.5 px-3 text-slate-400">
+                        {u.role === 'parent' ? `Parent of ${u.linked_quizzer_name || '—'}` : u.division}
+                      </td>
+                      <td className="py-2.5 pl-3 text-right space-x-2">
+                        <button
+                          onClick={() => {
+                            setResetPwUser(u);
+                            setResetPwValue('');
+                          }}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold"
+                        >
+                          <KeyRound className="w-3 h-3" /> Reset PW
+                        </button>
+                        {u.id !== currentUser.id && (
+                          <button
+                            onClick={() => handleDeleteUser(u)}
+                            className="p-1.5 rounded-lg bg-slate-800 hover:bg-rose-500/20 text-slate-400 hover:text-rose-400"
+                            title="Delete user"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+
+            <form onSubmit={handleCreateUser} className="pt-3 border-t border-slate-800 space-y-3 text-xs">
+              <div className="grid grid-cols-1 sm:grid-cols-5 gap-2">
+                <input
+                  type="text"
+                  placeholder="Full Name"
+                  value={newUserForm.name}
+                  onChange={(e) => setNewUserForm({ ...newUserForm, name: e.target.value })}
+                  className="bg-[#0b0f19] border border-slate-700 rounded-lg px-3 py-2 text-white"
+                  required
+                />
+                <input
+                  type="text"
+                  placeholder="Username"
+                  value={newUserForm.username}
+                  onChange={(e) => setNewUserForm({ ...newUserForm, username: e.target.value })}
+                  className="bg-[#0b0f19] border border-slate-700 rounded-lg px-3 py-2 text-white"
+                  required
+                />
+                <input
+                  type="password"
+                  placeholder="Password (min 4)"
+                  value={newUserForm.password}
+                  onChange={(e) => setNewUserForm({ ...newUserForm, password: e.target.value })}
+                  className="bg-[#0b0f19] border border-slate-700 rounded-lg px-3 py-2 text-white"
+                  required
+                />
+                <select
+                  value={newUserForm.role}
+                  onChange={(e) => setNewUserForm({ ...newUserForm, role: e.target.value })}
+                  className="bg-[#0b0f19] border border-slate-700 rounded-lg px-3 py-2 text-white"
+                >
+                  <option value="quizzer">Quizzer</option>
+                  <option value="parent">Parent</option>
+                  <option value="coach">Coach</option>
+                </select>
+                {newUserForm.role !== 'parent' ? (
+                  <select
+                    value={newUserForm.division}
+                    onChange={(e) => setNewUserForm({ ...newUserForm, division: e.target.value })}
+                    className="bg-[#0b0f19] border border-slate-700 rounded-lg px-3 py-2 text-white"
+                  >
+                    {activeDivisions.map((d) => (
+                      <option key={d} value={d}>{d}</option>
+                    ))}
+                  </select>
+                ) : (
+                  <button
+                    type="submit"
+                    className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold"
+                  >
+                    <UserPlus className="w-3.5 h-3.5" /> Add Parent
+                  </button>
+                )}
+              </div>
+
+              {newUserForm.role === 'parent' ? (
+                <div className="flex flex-wrap items-center gap-2 bg-[#0b0f19] border border-slate-800 rounded-xl p-2.5">
+                  <span className="text-slate-400 font-semibold mr-1">Link Quizzers:</span>
+                  {users.filter((x) => x.role === 'quizzer').map((q) => {
+                    const checked = newUserForm.linked_quizzer_ids.includes(q.id);
+                    return (
+                      <label key={q.id} className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-700 cursor-pointer text-white">
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() =>
+                            setNewUserForm((prev) => ({
+                              ...prev,
+                              linked_quizzer_ids: checked
+                                ? prev.linked_quizzer_ids.filter((id) => id !== q.id)
+                                : [...prev.linked_quizzer_ids, q.id]
+                            }))
+                          }
+                          className="rounded border-slate-600 text-indigo-500 bg-slate-900"
+                        />
+                        {q.name}
+                      </label>
+                    );
+                  })}
+                </div>
+              ) : (
+                <button
+                  type="submit"
+                  className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold"
+                >
+                  <UserPlus className="w-3.5 h-3.5" /> Add User
+                </button>
+              )}
+            </form>
+          </div>
+        </>
+      )}
+
+      {/* QUIZZER & PARENT VIEW: Daily Division Plan (80% Goal) + Mastery Breakdown */}
+      {currentUser.role !== 'coach' && (
+        <>
+          <DailyMemorizationCard
+            quizzerId={defaultQuizzerId}
+            canManage={currentUser.role === 'parent'}
+          />
+
+          {/* 4-Level Stat Cards */}
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+            {[4, 3, 2, 1].map((lvl) => {
+              const meta = MASTERY_META[lvl];
+              const pct = Math.round(((counts[lvl] || 0) / totalV) * 100);
+              return (
+                <div
+                  key={lvl}
+                  className="rounded-2xl bg-[#111827] border border-slate-800 p-4 flex flex-col justify-between"
+                >
+                  <div className="flex items-center justify-between">
+                    <span className={`text-xs font-bold ${meta.color}`}>{meta.short}</span>
+                    <span className="text-xs text-slate-500">{pct}%</span>
+                  </div>
+                  <div className="text-2xl sm:text-3xl font-extrabold text-white mt-2">
+                    {counts[lvl] || 0}
+                    <span className="text-xs font-normal text-slate-500 ml-1">/ {progress.length}</span>
+                  </div>
+                  <div className="w-full h-1.5 bg-slate-800 rounded-full mt-3 overflow-hidden">
+                    <div className={`h-full ${meta.bar}`} style={{ width: `${pct}%` }} />
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+            {/* Needs Attention */}
+            <div className="lg:col-span-2 rounded-2xl bg-[#111827] border border-slate-800 p-5">
+              <div className="flex items-center justify-between mb-4">
+                <div className="flex items-center gap-2">
+                  <AlertCircle className="w-4 h-4 text-amber-400" />
+                  <h3 className="text-base font-bold text-white">Needs Attention (Levels 1 & 2)</h3>
+                </div>
+                <button
+                  onClick={() => setActiveTab('progress')}
+                  className="text-xs font-semibold text-indigo-400 hover:text-indigo-300"
+                >
+                  View Heatmap →
+                </button>
+              </div>
+              {needsAttention.length === 0 ? (
+                <div className="p-6 text-center rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 text-sm font-semibold flex items-center justify-center gap-2">
+                  <CheckCircle2 className="w-4 h-4" /> All verses are Level 3 or higher! Awesome job!
+                </div>
+              ) : (
+                <div className="space-y-2.5">
+                  {needsAttention.map((v) => {
+                    const meta = MASTERY_META[v.mastery_level];
+                    return (
+                      <div
+                        key={v.verse_id}
+                        className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 p-3 rounded-xl bg-slate-900/90 border border-slate-800 hover:border-slate-700"
+                      >
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2">
+                            <span className="font-bold text-sm text-white">{v.reference}</span>
+                            <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${meta.bg} ${meta.border} ${meta.color}`}>
+                              {meta.short}
+                            </span>
+                          </div>
+                          <p className="text-xs text-slate-400 truncate mt-1">{v.text}</p>
+                        </div>
+                        <button
+                          onClick={() => openStudyForVerse(v.verse_id)}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600/20 hover:bg-indigo-600/30 border border-indigo-500/40 text-indigo-300 text-xs font-bold shrink-0"
+                        >
+                          <BookOpen className="w-3.5 h-3.5" /> Drill Now
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {/* Upcoming Tournament & Weekly Goals */}
+            <div className="space-y-5">
+              {nextTourney && (
+                <div className="rounded-2xl bg-[#111827] border border-slate-800 p-5 space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-bold uppercase tracking-wider text-sky-400 flex items-center gap-1.5">
+                      <Calendar className="w-3.5 h-3.5" /> Next Tournament
+                    </span>
+                    <button
+                      onClick={() => setActiveTab('schedule')}
+                      className="text-xs text-slate-400 hover:text-white"
+                    >
+                      All →
+                    </button>
+                  </div>
+                  <div className="text-base font-extrabold text-white">{nextTourney.name}</div>
+                  <div className="text-xs text-slate-300">{nextTourney.date} • Arrival {nextTourney.arrival_time}</div>
+                  <div className="text-xs text-slate-400">{nextTourney.location}</div>
+                  <div className="inline-block px-2.5 py-1 rounded-lg bg-indigo-500/15 border border-indigo-500/30 text-indigo-300 text-xs font-semibold">
+                    Coverage: {nextTourney.material_coverage}
+                  </div>
+                </div>
+              )}
+
+              <div className="rounded-2xl bg-[#111827] border border-slate-800 p-5 space-y-3">
+                <div className="text-xs font-bold uppercase tracking-wider text-emerald-400 flex items-center gap-1.5">
+                  <Target className="w-3.5 h-3.5" /> Coach Study Goals
+                </div>
+                {goals.length === 0 ? (
+                  <p className="text-xs text-slate-500">No active weekly goals yet.</p>
+                ) : (
+                  goals.map((g) => (
+                    <div key={g.id} className="p-3 rounded-xl bg-slate-900/90 border border-slate-800">
+                      <div className="text-xs font-bold text-white">{g.title}</div>
+                      <div className="text-[11px] text-slate-400 mt-0.5">
+                        {g.verse_range} • Goal: L{g.target_level} by {g.due_date}
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+          </div>
+
+          {/* Team Accounts & Passwords Manager (Coach Only) */}
+          <div className="rounded-2xl bg-[#111827] border border-slate-800 p-5 space-y-4">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Users className="w-4 h-4 text-indigo-400" />
+                <h3 className="text-base font-bold text-white">Team Accounts & Passwords</h3>
+              </div>
+              <span className="text-xs text-slate-400">{users.length} accounts</span>
+            </div>
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="border-b border-slate-800 text-[11px] uppercase tracking-wider text-slate-400">
+                    <th className="py-2 pr-3">Name</th>
+                    <th className="py-2 px-3">Username</th>
+                    <th className="py-2 px-3">Role</th>
+                    <th className="py-2 px-3">Division / Linked</th>
+                    <th className="py-2 pl-3 text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-800/70">
+                  {users.map((u) => (
+                    <tr key={u.id} className="hover:bg-slate-800/40">
+                      <td className="py-2.5 pr-3 font-bold text-white">{u.name}</td>
+                      <td className="py-2.5 px-3 font-mono text-slate-300">@{u.username}</td>
+                      <td className="py-2.5 px-3 capitalize text-slate-300">{u.role}</td>
+                      <td className="py-2.5 px-3 text-slate-400">
+                        {u.role === 'parent' ? `Parent of ${u.linked_quizzer_name || '—'}` : u.division}
+                      </td>
+                      <td className="py-2.5 pl-3 text-right space-x-2">
+                        <button
+                          onClick={() => {
+                            setResetPwUser(u);
+                            setResetPwValue('');
+                          }}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold"
+                        >
+                          <KeyRound className="w-3 h-3" /> Reset PW
+                        </button>
+                        {u.id !== currentUser.id && (
+                          <button
+                            onClick={() => handleDeleteUser(u)}
+                            className="p-1.5 rounded-lg bg-slate-800 hover:bg-rose-500/20 text-slate-400 hover:text-rose-400"
+                            title="Delete user"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+
+            <form onSubmit={handleCreateUser} className="pt-3 border-t border-slate-800 space-y-3 text-xs">
+              <div className="grid grid-cols-1 sm:grid-cols-5 gap-2">
+                <input
+                  type="text"
+                  placeholder="Full Name"
+                  value={newUserForm.name}
+                  onChange={(e) => setNewUserForm({ ...newUserForm, name: e.target.value })}
+                  className="bg-[#0b0f19] border border-slate-700 rounded-lg px-3 py-2 text-white"
+                  required
+                />
+                <input
+                  type="text"
+                  placeholder="Username"
+                  value={newUserForm.username}
+                  onChange={(e) => setNewUserForm({ ...newUserForm, username: e.target.value })}
+                  className="bg-[#0b0f19] border border-slate-700 rounded-lg px-3 py-2 text-white"
+                  required
+                />
+                <input
+                  type="password"
+                  placeholder="Password (min 4)"
+                  value={newUserForm.password}
+                  onChange={(e) => setNewUserForm({ ...newUserForm, password: e.target.value })}
+                  className="bg-[#0b0f19] border border-slate-700 rounded-lg px-3 py-2 text-white"
+                  required
+                />
+                <select
+                  value={newUserForm.role}
+                  onChange={(e) => setNewUserForm({ ...newUserForm, role: e.target.value })}
+                  className="bg-[#0b0f19] border border-slate-700 rounded-lg px-3 py-2 text-white"
+                >
+                  <option value="quizzer">Quizzer</option>
+                  <option value="parent">Parent</option>
+                  <option value="coach">Coach</option>
+                </select>
+                {newUserForm.role !== 'parent' ? (
+                  <select
+                    value={newUserForm.division}
+                    onChange={(e) => setNewUserForm({ ...newUserForm, division: e.target.value })}
+                    className="bg-[#0b0f19] border border-slate-700 rounded-lg px-3 py-2 text-white"
+                  >
+                    {activeDivisions.map((d) => (
+                      <option key={d} value={d}>{d}</option>
+                    ))}
+                  </select>
+                ) : (
+                  <button
+                    type="submit"
+                    className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold"
+                  >
+                    <UserPlus className="w-3.5 h-3.5" /> Add Parent
+                  </button>
+                )}
+              </div>
+
+              {newUserForm.role === 'parent' ? (
+                <div className="flex flex-wrap items-center gap-2 bg-[#0b0f19] border border-slate-800 rounded-xl p-2.5">
+                  <span className="text-slate-400 font-semibold mr-1">Link Quizzers:</span>
+                  {users.filter((x) => x.role === 'quizzer').map((q) => {
+                    const checked = newUserForm.linked_quizzer_ids.includes(q.id);
+                    return (
+                      <label key={q.id} className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-700 cursor-pointer text-white">
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() =>
+                            setNewUserForm((prev) => ({
+                              ...prev,
+                              linked_quizzer_ids: checked
+                                ? prev.linked_quizzer_ids.filter((id) => id !== q.id)
+                                : [...prev.linked_quizzer_ids, q.id]
+                            }))
+                          }
+                          className="rounded border-slate-600 text-indigo-500 bg-slate-900"
+                        />
+                        {q.name}
+                      </label>
+                    );
+                  })}
+                </div>
+              ) : (
+                <button
+                  type="submit"
+                  className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold"
+                >
+                  <UserPlus className="w-3.5 h-3.5" /> Add User
+                </button>
+              )}
+            </form>
+          </div>
+        </>
+      )}
+
+      {/* Material Importer Modal */}
+      {showImporter && (
+        <MaterialImporterModal onClose={() => setShowImporter(false)} onImported={loadData} />
+      )}
+
+      {/* Edit Division Preset Modal */}
+      {editingPreset && (
+        <div className="fixed inset-0 bg-black/75 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+          <form
+            onSubmit={handleSavePreset}
+            className="bg-[#111827] border border-slate-700 rounded-2xl w-full max-w-md p-5 space-y-4"
+          >
+            <h3 className="font-bold text-white text-base">
+              Edit {editingPreset.name} Division Rules
+            </h3>
+            <div className="grid grid-cols-2 gap-3 text-xs">
+              {[
+                ['question_count', 'Questions / Round'],
+                ['points_correct', 'Correct Points'],
+                ['points_error', 'Error Penalty'],
+                ['team_error_threshold', 'Team Error Threshold'],
+                ['foul_penalty', 'Foul Penalty'],
+                ['foul_threshold', 'Foul Threshold'],
+                ['quiz_out_correct', 'Quiz-Out Corrects'],
+                ['error_out_errors', 'Error-Out Errors'],
+                ['third_quizzer_bonus', '3rd Quizzer Bonus'],
+                ['answer_timer_sec', 'Answer Timer (s)']
+              ].map(([key, label]) => (
+                <label key={key} className="block">
+                  <span className="text-slate-400">{label}</span>
+                  <input
+                    type="number"
+                    value={editingPreset[key]}
+                    onChange={(e) => setEditingPreset({ ...editingPreset, [key]: Number(e.target.value) })}
+                    className="mt-1 w-full bg-[#0b0f19] border border-slate-700 rounded-lg px-2.5 py-1.5 text-white"
+                  />
+                </label>
+              ))}
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setEditingPreset(null)}
+                className="px-3.5 py-2 rounded-lg bg-slate-800 text-xs font-semibold text-slate-300"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-bold text-white"
+              >
+                Save Rules
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Reset User Password Modal (Coach Only) */}
+      {resetPwUser && (
+        <div className="fixed inset-0 bg-black/75 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+          <form
+            onSubmit={handleResetUserPassword}
+            className="bg-[#111827] border border-slate-700 rounded-2xl w-full max-w-sm p-5 space-y-4"
+          >
+            <h3 className="font-bold text-white text-base">
+              Reset Password — {resetPwUser.name}
+            </h3>
+            <input
+              type="password"
+              placeholder="Enter new password (min 4 chars)"
+              value={resetPwValue}
+              onChange={(e) => setResetPwValue(e.target.value)}
+              className="w-full bg-[#0b0f19] border border-slate-700 rounded-xl px-3 py-2.5 text-sm text-white"
+              required
+              minLength={4}
+            />
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setResetPwUser(null)}
+                className="px-3.5 py-2 rounded-lg bg-slate-800 text-xs font-semibold text-slate-300"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-bold text-white"
+              >
+                Save Password
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Parent Multi-Kid Link Modal */}
+      {showLinkKidsModal && (
+        <div className="fixed inset-0 bg-black/75 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+          <div className="bg-[#111827] border border-slate-700 rounded-2xl w-full max-w-md p-5 space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="font-bold text-white text-base flex items-center gap-2">
+                <Link2 className="w-4 h-4 text-emerald-400" /> Link Your Quizzers
+              </h3>
+              <button onClick={() => setShowLinkKidsModal(false)} className="text-slate-400 hover:text-white">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <p className="text-xs text-slate-400">
+              Select all children on your church team that you want to track and quiz.
+            </p>
+            <div className="space-y-2 max-h-60 overflow-y-auto">
+              {users.filter((u) => u.role === 'quizzer').map((q) => {
+                const checked = linkKidsDraft.includes(q.id);
+                return (
+                  <label
+                    key={q.id}
+                    className="flex items-center justify-between p-3 rounded-xl bg-slate-900 border border-slate-800 cursor-pointer text-xs"
+                  >
+                    <span className="flex items-center gap-2.5 font-bold text-white">
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() =>
+                          setLinkKidsDraft((prev) =>
+                            prev.includes(q.id) ? prev.filter((id) => id !== q.id) : [...prev, q.id]
+                          )
+                        }
+                        className="rounded border-slate-600 text-indigo-500 bg-slate-900"
+                      />
+                      {q.name}
+                    </span>
+                    <span className="text-slate-400">{q.division}</span>
+                  </label>
+                );
+              })}
+            </div>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setShowLinkKidsModal(false)}
+                className="px-3.5 py-2 rounded-xl bg-slate-800 text-xs font-semibold text-slate-300"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={savingKidsLink}
+                onClick={handleSaveParentLinks}
+                className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs font-bold text-white"
+              >
+                {savingKidsLink ? 'Saving...' : 'Save Linked Kids'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Coach Quizzer Daily Plan Modal */}
+      {coachPlanQuizzer && (
+        <div className="fixed inset-0 bg-black/75 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+          <div className="w-full max-w-3xl max-h-[90vh] overflow-y-auto space-y-3">
+            <div className="flex justify-end">
+              <button
+                onClick={() => setCoachPlanQuizzer(null)}
+                className="px-3 py-1.5 rounded-xl bg-slate-900 border border-slate-700 text-xs font-bold text-slate-200 hover:text-white inline-flex items-center gap-1.5"
+              >
+                <X className="w-4 h-4" /> Close Plan
+              </button>
+            </div>
+            <DailyMemorizationCard quizzerId={coachPlanQuizzer.id} canManage={true} />
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

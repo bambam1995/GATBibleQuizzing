@@ -1,0 +1,687 @@
+import React, { useState } from 'react';
+import {
+  LayoutDashboard,
+  TrendingUp,
+  BookOpen,
+  Gamepad2,
+  Zap,
+  MessageSquare,
+  Calendar,
+  Mic,
+  Bell,
+  Settings,
+  Download,
+  Upload,
+  RotateCcw,
+  LogOut,
+  X,
+  CheckCircle2,
+  AlertTriangle,
+  Wifi,
+  WifiOff,
+  BellRing,
+  KeyRound,
+  Users
+} from 'lucide-react';
+import { useApp } from '../context/AppContext';
+import { apiFetch, downloadWithAuth, formatRelativeTime, urlBase64ToUint8Array } from '../utils/api';
+
+const NAV_ITEMS = [
+  { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
+  { id: 'progress', label: 'Progress', icon: TrendingUp },
+  { id: 'study', label: 'Study Hub', icon: BookOpen },
+  { id: 'games', label: 'Review Games', icon: Gamepad2 },
+  { id: 'mockquiz', label: 'Mock Quiz', icon: Zap },
+  { id: 'quoting', label: 'Synced Quoting', icon: Mic, roles: ['parent', 'coach'] },
+  { id: 'channels', label: 'Channels', icon: MessageSquare },
+  { id: 'schedule', label: 'Schedule', icon: Calendar }
+];
+
+const ROLE_BADGE = {
+  coach: 'bg-indigo-500/20 text-indigo-300 border-indigo-500/40',
+  parent: 'bg-amber-500/20 text-amber-300 border-amber-500/40',
+  quizzer: 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
+};
+
+export default function Layout({ children }) {
+  const {
+    users,
+    currentUser,
+    logout,
+    refreshMe,
+    refreshUsers,
+    activeTab,
+    setActiveTab,
+    socketConnected,
+    notifications,
+    unreadNotifCount,
+    markNotificationsRead,
+    openQuotingSession,
+    toasts,
+    addToast,
+    dismissToast,
+    totalUnreadChat
+  } = useApp();
+
+  const [showNotifs, setShowNotifs] = useState(false);
+  const [showSettings, setShowSettings] = useState(false);
+  const [webhookUrl, setWebhookUrl] = useState(currentUser?.notification_webhook_url || '');
+  const [pushBusy, setPushBusy] = useState(false);
+  const [savingSettings, setSavingSettings] = useState(false);
+
+  // Change Password State
+  const [pwForm, setPwForm] = useState({ currentPassword: '', newPassword: '', confirmPassword: '' });
+  const [pwBusy, setPwBusy] = useState(false);
+  const [linkedIdsDraft, setLinkedIdsDraft] = useState([]);
+  const [savingLinks, setSavingLinks] = useState(false);
+
+  const visibleNav = NAV_ITEMS.filter(
+    (item) => !item.roles || item.roles.includes(currentUser.role)
+  );
+
+  const openSettingsModal = () => {
+    setWebhookUrl(currentUser?.notification_webhook_url || '');
+    setPwForm({ currentPassword: '', newPassword: '', confirmPassword: '' });
+    setLinkedIdsDraft(currentUser?.linked_quizzer_ids || []);
+    setShowSettings(true);
+  };
+
+  const handleSaveLinkedKids = async () => {
+    setSavingLinks(true);
+    try {
+      await apiFetch(`/api/users/${currentUser.id}/linked-quizzers`, {
+        method: 'PUT',
+        body: JSON.stringify({ quizzer_ids: linkedIdsDraft })
+      });
+      await refreshMe();
+      addToast({ type: 'success', title: 'Linked Children Updated', body: 'Your parent view now tracks the selected quizzers.' });
+    } catch (err) {
+      addToast({ type: 'error', title: 'Update Failed', body: err.message });
+    } finally {
+      setSavingLinks(false);
+    }
+  };
+
+  const handleChangePassword = async (e) => {
+    e.preventDefault();
+    if (pwForm.newPassword !== pwForm.confirmPassword) {
+      addToast({ type: 'error', title: 'Mismatch', body: 'New password and confirmation do not match.' });
+      return;
+    }
+    setPwBusy(true);
+    try {
+      await apiFetch('/api/auth/change-password', {
+        method: 'POST',
+        body: JSON.stringify({
+          currentPassword: pwForm.currentPassword,
+          newPassword: pwForm.newPassword
+        })
+      });
+      setPwForm({ currentPassword: '', newPassword: '', confirmPassword: '' });
+      addToast({ type: 'success', title: 'Password Updated', body: 'Your password has been changed.' });
+    } catch (err) {
+      addToast({ type: 'error', title: 'Update Failed', body: err.message });
+    } finally {
+      setPwBusy(false);
+    }
+  };
+
+  const handleSaveParentSettings = async () => {
+    setSavingSettings(true);
+    try {
+      await apiFetch(`/api/users/${currentUser.id}/settings`, {
+        method: 'PATCH',
+        body: JSON.stringify({ notification_webhook_url: webhookUrl.trim() || null })
+      });
+      await refreshUsers();
+      addToast({ type: 'success', title: 'Settings Saved', body: 'Notification preferences updated.' });
+    } catch (err) {
+      addToast({ type: 'error', title: 'Save Failed', body: err.message });
+    } finally {
+      setSavingSettings(false);
+    }
+  };
+
+  const handleToggleWebPush = async () => {
+    setPushBusy(true);
+    try {
+      const isEnabled = Boolean(currentUser.push_subscription_json);
+      if (isEnabled) {
+        await apiFetch('/api/push/subscribe', {
+          method: 'POST',
+          body: JSON.stringify({ userId: currentUser.id, subscription: null })
+        });
+        await refreshUsers();
+        addToast({ type: 'info', title: 'Web Push Disabled', body: 'Browser lock-screen alerts turned off.' });
+        return;
+      }
+
+      if (!('Notification' in window) || !('serviceWorker' in navigator)) {
+        throw new Error('Browser Push notifications are not supported in this browser.');
+      }
+      const perm = await Notification.requestPermission();
+      if (perm !== 'granted') {
+        throw new Error('Notification permission was not granted.');
+      }
+      const reg = await navigator.serviceWorker.ready;
+      const { publicKey } = await apiFetch('/api/push/vapid-key');
+      if (!publicKey) throw new Error('VAPID public key is not configured on the server.');
+
+      const sub = await reg.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: urlBase64ToUint8Array(publicKey)
+      });
+
+      await apiFetch('/api/push/subscribe', {
+        method: 'POST',
+        body: JSON.stringify({ userId: currentUser.id, subscription: sub })
+      });
+      await refreshUsers();
+      addToast({
+        type: 'success',
+        title: 'Notify Me When Paused Enabled!',
+        body: 'You will receive browser push alerts when a quoting session is paused.'
+      });
+    } catch (err) {
+      addToast({ type: 'error', title: 'Web Push Error', body: err.message });
+    } finally {
+      setPushBusy(false);
+    }
+  };
+
+  const handleExportBackup = () => {
+    downloadWithAuth('/api/export-backup');
+  };
+
+  const handleImportBackup = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const json = JSON.parse(text);
+      await apiFetch('/api/import-backup', {
+        method: 'POST',
+        body: JSON.stringify(json)
+      });
+      addToast({ type: 'success', title: 'Backup Restored', body: 'Database successfully restored from JSON.' });
+      setShowSettings(false);
+    } catch (err) {
+      addToast({ type: 'error', title: 'Restore Failed', body: err.message });
+    } finally {
+      e.target.value = '';
+    }
+  };
+
+  const handleResetSeed = async () => {
+    if (!window.confirm('Reset database to default Brookshire UPCI seed data? A backup snapshot will be saved first.')) {
+      return;
+    }
+    try {
+      await apiFetch('/api/reset', { method: 'POST' });
+      addToast({ type: 'success', title: 'Database Reset', body: 'Restored default UPCI seed data.' });
+      setShowSettings(false);
+    } catch (err) {
+      addToast({ type: 'error', title: 'Reset Failed', body: err.message });
+    }
+  };
+
+  return (
+    <div className="min-h-screen bg-[#0b0f19] text-slate-100 flex flex-col md:flex-row">
+      {/* Desktop Sidebar — Strictly Isolated by Authenticated Account */}
+      <aside className="hidden md:flex md:w-64 md:flex-col md:fixed md:inset-y-0 bg-[#0f172a] border-r border-slate-800/90 z-30">
+        <div className="p-5 border-b border-slate-800 flex items-center gap-3">
+          <div className="w-9 h-9 rounded-xl bg-indigo-600 flex items-center justify-center font-black text-white shadow-lg shadow-indigo-500/20">
+            Q
+          </div>
+          <div>
+            <div className="font-extrabold text-white tracking-tight leading-none">QuizOut Hub</div>
+            <div className="text-[11px] text-indigo-300/90 font-semibold mt-1 truncate max-w-[165px]">
+              {currentUser.team?.name || 'UPCI Bible Quizzing'}
+            </div>
+          </div>
+        </div>
+
+        {/* Navigation Links */}
+        <nav className="flex-1 p-3 space-y-1 overflow-y-auto">
+          {visibleNav.map((item) => {
+            const Icon = item.icon;
+            const active = activeTab === item.id;
+            return (
+              <button
+                key={item.id}
+                onClick={() => setActiveTab(item.id)}
+                className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl text-sm font-medium transition ${
+                  active
+                    ? 'bg-indigo-600/20 text-indigo-300 border border-indigo-500/30'
+                    : 'text-slate-400 hover:text-slate-100 hover:bg-slate-800/70 border border-transparent'
+                }`}
+              >
+                <span className="flex items-center gap-3">
+                  <Icon className="w-4 h-4" />
+                  {item.label}
+                </span>
+                {item.id === 'channels' && totalUnreadChat > 0 && (
+                  <span className="px-1.5 py-0.5 text-[10px] font-bold rounded-full bg-rose-500 text-white">
+                    {totalUnreadChat}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </nav>
+
+        {/* Authenticated User Footer */}
+        <div className="p-3.5 border-t border-slate-800 bg-[#0b1120] space-y-3">
+          <div className="flex items-center gap-3">
+            <span
+              className="w-9 h-9 rounded-full flex items-center justify-center text-xs font-extrabold text-white shrink-0"
+              style={{ backgroundColor: currentUser.avatar_color || '#6366f1' }}
+            >
+              {currentUser.name.slice(0, 2).toUpperCase()}
+            </span>
+            <div className="min-w-0 flex-1">
+              <div className="text-sm font-bold text-white truncate">{currentUser.name}</div>
+              <div className="flex items-center gap-1.5 mt-0.5">
+                <span className="text-[11px] font-mono text-slate-400 truncate">@{currentUser.username}</span>
+                <span className={`px-1.5 py-0.2 rounded text-[10px] font-bold uppercase border ${ROLE_BADGE[currentUser.role]}`}>
+                  {currentUser.role}
+                </span>
+              </div>
+            </div>
+          </div>
+
+          <div className="flex items-center justify-between pt-1 border-t border-slate-800/80">
+            <button
+              onClick={openSettingsModal}
+              className="flex items-center gap-1.5 text-xs text-slate-400 hover:text-white transition"
+            >
+              <Settings className="w-3.5 h-3.5" /> Settings
+            </button>
+            <button
+              onClick={logout}
+              className="flex items-center gap-1.5 text-xs font-semibold text-slate-400 hover:text-rose-400 transition"
+            >
+              <LogOut className="w-3.5 h-3.5" /> Sign Out
+            </button>
+          </div>
+        </div>
+      </aside>
+
+      {/* Main Content Area */}
+      <div className="flex-1 md:pl-64 flex flex-col min-h-screen pb-20 md:pb-0">
+        {/* Top Bar */}
+        <header className="sticky top-0 z-20 bg-[#0b0f19]/90 backdrop-blur-md border-b border-slate-800/80 px-4 sm:px-6 h-14 flex items-center justify-between">
+          <div className="flex items-center gap-3">
+            <span className="md:hidden w-7 h-7 rounded-lg bg-indigo-600 flex items-center justify-center font-black text-xs text-white">
+              Q
+            </span>
+            <h1 className="text-sm sm:text-base font-bold text-white capitalize">
+              {NAV_ITEMS.find((n) => n.id === activeTab)?.label || 'QuizOut Hub'}
+            </h1>
+            <span
+              className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-semibold border ${
+                socketConnected
+                  ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                  : 'bg-rose-500/15 text-rose-300 border-rose-500/30'
+              }`}
+            >
+              {socketConnected ? (
+                <>
+                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                  Synced • Live
+                </>
+              ) : (
+                <>
+                  <WifiOff className="w-3 h-3" />
+                  Reconnecting
+                </>
+              )}
+            </span>
+          </div>
+
+          <div className="flex items-center gap-2 sm:gap-3">
+            <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold border capitalize ${ROLE_BADGE[currentUser.role]}`}>
+              {currentUser.name} • {currentUser.role}
+            </span>
+
+            {/* Notifications Bell */}
+            <div className="relative">
+              <button
+                onClick={() => setShowNotifs((v) => !v)}
+                className="relative p-2 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700/80 text-slate-300 hover:text-white transition"
+                aria-label="Notifications"
+              >
+                <Bell className="w-4 h-4" />
+                {unreadNotifCount > 0 && (
+                  <span className="absolute -top-1 -right-1 w-4 h-4 rounded-full bg-rose-500 text-[10px] font-bold text-white flex items-center justify-center animate-bounce">
+                    {unreadNotifCount}
+                  </span>
+                )}
+              </button>
+
+              {showNotifs && (
+                <div className="absolute right-0 mt-2 w-80 sm:w-96 rounded-2xl bg-[#111827] border border-slate-700 shadow-2xl overflow-hidden z-50">
+                  <div className="px-4 py-3 border-b border-slate-800 flex items-center justify-between">
+                    <span className="text-xs font-bold uppercase tracking-wider text-slate-300">
+                      Notifications
+                    </span>
+                    {unreadNotifCount > 0 && (
+                      <button
+                        onClick={() => markNotificationsRead()}
+                        className="text-xs text-indigo-400 hover:text-indigo-300"
+                      >
+                        Mark all read
+                      </button>
+                    )}
+                  </div>
+                  <div className="max-h-80 overflow-y-auto divide-y divide-slate-800/80">
+                    {notifications.length === 0 ? (
+                      <div className="p-6 text-center text-xs text-slate-500">
+                        No notifications yet.
+                      </div>
+                    ) : (
+                      notifications.map((n) => (
+                        <button
+                          key={n.id}
+                          onClick={() => {
+                            markNotificationsRead(n.id);
+                            setShowNotifs(false);
+                            if (n.session_id && ['parent', 'coach'].includes(currentUser.role)) {
+                              openQuotingSession(n.session_id);
+                            }
+                          }}
+                          className={`w-full text-left p-3.5 hover:bg-slate-800/70 transition flex items-start gap-3 ${
+                            !n.is_read ? 'bg-indigo-500/10' : ''
+                          }`}
+                        >
+                          <div className={`mt-0.5 w-2 h-2 rounded-full shrink-0 ${!n.is_read ? 'bg-amber-400' : 'bg-slate-600'}`} />
+                          <div className="flex-1 min-w-0">
+                            <div className="text-xs font-bold text-white">{n.title}</div>
+                            <div className="text-xs text-slate-300 mt-0.5 leading-snug">{n.body}</div>
+                            <div className="text-[10px] text-slate-500 mt-1">
+                              {formatRelativeTime(n.created_at)}
+                            </div>
+                          </div>
+                        </button>
+                      ))
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <button
+              onClick={openSettingsModal}
+              className="md:hidden p-2 rounded-xl bg-slate-900 border border-slate-700/80 text-slate-300"
+              aria-label="Settings"
+            >
+              <Settings className="w-4 h-4" />
+            </button>
+            <button
+              onClick={logout}
+              className="md:hidden p-2 rounded-xl bg-slate-900 border border-slate-700/80 text-slate-300 hover:text-rose-400"
+              aria-label="Sign Out"
+            >
+              <LogOut className="w-4 h-4" />
+            </button>
+          </div>
+        </header>
+
+        {/* Page Body */}
+        <main className="flex-1 p-4 sm:p-6 max-w-7xl w-full mx-auto">{children}</main>
+      </div>
+
+      {/* Mobile Bottom Navigation */}
+      <nav className="md:hidden fixed bottom-0 inset-x-0 bg-[#0f172a]/95 backdrop-blur-md border-t border-slate-800 z-30 flex items-center justify-around px-1 py-1.5">
+        {visibleNav.slice(0, 6).map((item) => {
+          const Icon = item.icon;
+          const active = activeTab === item.id;
+          return (
+            <button
+              key={item.id}
+              onClick={() => setActiveTab(item.id)}
+              className={`flex flex-col items-center justify-center px-2 py-1 rounded-lg text-[10px] font-medium relative ${
+                active ? 'text-indigo-400' : 'text-slate-400'
+              }`}
+            >
+              <Icon className="w-4 h-4 mb-0.5" />
+              <span className="truncate max-w-[56px]">{item.label.split(' ')[0]}</span>
+              {item.id === 'channels' && totalUnreadChat > 0 && (
+                <span className="absolute top-0 right-1 w-2 h-2 rounded-full bg-rose-500" />
+              )}
+            </button>
+          );
+        })}
+      </nav>
+
+      {/* Settings, Password Change, Parent Push/Webhook & Coach Backup Modal */}
+      {showSettings && (
+        <div className="fixed inset-0 bg-black/75 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+          <div className="bg-[#111827] border border-slate-700 rounded-2xl w-full max-w-lg overflow-hidden shadow-2xl">
+            <div className="px-5 py-4 border-b border-slate-800 flex items-center justify-between">
+              <h3 className="font-bold text-white flex items-center gap-2">
+                <Settings className="w-4 h-4 text-indigo-400" />
+                Account Settings {currentUser.role === 'coach' ? '& Data Backup' : ''}
+              </h3>
+              <button onClick={() => setShowSettings(false)} className="text-slate-400 hover:text-white">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-5 max-h-[80vh] overflow-y-auto">
+              {/* Change Password (All Authenticated Users) */}
+              <form onSubmit={handleChangePassword} className="rounded-xl bg-slate-900/80 border border-slate-800 p-4 space-y-3">
+                <div className="text-sm font-bold text-white flex items-center gap-2">
+                  <KeyRound className="w-4 h-4 text-indigo-400" />
+                  Change Password (@{currentUser.username})
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <input
+                    type="password"
+                    placeholder="Current password"
+                    value={pwForm.currentPassword}
+                    onChange={(e) => setPwForm({ ...pwForm, currentPassword: e.target.value })}
+                    className="bg-[#0b0f19] border border-slate-700 rounded-lg px-3 py-2 text-xs text-white"
+                    required
+                  />
+                  <input
+                    type="password"
+                    placeholder="New password"
+                    value={pwForm.newPassword}
+                    onChange={(e) => setPwForm({ ...pwForm, newPassword: e.target.value })}
+                    className="bg-[#0b0f19] border border-slate-700 rounded-lg px-3 py-2 text-xs text-white"
+                    required
+                  />
+                  <input
+                    type="password"
+                    placeholder="Confirm new"
+                    value={pwForm.confirmPassword}
+                    onChange={(e) => setPwForm({ ...pwForm, confirmPassword: e.target.value })}
+                    className="bg-[#0b0f19] border border-slate-700 rounded-lg px-3 py-2 text-xs text-white"
+                    required
+                  />
+                </div>
+                <button
+                  type="submit"
+                  disabled={pwBusy}
+                  className="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-bold text-white"
+                >
+                  {pwBusy ? 'Updating...' : 'Update Password'}
+                </button>
+              </form>
+
+              {/* Parent Linked Children Multi-Select */}
+              {currentUser.role === 'parent' && (
+                <div className="rounded-xl bg-slate-900/80 border border-slate-800 p-4 space-y-3">
+                  <div className="text-sm font-bold text-white flex items-center gap-2">
+                    <Users className="w-4 h-4 text-emerald-400" />
+                    Linked Children ({linkedIdsDraft.length} selected)
+                  </div>
+                  <p className="text-xs text-slate-400">
+                    Link multiple kids on your church team to track their progress and synced quoting sessions.
+                  </p>
+                  <div className="space-y-1.5 max-h-40 overflow-y-auto">
+                    {users.filter((u) => u.role === 'quizzer').map((q) => {
+                      const checked = linkedIdsDraft.includes(q.id);
+                      return (
+                        <label
+                          key={q.id}
+                          className="flex items-center justify-between px-3 py-2 rounded-lg bg-[#0b0f19] border border-slate-800 cursor-pointer text-xs"
+                        >
+                          <span className="flex items-center gap-2 font-semibold text-white">
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() =>
+                                setLinkedIdsDraft((prev) =>
+                                  prev.includes(q.id) ? prev.filter((id) => id !== q.id) : [...prev, q.id]
+                                )
+                              }
+                              className="rounded border-slate-600 text-indigo-500 bg-slate-900"
+                            />
+                            {q.name}
+                          </span>
+                          <span className="text-slate-400">{q.division}</span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                  <button
+                    type="button"
+                    disabled={savingLinks}
+                    onClick={handleSaveLinkedKids}
+                    className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-bold text-white"
+                  >
+                    {savingLinks ? 'Saving...' : 'Save Linked Children'}
+                  </button>
+                </div>
+              )}
+
+              {/* Parent / Coach Paused Session Notifications */}
+              {(currentUser.role === 'parent' || currentUser.role === 'coach') && (
+                <div className="rounded-xl bg-slate-900/80 border border-slate-800 p-4 space-y-4">
+                  <div className="flex items-center justify-between gap-3">
+                    <div>
+                      <div className="text-sm font-bold text-white flex items-center gap-2">
+                        <BellRing className="w-4 h-4 text-amber-400" />
+                        Notify Me When Paused (Web Push)
+                      </div>
+                      <p className="text-xs text-slate-400 mt-0.5">
+                        Receive native lock-screen alerts when the other parent pauses a quoting session.
+                      </p>
+                    </div>
+                    <button
+                      disabled={pushBusy}
+                      onClick={handleToggleWebPush}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-bold transition shrink-0 ${
+                        currentUser.push_subscription_json
+                          ? 'bg-emerald-600 hover:bg-emerald-500 text-white'
+                          : 'bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-600'
+                      }`}
+                    >
+                      {pushBusy ? 'Working...' : currentUser.push_subscription_json ? 'Enabled' : 'Enable Push'}
+                    </button>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-300 mb-1">
+                      Optional Webhook URL (Discord, Slack, ntfy, MacroDroid)
+                    </label>
+                    <div className="flex gap-2">
+                      <input
+                        type="url"
+                        value={webhookUrl}
+                        onChange={(e) => setWebhookUrl(e.target.value)}
+                        placeholder="https://ntfy.sh/your-topic or Discord webhook..."
+                        className="flex-1 bg-[#0b0f19] border border-slate-700 rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-indigo-500"
+                      />
+                      <button
+                        disabled={savingSettings}
+                        onClick={handleSaveParentSettings}
+                        className="px-3.5 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-semibold text-white"
+                      >
+                        {savingSettings ? '...' : 'Save'}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* Coach-Only Database Backup & Recovery */}
+              {currentUser.role === 'coach' && (
+                <div className="rounded-xl bg-slate-900/80 border border-slate-800 p-4 space-y-3">
+                  <div className="text-sm font-bold text-white">Database Backup & Recovery (Coach Only)</div>
+                  <p className="text-xs text-slate-400">
+                    Export your full SQLite database to a date-stamped JSON backup, restore from a previous backup, or reset to default UPCI seed data.
+                  </p>
+                  <div className="flex flex-wrap gap-2 pt-1">
+                    <button
+                      onClick={handleExportBackup}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-sky-600/20 hover:bg-sky-600/30 border border-sky-500/40 text-sky-300 text-xs font-semibold"
+                    >
+                      <Download className="w-3.5 h-3.5" /> Export JSON Backup
+                    </button>
+                    <label className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/40 text-emerald-300 text-xs font-semibold cursor-pointer">
+                      <Upload className="w-3.5 h-3.5" /> Import Backup
+                      <input type="file" accept=".json" onChange={handleImportBackup} className="hidden" />
+                    </label>
+                    <button
+                      onClick={handleResetSeed}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-rose-600/20 hover:bg-rose-600/30 border border-rose-500/40 text-rose-300 text-xs font-semibold"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" /> Reset Seed Data
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Non-Blocking Toast Stack */}
+      <div className="fixed bottom-20 md:bottom-5 right-4 z-50 flex flex-col gap-2 max-w-sm w-[calc(100%-2rem)]">
+        {toasts.map((t) => (
+          <div
+            key={t.id}
+            className={`rounded-xl border p-3.5 shadow-2xl backdrop-blur-md flex items-start gap-3 ${
+              t.type === 'success'
+                ? 'bg-emerald-950/95 border-emerald-500/50 text-emerald-100'
+                : t.type === 'warning'
+                ? 'bg-amber-950/95 border-amber-500/50 text-amber-100'
+                : t.type === 'error'
+                ? 'bg-rose-950/95 border-rose-500/50 text-rose-100'
+                : 'bg-slate-900/95 border-indigo-500/40 text-slate-100'
+            }`}
+          >
+            {t.type === 'success' ? (
+              <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+            ) : t.type === 'warning' || t.type === 'error' ? (
+              <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+            ) : (
+              <Wifi className="w-4 h-4 text-indigo-400 shrink-0 mt-0.5" />
+            )}
+            <div className="flex-1 min-w-0">
+              <div className="text-xs font-bold">{t.title}</div>
+              {t.body && <div className="text-xs opacity-90 mt-0.5 leading-snug">{t.body}</div>}
+              {t.actionLabel && t.onAction && (
+                <button
+                  onClick={() => {
+                    t.onAction();
+                    dismissToast(t.id);
+                  }}
+                  className="mt-2 px-2.5 py-1 rounded-lg bg-white/15 hover:bg-white/25 text-xs font-bold"
+                >
+                  {t.actionLabel}
+                </button>
+              )}
+            </div>
+            <button onClick={() => dismissToast(t.id)} className="opacity-60 hover:opacity-100">
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}

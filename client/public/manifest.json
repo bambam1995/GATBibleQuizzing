@@ -1,0 +1,9 @@
+{
+  "name": "QuizOut Hub — UPCI Bible Quizzing",
+  "short_name": "QuizOut Hub",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0b0f19",
+  "theme_color": "#0b0f19",
+  "description": "Self-hostable UPCI Bible Quizzing team study, mock quiz, and synced parent quoting hub."
+}
