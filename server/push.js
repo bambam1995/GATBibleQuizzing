@@ -1,8 +1,11 @@
+const fs = require('fs');
+const path = require('path');
 const webpush = require('web-push');
-const { db } = require('./db');
+const { db, DATA_DIR } = require('./db');
 
 let vapidConfigured = false;
 let publicVapidKey = process.env.VAPID_PUBLIC_KEY || '';
+const VAPID_FILE = path.join(DATA_DIR, 'vapid.json');
 
 function initWebPush() {
   const pub = process.env.VAPID_PUBLIC_KEY;
@@ -14,19 +17,29 @@ function initWebPush() {
       webpush.setVapidDetails(subject, pub, priv);
       vapidConfigured = true;
       publicVapidKey = pub;
+      return;
     } catch (err) {
-      console.warn('⚠️ Invalid VAPID keys in .env, Web Push disabled:', err.message);
+      console.warn('⚠️ Invalid VAPID keys in .env, falling back to persisted keys:', err.message);
     }
-  } else {
-    // Generate ephemeral VAPID keys for dev convenience so the Push toggle never crashes
-    try {
-      const keys = webpush.generateVAPIDKeys();
-      webpush.setVapidDetails(subject, keys.publicKey, keys.privateKey);
-      vapidConfigured = true;
-      publicVapidKey = keys.publicKey;
-    } catch (err) {
-      console.warn('⚠️ Could not initialize ephemeral VAPID keys:', err.message);
+  }
+
+  // Load or persist VAPID keys inside DATA_DIR so iOS & Android push subscriptions survive cloud restarts
+  try {
+    let keys = null;
+    if (fs.existsSync(VAPID_FILE)) {
+      keys = JSON.parse(fs.readFileSync(VAPID_FILE, 'utf8'));
     }
+    if (!keys?.publicKey || !keys?.privateKey) {
+      keys = webpush.generateVAPIDKeys();
+      const tmp = `${VAPID_FILE}.tmp`;
+      fs.writeFileSync(tmp, JSON.stringify(keys, null, 2), 'utf8');
+      fs.renameSync(tmp, VAPID_FILE);
+    }
+    webpush.setVapidDetails(subject, keys.publicKey, keys.privateKey);
+    vapidConfigured = true;
+    publicVapidKey = keys.publicKey;
+  } catch (err) {
+    console.warn('⚠️ Could not initialize persistent VAPID keys:', err.message);
   }
 }
 

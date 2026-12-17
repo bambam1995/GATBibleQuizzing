@@ -1,13 +1,27 @@
 # QuizOut Hub — UPCI Bible Quizzing Team App
 
-Self-hostable, dark-mode-first full-stack web application for UPCI Bible Quizzing teams, built with **React (Vite) + Tailwind CSS**, **Node.js/Express + SQLite (`better-sqlite3`)**, and **Socket.io** real-time sync.
+Self-hostable, cloud-ready, dark-mode-first full-stack web application for UPCI Bible Quizzing teams — designed to install cleanly as an app on **Apple iPhone / iPad (iOS)**, **Android**, and **Desktop** without requiring a Raspberry Pi.
 
-## Quick Access Links (Port `3500`, configurable via `.env`)
-- **Local PC / Host:** `http://localhost:3500`
-- **Home / Church LAN:** `http://<your-lan-ip>:3500` (printed automatically in the server startup banner)
-- **Tailscale:** `http://<your-tailscale-ip>:3500`
+Built with **React (Vite) + Tailwind CSS**, **Node.js/Express + SQLite (`better-sqlite3`)**, and **Socket.io** real-time sync.
 
-> **Add to Home Screen (Phones):** Open the LAN or Tailscale URL in Chrome (Android) or Safari (iOS) → Share / Menu → **Add to Home Screen**. Enable **"Notify Me When Paused"** in Settings for native lock-screen alerts!
+---
+
+## Option A: Cloud Hosting (No Raspberry Pi Needed — Recommended for Teams)
+Deploy straight from GitHub with **automatic HTTPS** (required for iPhone/Android PWA install, microphone recording, and lock-screen Web Push alerts):
+
+- **Render.com (1-Click Blueprint via `render.yaml`):**
+  1. Push/fork this repo to GitHub and create a new **Blueprint** on Render.
+  2. `render.yaml` automatically configures Node build, `/api/health` check, and a persistent `/var/data` disk (`DATA_DIR=/var/data`) for SQLite + persistent VAPID push keys.
+- **Railway (`railway.json`) or Docker (`Dockerfile`):**
+  - Connect your GitHub repo to Railway (attach a volume at `/data` and set `DATA_DIR=/data`), or deploy the included `Dockerfile` on Fly.io / Coolify / any VPS.
+
+Once deployed, simply share your public HTTPS link (e.g., `https://your-team.onrender.com`) and your **Team Join Code** with parents and quizzers — no hardware needed!
+
+## Install on Apple (iPhone / iPad) & Android
+- **Apple iPhone / iPad (Safari):** Open your QuizOut Hub link in **Safari** → tap the **Share** button → tap **Add to Home Screen**. Opening from your Home Screen enables full-screen dark mode and iOS (16.4+) lock-screen **Notify Me When Paused** push alerts.
+- **Android (Chrome):** Open your QuizOut Hub link in **Chrome** → tap **Install** on the top banner (or **⋮ Menu → Install app**).
+
+---
 
 ## Key Features
 1. **Username/Password Auth, Team Creation & Join Codes:**
@@ -21,7 +35,7 @@ Self-hostable, dark-mode-first full-stack web application for UPCI Bible Quizzin
    - **Phrase-Chaining (10x–15x):** Progressive stacking with Looking Mode (reps 1–5) and Blind Mode + Hold-to-Peek (reps 6+).
    - **Whole-Verse Drilling:** 10x read-aloud counter, blind recall typing, and exact word + punctuation verification.
    - **Write-and-Erase / First-Letter Prompts:** Live word-by-word motor feedback, 0%–100% progressive word masking, and initial-letter chips.
-   - **Audio & Partner Call-and-Response:** Browser mic self-recording studio, hands-free chapter audio loop, and timed *"Repeat After Me"* partner drills.
+   - **Audio & Partner Call-and-Response:** Cross-platform iOS/Android mic self-recording studio, hands-free chapter audio loop, and timed *"Repeat After Me"* partner drills.
    - **Context-First Pass:** Persistent 5W context hooks (`Who`, `What`, `Where`, `When`, `Why`) plus automatic repeated-word & similar-verse comparisons.
    - Also includes **Verse Reader** (unique words highlighting, read-aloud), **Quick Reference Sheet**, and **Flip Flashcards**.
 4. **4 QuizOut-Style Review Games:**
@@ -33,23 +47,17 @@ Self-hostable, dark-mode-first full-stack web application for UPCI Bible Quizzin
 7. **Real-Time Channels, Tournament Schedule & Coach Material Importer:**
    - Role-scoped channels (`#general-announcements`, `#coaches-lounge`, `#parents-coordination`, `#quizzers-team`), tournament schedule CRUD, CSV/JSON Material Importer, and JSON Backup/Restore.
 
-## Local Development
+---
+
+## Option B: Local PC / Raspberry Pi Self-Hosting
 ```bash
 npm run install:all
 cp .env.example .env
 npm run dev
 ```
-
-## Single-Command Production Start
+For production (`node server.js` serving both API and React frontend on port `3500` or `PORT` from `.env`):
 ```bash
 npm run build
 npm start
 ```
-Or double-click `start_app.bat` on Windows.
-
-## Raspberry Pi / Linux PM2 Setup
-Copy the built app to your Raspberry Pi or Linux server and run:
-```bash
-chmod +x setup-pi.sh
-./setup-pi.sh
-```
+On Windows, double-click `start_app.bat`. On Raspberry Pi / Linux with PM2, run `./setup-pi.sh`.

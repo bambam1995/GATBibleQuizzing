@@ -349,13 +349,19 @@ export default function StudyHubPage() {
         throw new Error('Microphone recording requires HTTPS or localhost.');
       }
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      const mr = new MediaRecorder(stream);
+      const candidates = ['audio/mp4', 'audio/webm;codecs=opus', 'audio/webm', 'audio/aac'];
+      const chosenMime =
+        typeof MediaRecorder.isTypeSupported === 'function'
+          ? candidates.find((m) => MediaRecorder.isTypeSupported(m)) || ''
+          : '';
+      const mr = chosenMime ? new MediaRecorder(stream, { mimeType: chosenMime }) : new MediaRecorder(stream);
       chunksRef.current = [];
       mr.ondataavailable = (e) => {
         if (e.data.size > 0) chunksRef.current.push(e.data);
       };
       mr.onstop = () => {
-        const blob = new Blob(chunksRef.current, { type: 'audio/webm' });
+        const blobType = mr.mimeType || chosenMime || 'audio/mp4';
+        const blob = new Blob(chunksRef.current, { type: blobType });
         const url = URL.createObjectURL(blob);
         setRecordedUrl(url);
         stream.getTracks().forEach((t) => t.stop());

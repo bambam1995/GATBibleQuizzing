@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   LayoutDashboard,
   TrendingUp,
@@ -21,7 +21,9 @@ import {
   WifiOff,
   BellRing,
   KeyRound,
-  Users
+  Users,
+  Smartphone,
+  Share
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { apiFetch, downloadWithAuth, formatRelativeTime, urlBase64ToUint8Array } from '../utils/api';
@@ -74,6 +76,40 @@ export default function Layout({ children }) {
   const [pwBusy, setPwBusy] = useState(false);
   const [linkedIdsDraft, setLinkedIdsDraft] = useState([]);
   const [savingLinks, setSavingLinks] = useState(false);
+
+  // Apple iOS / Android Installable PWA State
+  const [installPrompt, setInstallPrompt] = useState(null);
+  const [isStandalone, setIsStandalone] = useState(false);
+  const [isIOS, setIsIOS] = useState(false);
+  const [showIosGuide, setShowIosGuide] = useState(false);
+  const [dismissedBanner, setDismissedBanner] = useState(false);
+
+  useEffect(() => {
+    const standalone =
+      window.matchMedia?.('(display-mode: standalone)').matches ||
+      window.navigator.standalone === true;
+    setIsStandalone(Boolean(standalone));
+    setIsIOS(/iphone|ipad|ipod/i.test(window.navigator.userAgent));
+
+    const onBeforeInstall = (e) => {
+      e.preventDefault();
+      setInstallPrompt(e);
+    };
+    window.addEventListener('beforeinstallprompt', onBeforeInstall);
+    return () => window.removeEventListener('beforeinstallprompt', onBeforeInstall);
+  }, []);
+
+  const handleInstallApp = async () => {
+    if (installPrompt) {
+      installPrompt.prompt();
+      try {
+        await installPrompt.userChoice;
+      } catch {}
+      setInstallPrompt(null);
+    } else {
+      setShowIosGuide(true);
+    }
+  };
 
   const visibleNav = NAV_ITEMS.filter(
     (item) => !item.roles || item.roles.includes(currentUser.role)
@@ -427,12 +463,41 @@ export default function Layout({ children }) {
           </div>
         </header>
 
+        {/* Mobile Install App Banner (iPhone / iPad / Android) */}
+        {!isStandalone && !dismissedBanner && (installPrompt || isIOS) && (
+          <div className="md:hidden mx-4 mt-3 rounded-xl bg-indigo-600/20 border border-indigo-500/40 px-3.5 py-2.5 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <Smartphone className="w-4 h-4 text-indigo-300 shrink-0" />
+              <span className="text-xs font-semibold text-indigo-100 truncate">
+                Install QuizOut Hub on {isIOS ? 'iPhone / iPad' : 'Android'}
+              </span>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={handleInstallApp}
+                className="px-2.5 py-1 rounded-lg bg-indigo-600 text-white text-[11px] font-bold"
+              >
+                {installPrompt ? 'Install' : 'How To'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setDismissedBanner(true)}
+                className="text-slate-400 hover:text-white p-0.5"
+                aria-label="Dismiss install banner"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* Page Body */}
         <main className="flex-1 p-4 sm:p-6 max-w-7xl w-full mx-auto">{children}</main>
       </div>
 
-      {/* Mobile Bottom Navigation */}
-      <nav className="md:hidden fixed bottom-0 inset-x-0 bg-[#0f172a]/95 backdrop-blur-md border-t border-slate-800 z-30 flex items-center justify-around px-1 py-1.5">
+      {/* Mobile Bottom Navigation (iPhone safe-area bottom padding) */}
+      <nav className="md:hidden fixed bottom-0 inset-x-0 bg-[#0f172a]/95 backdrop-blur-md border-t border-slate-800 z-30 flex items-center justify-around px-1 pt-1.5 pb-[calc(0.375rem+env(safe-area-inset-bottom))]">
         {visibleNav.slice(0, 6).map((item) => {
           const Icon = item.icon;
           const active = activeTab === item.id;
@@ -469,6 +534,28 @@ export default function Layout({ children }) {
             </div>
 
             <div className="p-5 space-y-5 max-h-[80vh] overflow-y-auto">
+              {/* Install on iPhone / iPad / Android */}
+              {!isStandalone && (
+                <div className="rounded-xl bg-indigo-600/15 border border-indigo-500/40 p-4 flex items-center justify-between gap-3">
+                  <div>
+                    <div className="text-sm font-bold text-white flex items-center gap-2">
+                      <Smartphone className="w-4 h-4 text-indigo-300" />
+                      Install App on Phone / Tablet
+                    </div>
+                    <p className="text-xs text-slate-300 mt-0.5">
+                      Add QuizOut Hub to your iPhone, iPad, or Android Home Screen for full-screen mode & alerts.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleInstallApp}
+                    className="px-3.5 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-bold text-white shrink-0"
+                  >
+                    {installPrompt ? 'Install App' : 'Install Guide'}
+                  </button>
+                </div>
+              )}
+
               {/* Change Password (All Authenticated Users) */}
               <form onSubmit={handleChangePassword} className="rounded-xl bg-slate-900/80 border border-slate-800 p-4 space-y-3">
                 <div className="text-sm font-bold text-white flex items-center gap-2">
@@ -635,6 +722,42 @@ export default function Layout({ children }) {
                 </div>
               )}
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Apple iOS / Android Install Instructions Modal */}
+      {showIosGuide && (
+        <div className="fixed inset-0 bg-black/75 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+          <div className="bg-[#111827] border border-slate-700 rounded-2xl w-full max-w-sm p-5 space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="font-bold text-white text-base flex items-center gap-2">
+                <Smartphone className="w-4 h-4 text-indigo-400" /> Install on Apple & Android
+              </h3>
+              <button onClick={() => setShowIosGuide(false)} className="text-slate-400 hover:text-white">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div className="space-y-3 text-xs text-slate-300">
+              <div className="p-3 rounded-xl bg-slate-900 border border-slate-800 space-y-1.5">
+                <div className="font-bold text-white flex items-center gap-1.5">
+                  <Share className="w-3.5 h-3.5 text-sky-400" /> Apple iPhone & iPad (Safari):
+                </div>
+                <p>1. Open this link in <strong>Safari</strong> and tap the <strong>Share</strong> icon (square with upward arrow).</p>
+                <p>2. Scroll down and tap <strong>&quot;Add to Home Screen&quot;</strong>. Launching from the Home Screen unlocks full-screen mode and iOS lock-screen push notifications!</p>
+              </div>
+              <div className="p-3 rounded-xl bg-slate-900 border border-slate-800 space-y-1.5">
+                <div className="font-bold text-white">Android (Chrome):</div>
+                <p>Tap the <strong>⋮ Menu</strong> in Chrome and select <strong>&quot;Install app&quot;</strong> or <strong>&quot;Add to Home screen&quot;</strong>.</p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowIosGuide(false)}
+              className="w-full py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-xs font-bold text-white"
+            >
+              Got It
+            </button>
           </div>
         </div>
       )}

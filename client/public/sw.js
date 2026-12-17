@@ -1,4 +1,39 @@
-// Minimal Service Worker for QuizOut Hub Web Push Lock-Screen Alerts
+// QuizOut Hub Service Worker — Offline Shell + Apple/Android Web Push Lock-Screen Alerts
+const CACHE_NAME = 'quizout-hub-v1';
+
+self.addEventListener('install', (event) => {
+  self.skipWaiting();
+});
+
+self.addEventListener('activate', (event) => {
+  event.waitUntil(
+    caches.keys().then((keys) =>
+      Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k)))
+    ).then(() => self.clients.claim())
+  );
+});
+
+self.addEventListener('fetch', (event) => {
+  const req = event.request;
+  if (req.method !== 'GET') return;
+  const url = new URL(req.url);
+  if (url.origin !== self.location.origin) return;
+  if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/socket.io/')) return;
+
+  // Network-first with cache fallback for static assets
+  event.respondWith(
+    fetch(req)
+      .then((res) => {
+        if (res && res.status === 200) {
+          const copy = res.clone();
+          caches.open(CACHE_NAME).then((cache) => cache.put(req, copy)).catch(() => {});
+        }
+        return res;
+      })
+      .catch(() => caches.match(req))
+  );
+});
+
 self.addEventListener('push', (event) => {
   let data = { title: 'QuizOut Hub', body: 'A quoting session was paused.', url: '/parent/quote' };
   try {
@@ -12,6 +47,8 @@ self.addEventListener('push', (event) => {
   event.waitUntil(
     self.registration.showNotification(data.title, {
       body: data.body,
+      icon: '/icon-192.png',
+      badge: '/icon-192.png',
       tag: data.sessionId ? `quoting-session-${data.sessionId}` : 'quizout-hub',
       renotify: true,
       data: { url: data.url || '/parent/quote' }

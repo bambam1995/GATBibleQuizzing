@@ -1,0 +1,17 @@
+services:
+  - type: web
+    name: quizout-hub
+    runtime: node
+    plan: starter
+    buildCommand: npm install && npm --prefix client install && npm run build
+    startCommand: node server.js
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: DATA_DIR
+        value: /var/data
+    disk:
+      name: quizout-data
+      mountPath: /var/data
+      sizeGB: 1

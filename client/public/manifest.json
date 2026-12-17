@@ -1,9 +1,27 @@
 {
+  "id": "/",
   "name": "QuizOut Hub — UPCI Bible Quizzing",
   "short_name": "QuizOut Hub",
   "start_url": "/",
+  "scope": "/",
   "display": "standalone",
+  "orientation": "portrait-primary",
   "background_color": "#0b0f19",
   "theme_color": "#0b0f19",
-  "description": "Self-hostable UPCI Bible Quizzing team study, mock quiz, and synced parent quoting hub."
+  "categories": ["education", "books"],
+  "description": "UPCI Bible Quizzing team study, mock quiz, review games, and synced parent quoting hub for iPhone, iPad, Android, and desktop.",
+  "icons": [
+    {
+      "src": "/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
 }
