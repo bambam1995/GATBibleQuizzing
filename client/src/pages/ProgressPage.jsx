@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useCallback } from 'react';
-import { AlertTriangle, BookOpen, CheckCircle2, Flame, Gamepad2, Mic, RotateCcw, X } from 'lucide-react';
+import { AlertTriangle, BookOpen, CheckCircle2, ChevronDown, Flame, Gamepad2, Mic, RotateCcw, X } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { apiFetch, MASTERY_META } from '../utils/api';
 import { getNeedToReviewVerses, getStudiedVerses, REVIEW_BADGE_CLASSES } from '../utils/review';
@@ -23,6 +23,10 @@ export default function ProgressPage() {
   const quizzers = users.filter((u) => u.role === 'quizzer');
   const [rows, setRows] = useState([]);
   const [activeVerse, setActiveVerse] = useState(null);
+  const [expandedChapters, setExpandedChapters] = useState({});
+  const [showReviewList, setShowReviewList] = useState(false);
+  const [showNeedsAttention, setShowNeedsAttention] = useState(false);
+  const [attentionFilter, setAttentionFilter] = useState('all'); // 'all' | '1' | '2'
 
   const loadProgress = useCallback(async () => {
     if (!selectedQuizzerId) {
@@ -157,49 +161,122 @@ export default function ProgressPage() {
         </div>
       </div>
 
-      {/* Chapter-by-Chapter Heatmap / Grid */}
-      <div className="rounded-2xl bg-[#111827] border border-slate-800 p-5 space-y-5">
+      {/* Chapter-by-Chapter Mastery Heatmap (Collapsible Chapter Dropdowns) */}
+      <div className="rounded-2xl bg-[#111827] border border-slate-800 p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h3 className="text-base font-bold text-white">Chapter-by-Chapter Mastery Heatmap</h3>
-            <p className="text-xs text-slate-400">Tap any verse tile to inspect stats, adjust level, or drill it.</p>
+            <p className="text-xs text-slate-400">Tap any chapter to expand its verses, then tap a verse tile to adjust its level.</p>
           </div>
+          {Object.keys(chapters).length > 0 && (
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  const allOpen = {};
+                  Object.keys(chapters).forEach((k) => {
+                    allOpen[k] = true;
+                  });
+                  setExpandedChapters(allOpen);
+                }}
+                className="px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-[11px] font-bold text-slate-300"
+              >
+                Expand All
+              </button>
+              <button
+                type="button"
+                onClick={() => setExpandedChapters({})}
+                className="px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-[11px] font-bold text-slate-300"
+              >
+                Collapse All
+              </button>
+            </div>
+          )}
         </div>
 
-        <div className="space-y-5">
+        <div className="space-y-2.5">
           {Object.entries(chapters).map(([chapterTitle, verseList]) => {
-            const chMastered = verseList.filter((v) => v.mastery_level === 4).length;
+            const isOpen = Boolean(expandedChapters[chapterTitle]);
+            const chCounts = { 1: 0, 2: 0, 3: 0, 4: 0 };
+            verseList.forEach((v) => {
+              chCounts[v.mastery_level] = (chCounts[v.mastery_level] || 0) + 1;
+            });
+            const chMastered = chCounts[4];
+            const chTotal = verseList.length || 1;
+            const allMastered = chMastered === verseList.length && verseList.length > 0;
             return (
-              <div key={chapterTitle} className="space-y-2.5">
-                <div className="flex items-center justify-between">
-                  <h4 className="text-sm font-bold text-slate-200">{chapterTitle}</h4>
-                  <span className="text-xs text-slate-400">
-                    {chMastered}/{verseList.length} Mastered
-                  </span>
-                </div>
-                <div className="grid grid-cols-3 sm:grid-cols-5 md:grid-cols-7 lg:grid-cols-9 gap-2">
-                  {verseList.map((v) => {
-                    const meta = MASTERY_META[v.mastery_level];
-                    return (
-                      <button
-                        key={v.verse_id}
-                        onClick={() => setActiveVerse(v)}
-                        className={`rounded-xl border p-2.5 text-left transition flex flex-col justify-between ${meta.heat}`}
-                      >
-                        <div className="flex items-center justify-between">
-                          <span className="text-xs font-extrabold">
-                            {v.chapter}:{v.verse}
-                          </span>
-                          <span className="text-[10px] font-bold opacity-85">L{v.mastery_level}</span>
-                        </div>
-                        <div className="text-[10px] opacity-80 mt-1 flex items-center gap-1">
-                          {v.correct_streak > 0 && <Flame className="w-3 h-3 text-amber-300" />}
-                          {v.total_correct}✓ / {v.total_errors}✗
-                        </div>
-                      </button>
-                    );
-                  })}
-                </div>
+              <div key={chapterTitle} className="rounded-xl bg-[#0b0f19] border border-slate-800 overflow-hidden">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setExpandedChapters((prev) => ({
+                      ...prev,
+                      [chapterTitle]: !prev[chapterTitle]
+                    }))
+                  }
+                  className="w-full px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-left hover:bg-slate-900/60 transition"
+                >
+                  <div className="flex items-center gap-2.5">
+                    <ChevronDown
+                      className={`w-4 h-4 text-slate-400 transition-transform ${
+                        isOpen ? 'rotate-180' : ''
+                      }`}
+                    />
+                    <h4 className="text-sm font-bold text-white">{chapterTitle}</h4>
+                    <span className="text-[11px] text-slate-500">({verseList.length} verses)</span>
+                  </div>
+
+                  <div className="flex items-center gap-3">
+                    <div className="hidden sm:flex w-28 h-2 rounded-full bg-slate-800 overflow-hidden">
+                      {[4, 3, 2, 1].map((lvl) => {
+                        const pct = ((chCounts[lvl] || 0) / chTotal) * 100;
+                        if (!pct) return null;
+                        return (
+                          <div
+                            key={lvl}
+                            className={`${MASTERY_META[lvl].bar} h-full`}
+                            style={{ width: `${pct}%` }}
+                          />
+                        );
+                      })}
+                    </div>
+                    <span
+                      className={`px-2 py-0.5 rounded-full text-[11px] font-bold border ${
+                        allMastered
+                          ? 'bg-emerald-500/20 border-emerald-500/40 text-emerald-300'
+                          : 'bg-slate-900 border-slate-700 text-slate-300'
+                      }`}
+                    >
+                      {chMastered}/{verseList.length} Mastered
+                    </span>
+                  </div>
+                </button>
+
+                {isOpen && (
+                  <div className="p-3.5 pt-1 border-t border-slate-800/80 grid grid-cols-3 sm:grid-cols-5 md:grid-cols-7 lg:grid-cols-9 gap-2">
+                    {verseList.map((v) => {
+                      const meta = MASTERY_META[v.mastery_level];
+                      return (
+                        <button
+                          key={v.verse_id}
+                          onClick={() => setActiveVerse(v)}
+                          className={`rounded-xl border p-2.5 text-left transition flex flex-col justify-between ${meta.heat}`}
+                        >
+                          <div className="flex items-center justify-between">
+                            <span className="text-xs font-extrabold">
+                              {v.chapter}:{v.verse}
+                            </span>
+                            <span className="text-[10px] font-bold opacity-85">L{v.mastery_level}</span>
+                          </div>
+                          <div className="text-[10px] opacity-80 mt-1 flex items-center gap-1">
+                            {v.correct_streak > 0 && <Flame className="w-3 h-3 text-amber-300" />}
+                            {v.total_correct}✓ / {v.total_errors}✗
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
             );
           })}
@@ -253,94 +330,165 @@ export default function ProgressPage() {
             All {studiedVerses.length} studied verses are fresh right now! You can still quote or play games on all studied verses anytime.
           </div>
         ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-            {needToReview.map((v) => {
-              const meta = MASTERY_META[v.mastery_level];
-              const badgeCls = REVIEW_BADGE_CLASSES[v.reviewStatus.badge] || REVIEW_BADGE_CLASSES.slate;
-              return (
-                <div
-                  key={v.verse_id}
-                  className="p-3.5 rounded-xl bg-slate-900/90 border border-slate-800 flex flex-col justify-between gap-2.5"
-                >
-                  <div>
-                    <div className="flex flex-wrap items-center justify-between gap-1.5">
-                      <span className="font-bold text-sm text-white">{v.reference}</span>
-                      <div className="flex items-center gap-1.5">
-                        <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${badgeCls}`}>
-                          {v.reviewStatus.reason}
+          <div className="space-y-3">
+            <button
+              type="button"
+              onClick={() => setShowReviewList((o) => !o)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-xs font-bold text-slate-200 transition"
+            >
+              <ChevronDown className={`w-3.5 h-3.5 transition-transform ${showReviewList ? 'rotate-180' : ''}`} />
+              {showReviewList ? 'Hide verses' : `Show ${needToReview.length} verses`}
+            </button>
+
+            {showReviewList && (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                {needToReview.map((v) => {
+                  const meta = MASTERY_META[v.mastery_level];
+                  const badgeCls = REVIEW_BADGE_CLASSES[v.reviewStatus.badge] || REVIEW_BADGE_CLASSES.slate;
+                  return (
+                    <div
+                      key={v.verse_id}
+                      className="p-3.5 rounded-xl bg-slate-900/90 border border-slate-800 flex flex-col justify-between gap-2.5"
+                    >
+                      <div>
+                        <div className="flex flex-wrap items-center justify-between gap-1.5">
+                          <span className="font-bold text-sm text-white">{v.reference}</span>
+                          <div className="flex items-center gap-1.5">
+                            <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${badgeCls}`}>
+                              {v.reviewStatus.reason}
+                            </span>
+                            <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${meta.bg} ${meta.border} ${meta.color}`}>
+                              L{v.mastery_level}
+                            </span>
+                          </div>
+                        </div>
+                        <p className="text-xs text-slate-400 mt-1 line-clamp-2">{v.text}</p>
+                      </div>
+                      <div className="flex items-center justify-between pt-1">
+                        <span className="text-[11px] text-slate-500">
+                          Streak: {v.correct_streak} • {v.total_correct}✓ / {v.total_errors}✗
                         </span>
-                        <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${meta.bg} ${meta.border} ${meta.color}`}>
-                          L{v.mastery_level}
-                        </span>
+                        <button
+                          onClick={() => openStudyForVerse(v.verse_id)}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-bold text-slate-200"
+                        >
+                          <BookOpen className="w-3.5 h-3.5" /> Study
+                        </button>
                       </div>
                     </div>
-                    <p className="text-xs text-slate-400 mt-1 line-clamp-2">{v.text}</p>
-                  </div>
-                  <div className="flex items-center justify-between pt-1">
-                    <span className="text-[11px] text-slate-500">
-                      Streak: {v.correct_streak} • {v.total_correct}✓ / {v.total_errors}✗
-                    </span>
-                    <button
-                      onClick={() => openStudyForVerse(v.verse_id)}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-bold text-slate-200"
-                    >
-                      <BookOpen className="w-3.5 h-3.5" /> Study
-                    </button>
-                  </div>
-                </div>
-              );
-            })}
+                  );
+                })}
+              </div>
+            )}
           </div>
         )}
       </div>
 
-      {/* Needs Attention List (Level 1 or 2) */}
-      <div className="rounded-2xl bg-[#111827] border border-slate-800 p-5 space-y-3">
-        <div className="flex items-center gap-2">
-          <AlertTriangle className="w-4 h-4 text-amber-400" />
-          <h3 className="text-base font-bold text-white">
-            Needs Attention ({needsAttention.length} verses at Level 1–2)
-          </h3>
-        </div>
-        {needsAttention.length === 0 ? (
-          <div className="p-5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 text-sm font-semibold flex items-center gap-2">
-            <CheckCircle2 className="w-4 h-4" /> Every verse is Recitable (L3) or Quiz-Ready (L4)!
-          </div>
-        ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-            {needsAttention.map((v) => {
-              const meta = MASTERY_META[v.mastery_level];
-              return (
-                <div
-                  key={v.verse_id}
-                  className="p-3.5 rounded-xl bg-slate-900/90 border border-slate-800 flex flex-col justify-between gap-2.5"
-                >
-                  <div>
-                    <div className="flex items-center justify-between">
-                      <span className="font-bold text-sm text-white">{v.reference}</span>
-                      <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${meta.bg} ${meta.border} ${meta.color}`}>
-                        {meta.short}
-                      </span>
+      {/* Needs Attention List (Level 1 or 2 — Collapsible Dropdown) */}
+      {(() => {
+        const l1Count = needsAttention.filter((v) => v.mastery_level === 1).length;
+        const l2Count = needsAttention.filter((v) => v.mastery_level === 2).length;
+        const visibleAttention =
+          attentionFilter === 'all'
+            ? needsAttention
+            : needsAttention.filter((v) => v.mastery_level === Number(attentionFilter));
+
+        return (
+          <div className="rounded-2xl bg-[#111827] border border-slate-800 p-5 space-y-3">
+            <button
+              type="button"
+              onClick={() => setShowNeedsAttention((o) => !o)}
+              className="w-full flex flex-wrap items-center justify-between gap-2 text-left"
+            >
+              <div className="flex flex-wrap items-center gap-2">
+                <ChevronDown
+                  className={`w-4 h-4 text-slate-400 transition-transform ${
+                    showNeedsAttention ? 'rotate-180' : ''
+                  }`}
+                />
+                <AlertTriangle className="w-4 h-4 text-amber-400" />
+                <h3 className="text-base font-bold text-white">Needs Attention</h3>
+                <span className="px-2 py-0.5 rounded-full bg-rose-500/20 border border-rose-500/40 text-rose-300 text-[11px] font-bold">
+                  L1: {l1Count}
+                </span>
+                <span className="px-2 py-0.5 rounded-full bg-amber-500/20 border border-amber-500/40 text-amber-300 text-[11px] font-bold">
+                  L2: {l2Count}
+                </span>
+                <span className="text-xs text-slate-400">({needsAttention.length} total)</span>
+              </div>
+              <span className="text-[11px] font-semibold text-slate-400">
+                {showNeedsAttention ? 'Hide' : 'Expand'}
+              </span>
+            </button>
+
+            {showNeedsAttention && (
+              <div className="space-y-3 pt-1">
+                {needsAttention.length === 0 ? (
+                  <div className="p-5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 text-sm font-semibold flex items-center gap-2">
+                    <CheckCircle2 className="w-4 h-4" /> Every verse is Recitable (L3) or Quiz-Ready (L4)!
+                  </div>
+                ) : (
+                  <>
+                    <div className="flex flex-wrap gap-1.5">
+                      {[
+                        { id: 'all', label: `All (${needsAttention.length})` },
+                        { id: '1', label: `L1 Only (${l1Count})` },
+                        { id: '2', label: `L2 Only (${l2Count})` }
+                      ].map((f) => (
+                        <button
+                          key={f.id}
+                          type="button"
+                          onClick={() => setAttentionFilter(f.id)}
+                          className={`px-3 py-1 rounded-full text-xs font-bold border transition ${
+                            attentionFilter === f.id
+                              ? 'bg-indigo-600 border-indigo-400 text-white'
+                              : 'bg-[#0b0f19] border-slate-800 text-slate-400 hover:text-white'
+                          }`}
+                        >
+                          {f.label}
+                        </button>
+                      ))}
                     </div>
-                    <p className="text-xs text-slate-400 mt-1 line-clamp-2">{v.text}</p>
-                  </div>
-                  <div className="flex items-center justify-between pt-1">
-                    <span className="text-[11px] text-slate-500">
-                      Correct: {v.total_correct} • Errors: {v.total_errors}
-                    </span>
-                    <button
-                      onClick={() => openStudyForVerse(v.verse_id)}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-bold text-white"
-                    >
-                      <BookOpen className="w-3.5 h-3.5" /> Study Verse
-                    </button>
-                  </div>
-                </div>
-              );
-            })}
+
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                      {visibleAttention.map((v) => {
+                        const meta = MASTERY_META[v.mastery_level];
+                        return (
+                          <div
+                            key={v.verse_id}
+                            className="p-3.5 rounded-xl bg-slate-900/90 border border-slate-800 flex flex-col justify-between gap-2.5"
+                          >
+                            <div>
+                              <div className="flex items-center justify-between">
+                                <span className="font-bold text-sm text-white">{v.reference}</span>
+                                <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${meta.bg} ${meta.border} ${meta.color}`}>
+                                  {meta.short}
+                                </span>
+                              </div>
+                              <p className="text-xs text-slate-400 mt-1 line-clamp-2">{v.text}</p>
+                            </div>
+                            <div className="flex items-center justify-between pt-1">
+                              <span className="text-[11px] text-slate-500">
+                                Correct: {v.total_correct} • Errors: {v.total_errors}
+                              </span>
+                              <button
+                                onClick={() => openStudyForVerse(v.verse_id)}
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-bold text-white"
+                              >
+                                <BookOpen className="w-3.5 h-3.5" /> Study Verse
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </>
+                )}
+              </div>
+            )}
           </div>
-        )}
-      </div>
+        );
+      })()}
 
       {/* Verse Detail & Quick Level Adjust Modal */}
       {activeVerse && (

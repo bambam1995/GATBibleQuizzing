@@ -10,7 +10,8 @@ import {
   Calendar,
   Search,
   X,
-  TrendingUp
+  TrendingUp,
+  ChevronDown
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { apiFetch, MASTERY_META } from '../utils/api';
@@ -21,6 +22,7 @@ export default function DailyMemorizationCard({ quizzerId, canManage = false }) 
   const [plan, setPlan] = useState(null);
   const [loading, setLoading] = useState(false);
   const [autoBusy, setAutoBusy] = useState(false);
+  const [planOpen, setPlanOpen] = useState(false);
 
   // Division Verse Picker Modal
   const [pickerOpen, setPickerOpen] = useState(false);
@@ -102,6 +104,7 @@ export default function DailyMemorizationCard({ quizzerId, canManage = false }) 
       });
       setPlan(updated);
       setPickerOpen(false);
+      setPlanOpen(true);
       addToast({
         type: 'success',
         title: 'Daily Plan Updated',
@@ -124,6 +127,7 @@ export default function DailyMemorizationCard({ quizzerId, canManage = false }) 
         body: JSON.stringify({ count, date: plan.date })
       });
       setPlan(updated);
+      setPlanOpen(true);
       addToast({
         type: 'success',
         title: 'Auto-Picked Today\'s Verses',
@@ -226,32 +230,56 @@ export default function DailyMemorizationCard({ quizzerId, canManage = false }) 
         </div>
       </div>
 
-      {/* SECTION 2: TODAY'S MEMORIZATION PLAN */}
-      <div className="space-y-3">
+      {/* SECTION 2: TODAY'S MEMORIZATION PLAN (Collapsible Dropdown) */}
+      <div className="rounded-xl bg-[#0b0f19]/70 border border-slate-800/90 p-3.5 space-y-3">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-          <div>
-            <h3 className="text-base font-extrabold text-white flex items-center gap-2">
-              <ListChecks className="w-4 h-4 text-sky-400" />
-              Today&apos;s Memorization Plan for {quizzer.name}
-              {assignments.length > 0 && (
-                <span className="text-xs font-bold text-slate-400">
-                  ({completedToday}/{assignments.length} done)
-                </span>
-              )}
-            </h3>
-            <p className="text-xs text-slate-400">
-              {canManage
-                ? `Pick today's verses from ${quizzer.name}'s ${quizzer.division} division material.`
-                : 'Complete your assigned verses below using the 5 memorization methods.'}
-            </p>
-          </div>
+          <button
+            type="button"
+            onClick={() => setPlanOpen((o) => !o)}
+            className="flex items-start gap-2.5 text-left flex-1 min-w-0 group"
+          >
+            <ChevronDown
+              className={`w-4 h-4 text-slate-400 group-hover:text-white mt-1 shrink-0 transition-transform ${
+                planOpen ? 'rotate-180' : ''
+              }`}
+            />
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <ListChecks className="w-4 h-4 text-sky-400 shrink-0" />
+                <h3 className="text-sm sm:text-base font-extrabold text-white">
+                  Today&apos;s Memorization Plan for {quizzer.name}
+                </h3>
+                {assignments.length > 0 ? (
+                  <span
+                    className={`px-2 py-0.5 rounded-full text-[11px] font-bold border ${
+                      completedToday >= assignments.length
+                        ? 'bg-emerald-500/20 border-emerald-500/40 text-emerald-300'
+                        : 'bg-amber-500/20 border-amber-500/40 text-amber-300'
+                    }`}
+                  >
+                    {completedToday}/{assignments.length} done{completedToday >= assignments.length ? ' ✓' : ''}
+                  </span>
+                ) : (
+                  <span className="px-2 py-0.5 rounded-full bg-slate-800 border border-slate-700 text-[11px] font-semibold text-slate-400">
+                    0 assigned
+                  </span>
+                )}
+              </div>
+              <p className="text-[11px] text-slate-400 mt-0.5">
+                {planOpen ? 'Click to collapse list' : 'Click to view or check off assigned verses'}
+              </p>
+            </div>
+          </button>
 
           {canManage && (
-            <div className="flex flex-wrap gap-2">
+            <div className="flex flex-wrap gap-2 shrink-0">
               <button
                 type="button"
                 disabled={autoBusy || pacing.remainingTo80 === 0}
-                onClick={handleAutoPick}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  handleAutoPick();
+                }}
                 className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 disabled:opacity-40 border border-amber-500/40 text-amber-300 text-xs font-bold"
               >
                 <Sparkles className="w-3.5 h-3.5" />
@@ -259,7 +287,10 @@ export default function DailyMemorizationCard({ quizzerId, canManage = false }) 
               </button>
               <button
                 type="button"
-                onClick={openPicker}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  openPicker();
+                }}
                 className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold shadow"
               >
                 <ListChecks className="w-3.5 h-3.5" /> Set Today&apos;s Verses
@@ -268,8 +299,8 @@ export default function DailyMemorizationCard({ quizzerId, canManage = false }) 
           )}
         </div>
 
-        {assignments.length === 0 ? (
-          <div className="p-5 rounded-xl bg-slate-900/70 border border-slate-800 text-center text-xs text-slate-400">
+        {planOpen && (assignments.length === 0 ? (
+          <div className="p-4 rounded-xl bg-slate-900/70 border border-slate-800 text-center text-xs text-slate-400">
             {canManage
               ? 'No verses assigned for today yet. Click "Auto-Pick Today" or "Set Today\'s Verses" above!'
               : 'No verses assigned by your parent yet today. Check Needs Attention or Practice in Study Hub!'}
@@ -343,7 +374,7 @@ export default function DailyMemorizationCard({ quizzerId, canManage = false }) 
               );
             })}
           </div>
-        )}
+        ))}
       </div>
 
       {/* DIVISION VERSE PICKER MODAL (Parent & Coach) */}

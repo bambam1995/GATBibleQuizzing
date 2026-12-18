@@ -21,7 +21,8 @@ import {
   Copy,
   RefreshCw,
   Link2,
-  X
+  X,
+  ChevronDown
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { apiFetch, formatRelativeTime, MASTERY_META } from '../utils/api';
@@ -62,6 +63,9 @@ export default function DashboardPage() {
   const [activeSeason, setActiveSeason] = useState(null);
   const [showImporter, setShowImporter] = useState(false);
   const [editingPreset, setEditingPreset] = useState(null);
+  const [showNeedToReviewList, setShowNeedToReviewList] = useState(false);
+  const [showNeedsAttention, setShowNeedsAttention] = useState(false);
+  const [showCoachGoals, setShowCoachGoals] = useState(false);
 
   // Coach Team Setup State
   const [teamNameDraft, setTeamNameDraft] = useState(currentUser.team?.name || '');
@@ -324,7 +328,8 @@ export default function DashboardPage() {
   });
   const totalV = progress.length || 1;
   const quizReadyPct = Math.round((counts[4] / totalV) * 100);
-  const needsAttention = progress.filter((p) => p.mastery_level <= 2).slice(0, 5);
+  const allNeedsAttention = progress.filter((p) => p.mastery_level <= 2);
+  const needsAttention = allNeedsAttention.slice(0, 8);
   const studiedVerses = getStudiedVerses(progress);
   const needToReview = getNeedToReviewVerses(progress);
   const nextTourney = tournaments[0];
@@ -1043,82 +1048,131 @@ export default function DashboardPage() {
                 All studied verses reviewed &amp; fresh! Keep it sharp with Quote All Studied or Review Games anytime.
               </div>
             ) : (
-              <div className="flex flex-wrap gap-2">
-                {needToReview.slice(0, 8).map((v) => {
-                  const badgeCls = REVIEW_BADGE_CLASSES[v.reviewStatus.badge] || REVIEW_BADGE_CLASSES.slate;
-                  return (
-                    <button
-                      key={v.verse_id}
-                      type="button"
-                      onClick={() => openStudyForVerse(v.verse_id)}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-900/90 hover:bg-slate-800 border border-slate-800 text-xs transition"
-                    >
-                      <span className="font-extrabold text-white">{v.reference}</span>
-                      <span className={`px-1.5 py-0.5 rounded-md text-[10px] font-bold border ${badgeCls}`}>
-                        {v.reviewStatus.reason}
-                      </span>
-                    </button>
-                  );
-                })}
-                {needToReview.length > 8 && (
-                  <button
-                    type="button"
-                    onClick={() => setActiveTab('progress')}
-                    className="px-3 py-1.5 rounded-xl bg-slate-900/60 hover:bg-slate-800 border border-slate-800 text-xs font-bold text-indigo-300"
-                  >
-                    +{needToReview.length - 8} more →
-                  </button>
+              <div className="space-y-3">
+                <button
+                  type="button"
+                  onClick={() => setShowNeedToReviewList((o) => !o)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-xs font-bold text-slate-200 transition"
+                >
+                  <ChevronDown className={`w-3.5 h-3.5 transition-transform ${showNeedToReviewList ? 'rotate-180' : ''}`} />
+                  {showNeedToReviewList ? 'Hide verses' : `Show verses (${needToReview.length})`}
+                </button>
+
+                {showNeedToReviewList && (
+                  <div className="flex flex-wrap gap-2">
+                    {needToReview.slice(0, 8).map((v) => {
+                      const badgeCls = REVIEW_BADGE_CLASSES[v.reviewStatus.badge] || REVIEW_BADGE_CLASSES.slate;
+                      return (
+                        <button
+                          key={v.verse_id}
+                          type="button"
+                          onClick={() => openStudyForVerse(v.verse_id)}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-900/90 hover:bg-slate-800 border border-slate-800 text-xs transition"
+                        >
+                          <span className="font-extrabold text-white">{v.reference}</span>
+                          <span className={`px-1.5 py-0.5 rounded-md text-[10px] font-bold border ${badgeCls}`}>
+                            {v.reviewStatus.reason}
+                          </span>
+                        </button>
+                      );
+                    })}
+                    {needToReview.length > 8 && (
+                      <button
+                        type="button"
+                        onClick={() => setActiveTab('progress')}
+                        className="px-3 py-1.5 rounded-xl bg-slate-900/60 hover:bg-slate-800 border border-slate-800 text-xs font-bold text-indigo-300"
+                      >
+                        +{needToReview.length - 8} more →
+                      </button>
+                    )}
+                  </div>
                 )}
               </div>
             )}
           </div>
 
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-            {/* Needs Attention */}
+            {/* Needs Attention (Collapsible Dropdown) */}
             <div className="lg:col-span-2 rounded-2xl bg-[#111827] border border-slate-800 p-5">
-              <div className="flex items-center justify-between mb-4">
-                <div className="flex items-center gap-2">
+              <div
+                role="button"
+                tabIndex={0}
+                onClick={() => setShowNeedsAttention((o) => !o)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    setShowNeedsAttention((o) => !o);
+                  }
+                }}
+                className="flex flex-wrap items-center justify-between gap-2 cursor-pointer select-none"
+              >
+                <div className="flex flex-wrap items-center gap-2">
+                  <ChevronDown
+                    className={`w-4 h-4 text-slate-400 transition-transform ${
+                      showNeedsAttention ? 'rotate-180' : ''
+                    }`}
+                  />
                   <AlertCircle className="w-4 h-4 text-amber-400" />
                   <h3 className="text-base font-bold text-white">Needs Attention (Levels 1 & 2)</h3>
+                  <span className="px-2 py-0.5 rounded-full bg-amber-500/20 border border-amber-500/40 text-amber-300 text-[11px] font-bold">
+                    {allNeedsAttention.length} verses
+                  </span>
                 </div>
                 <button
-                  onClick={() => setActiveTab('progress')}
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setActiveTab('progress');
+                  }}
                   className="text-xs font-semibold text-indigo-400 hover:text-indigo-300"
                 >
                   View Heatmap →
                 </button>
               </div>
-              {needsAttention.length === 0 ? (
-                <div className="p-6 text-center rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 text-sm font-semibold flex items-center justify-center gap-2">
-                  <CheckCircle2 className="w-4 h-4" /> All verses are Level 3 or higher! Awesome job!
-                </div>
-              ) : (
-                <div className="space-y-2.5">
-                  {needsAttention.map((v) => {
-                    const meta = MASTERY_META[v.mastery_level];
-                    return (
-                      <div
-                        key={v.verse_id}
-                        className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 p-3 rounded-xl bg-slate-900/90 border border-slate-800 hover:border-slate-700"
-                      >
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-2">
-                            <span className="font-bold text-sm text-white">{v.reference}</span>
-                            <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${meta.bg} ${meta.border} ${meta.color}`}>
-                              {meta.short}
-                            </span>
+              {showNeedsAttention && (
+                <div className="mt-4">
+                  {allNeedsAttention.length === 0 ? (
+                    <div className="p-6 text-center rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 text-sm font-semibold flex items-center justify-center gap-2">
+                      <CheckCircle2 className="w-4 h-4" /> All verses are Level 3 or higher! Awesome job!
+                    </div>
+                  ) : (
+                    <div className="space-y-2.5">
+                      {needsAttention.map((v) => {
+                        const meta = MASTERY_META[v.mastery_level];
+                        return (
+                          <div
+                            key={v.verse_id}
+                            className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 p-3 rounded-xl bg-slate-900/90 border border-slate-800 hover:border-slate-700"
+                          >
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-2">
+                                <span className="font-bold text-sm text-white">{v.reference}</span>
+                                <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${meta.bg} ${meta.border} ${meta.color}`}>
+                                  {meta.short}
+                                </span>
+                              </div>
+                              <p className="text-xs text-slate-400 truncate mt-1">{v.text}</p>
+                            </div>
+                            <button
+                              onClick={() => openStudyForVerse(v.verse_id)}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600/20 hover:bg-indigo-600/30 border border-indigo-500/40 text-indigo-300 text-xs font-bold shrink-0"
+                            >
+                              <BookOpen className="w-3.5 h-3.5" /> Drill Now
+                            </button>
                           </div>
-                          <p className="text-xs text-slate-400 truncate mt-1">{v.text}</p>
-                        </div>
+                        );
+                      })}
+                      {allNeedsAttention.length > 8 && (
                         <button
-                          onClick={() => openStudyForVerse(v.verse_id)}
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600/20 hover:bg-indigo-600/30 border border-indigo-500/40 text-indigo-300 text-xs font-bold shrink-0"
+                          type="button"
+                          onClick={() => setActiveTab('progress')}
+                          className="w-full py-2 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-800 text-xs font-bold text-indigo-300"
                         >
-                          <BookOpen className="w-3.5 h-3.5" /> Drill Now
+                          View all {allNeedsAttention.length} in Progress →
                         </button>
-                      </div>
-                    );
-                  })}
+                      )}
+                    </div>
+                  )}
                 </div>
               )}
             </div>
@@ -1148,10 +1202,24 @@ export default function DashboardPage() {
               )}
 
               <div className="rounded-2xl bg-[#111827] border border-slate-800 p-5 space-y-3">
-                <div className="text-xs font-bold uppercase tracking-wider text-emerald-400 flex items-center gap-1.5">
-                  <Target className="w-3.5 h-3.5" /> Coach Study Goals
-                </div>
-                {goals.length === 0 ? (
+                <button
+                  type="button"
+                  onClick={() => setShowCoachGoals((o) => !o)}
+                  className="w-full flex items-center justify-between gap-2 text-left"
+                >
+                  <div className="text-xs font-bold uppercase tracking-wider text-emerald-400 flex items-center gap-1.5">
+                    <Target className="w-3.5 h-3.5" /> Coach Study Goals
+                    <span className="px-2 py-0.5 rounded-full bg-slate-800 border border-slate-700 text-slate-300 text-[10px] font-bold normal-case">
+                      {goals.length} active
+                    </span>
+                  </div>
+                  <ChevronDown
+                    className={`w-4 h-4 text-slate-400 transition-transform ${
+                      showCoachGoals ? 'rotate-180' : ''
+                    }`}
+                  />
+                </button>
+                {showCoachGoals && (goals.length === 0 ? (
                   <p className="text-xs text-slate-500">No active weekly goals yet.</p>
                 ) : (
                   goals.map((g) => (
@@ -1162,7 +1230,7 @@ export default function DashboardPage() {
                       </div>
                     </div>
                   ))
-                )}
+                ))}
               </div>
             </div>
           </div>
