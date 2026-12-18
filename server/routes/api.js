@@ -1659,7 +1659,7 @@ function createApiRouter(io, getNetworkInfo, port) {
       errored_out: false,
       fouled_out: false
     });
-    const seatCount = normalizedPresetId === 'junior' ? 3 : 4;
+    const seatCount = 3;
     const defaultRoster = roster || {
       red: Array.from({ length: seatCount }, (_, idx) => makeEmptySeat('red', idx + 1, idx === 0 ? quizzers[0] : null)),
       blue: Array.from({ length: seatCount }, (_, idx) => makeEmptySeat('blue', idx + 1, idx === 0 ? quizzers[1] : null))
@@ -1855,8 +1855,8 @@ function createApiRouter(io, getNetworkInfo, port) {
       if (team === 'red' && redTimeouts > 0) redTimeouts -= 1;
       if (team === 'blue' && blueTimeouts > 0) blueTimeouts -= 1;
     } else if (result === 'sub_timeout') {
-      // 10s Substitution Timeout (Junior UPCI allows 1 free 10s sub timeout without consuming 60s timeouts)
-      bonusAwardedText = bonusAwardedText || ' (10s Substitution Timeout)';
+      // Substitution Timeout (UPCI JBQ & SBQ each allow 1 free substitution timeout without consuming 60s timeouts)
+      bonusAwardedText = bonusAwardedText || ' (Substitution Timeout)';
     }
 
     let masteryChange = null;

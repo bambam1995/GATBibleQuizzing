@@ -91,7 +91,7 @@ export default function MockQuizPage() {
 
   // Auto-default UPCI question point tier when question changes
   // Junior (15Q): Q1-6=10pt, Q7-12=20pt, Q13-15=30pt, OT 16+=20pt
-  // Senior (20Q): Q1-8=10pt, Q9-17=20pt, Q18-20=30pt, OT 21+=20pt
+  // Senior (20Q): Q1-8=10pt, Q9-17=20pt, Q18-20=30pt, OT Q21-28=20pt, Q29+=10pt
   useEffect(() => {
     if (!match) return;
     const isSen = String(match.division || '').toLowerCase().includes('senior');
@@ -100,7 +100,8 @@ export default function MockQuizPage() {
       if (q <= 8) setQuestionPoints(10);
       else if (q <= 17) setQuestionPoints(20);
       else if (q <= 20) setQuestionPoints(30);
-      else setQuestionPoints(20);
+      else if (q <= 28) setQuestionPoints(20);
+      else setQuestionPoints(10);
     } else {
       if (q <= 6) setQuestionPoints(10);
       else if (q <= 12) setQuestionPoints(20);
@@ -403,41 +404,29 @@ export default function MockQuizPage() {
             </div>
           )}
 
-          {/* Rebound / Reread Prompt Banner */}
-          {reboundTeam && (() => {
-            const isSen = String(match.division || '').toLowerCase().includes('senior');
-            return (
-              <div className="rounded-xl bg-sky-500/20 border border-sky-400/60 p-3.5 flex flex-wrap items-center justify-between gap-2">
-                <div className="text-sm font-extrabold text-sky-200">
-                  ⚡ {isSen ? 'BONUS / REBOUND' : 'REREAD'} OPPORTUNITY for{' '}
-                  {reboundTeam === 'red' ? match.red_team_name : match.blue_team_name}!
-                </div>
-                <div className="flex flex-wrap gap-2">
-                  {!isSen ? (
-                    <button
-                      onClick={() => recordEvent('reread_correct', { team: reboundTeam, notes: 'Interrupted Reread Correct' })}
-                      className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-bold text-white"
-                    >
-                      Reread Correct (+{questionPoints})
-                    </button>
-                  ) : (
-                    <button
-                      onClick={() => recordEvent('bonus_correct', { team: reboundTeam })}
-                      className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-bold text-white"
-                    >
-                      Bonus Correct (+{Math.round(questionPoints / 2)})
-                    </button>
-                  )}
-                  <button
-                    onClick={() => recordEvent('bonus_error', { team: reboundTeam })}
-                    className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-bold text-slate-200"
-                  >
-                    No Response / Next Q
-                  </button>
-                </div>
+          {/* Reread Prompt Banner (Interrupted Miss) */}
+          {reboundTeam && (
+            <div className="rounded-xl bg-sky-500/20 border border-sky-400/60 p-3.5 flex flex-wrap items-center justify-between gap-2">
+              <div className="text-sm font-extrabold text-sky-200">
+                ⚡ REREAD OPPORTUNITY (Interrupted Miss) for{' '}
+                {reboundTeam === 'red' ? match.red_team_name : match.blue_team_name}!
               </div>
-            );
-          })()}
+              <div className="flex flex-wrap gap-2">
+                <button
+                  onClick={() => recordEvent('reread_correct', { team: reboundTeam, notes: 'Interrupted Reread Correct' })}
+                  className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-bold text-white"
+                >
+                  Reread Correct (+{questionPoints})
+                </button>
+                <button
+                  onClick={() => recordEvent('bonus_error', { team: reboundTeam })}
+                  className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-bold text-slate-200"
+                >
+                  Uninterrupted / No Response (Next Q)
+                </button>
+              </div>
+            </div>
+          )}
 
           {/* DUAL-TEAM LIVE SCOREBOARD */}
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
@@ -468,20 +457,27 @@ export default function MockQuizPage() {
                     >
                       +10 On-Time
                     </button>
-                    {!String(match.division || '').toLowerCase().includes('senior') && (
-                      <button
-                        type="button"
-                        onClick={() => {
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const isSen = String(match.division || '').toLowerCase().includes('senior');
+                        if (!isSen) {
                           setTimeoutTeam(`${t.name} Sub`);
                           setTimeoutClock(10);
                           recordEvent('sub_timeout', { team: t.key, seat: null, notes: '10s Substitution Timeout' });
-                        }}
-                        className="px-2 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-[11px] font-bold text-amber-300"
-                        title="10-second Substitution Timeout (no conferring)"
-                      >
-                        Sub 10s
-                      </button>
-                    )}
+                        } else {
+                          recordEvent('sub_timeout', {
+                            team: t.key,
+                            seat: null,
+                            notes: 'Substitution Timeout (Coach only, no conferring)'
+                          });
+                        }
+                      }}
+                      className="px-2 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-[11px] font-bold text-amber-300"
+                      title="Substitution Timeout (Coach only, no conferring)"
+                    >
+                      {String(match.division || '').toLowerCase().includes('senior') ? 'Sub TO' : 'Sub 10s'}
+                    </button>
                     <button
                       onClick={() => handleTimeout(t.key)}
                       className="px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-[11px] font-bold text-slate-300"
@@ -571,7 +567,11 @@ export default function MockQuizPage() {
               <span>Error Penalty: <strong className="text-slate-100">-½ pts @{rules.team_error_threshold || 1}</strong></span>
               <span>Foul: <strong className="text-amber-300">{rules.foul_penalty} @{rules.foul_threshold} (3F = Out)</strong></span>
               <span>
-                Timeouts: <strong className="text-sky-300">{rules.timeouts_per_team}×{rules.timeout_duration_sec}s{!String(match.division || '').toLowerCase().includes('senior') ? ' + 1×10s Sub' : ''}</strong>
+                Timeouts:{' '}
+                <strong className="text-sky-300">
+                  {rules.timeouts_per_team}×{rules.timeout_duration_sec}s +{' '}
+                  {String(match.division || '').toLowerCase().includes('senior') ? '1 Sub TO' : '1×10s Sub'}
+                </strong>
               </span>
             </div>
           </div>
