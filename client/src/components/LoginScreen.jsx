@@ -398,32 +398,37 @@ export default function LoginScreen() {
                       Link Your Quizzer(s) — select one or multiple kids
                     </label>
                     {lookupData.quizzers.length === 0 ? (
-                      <div className="p-3 rounded-xl bg-slate-900 border border-slate-800 text-xs text-slate-400">
-                        No quizzers on this team yet — you can link your kids anytime after they join in Settings!
+                      <div className="p-3 rounded-xl bg-slate-900 border border-slate-800 text-xs text-slate-400 leading-relaxed">
+                        No quizzers on this team yet. <span className="text-emerald-300 font-semibold">Child doesn&apos;t have a phone or account yet?</span> Finish signing up and tap <strong className="text-white">+ Add Child</strong> on your Parent Dashboard.
                       </div>
                     ) : (
-                      <div className="max-h-36 overflow-y-auto space-y-1.5 bg-[#0b0f19] border border-slate-800 rounded-xl p-2.5">
-                        {lookupData.quizzers.map((q) => {
-                          const checked = joinForm.linked_quizzer_ids.includes(q.id);
-                          return (
-                            <label
-                              key={q.id}
-                              className="flex items-center justify-between px-2.5 py-2 rounded-lg hover:bg-slate-800/70 cursor-pointer text-xs"
-                            >
-                              <span className="flex items-center gap-2 text-white font-semibold">
-                                <input
-                                  type="checkbox"
-                                  checked={checked}
-                                  onChange={() => toggleJoinChild(q.id)}
-                                  className="rounded border-slate-600 text-indigo-500 bg-slate-900"
-                                />
-                                {q.name}
-                              </span>
-                              <span className="text-[11px] text-slate-400">{q.division}</span>
-                            </label>
-                          );
-                        })}
-                      </div>
+                      <>
+                        <div className="max-h-36 overflow-y-auto space-y-1.5 bg-[#0b0f19] border border-slate-800 rounded-xl p-2.5">
+                          {lookupData.quizzers.map((q) => {
+                            const checked = joinForm.linked_quizzer_ids.includes(q.id);
+                            return (
+                              <label
+                                key={q.id}
+                                className="flex items-center justify-between px-2.5 py-2 rounded-lg hover:bg-slate-800/70 cursor-pointer text-xs"
+                              >
+                                <span className="flex items-center gap-2 text-white font-semibold">
+                                  <input
+                                    type="checkbox"
+                                    checked={checked}
+                                    onChange={() => toggleJoinChild(q.id)}
+                                    className="rounded border-slate-600 text-indigo-500 bg-slate-900"
+                                  />
+                                  {q.name}
+                                </span>
+                                <span className="text-[11px] text-slate-400">{q.division}</span>
+                              </label>
+                            );
+                          })}
+                        </div>
+                        <p className="text-[11px] text-slate-400 mt-1.5">
+                          Child not listed or doesn&apos;t have a phone? Finish signing up and tap <strong className="text-emerald-300">+ Add Child</strong> on your Parent Dashboard.
+                        </p>
+                      </>
                     )}
                   </div>
                 )}

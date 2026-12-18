@@ -17,17 +17,17 @@ const {
 const DEFAULT_JUNIOR = {
   id: 'junior',
   name: 'Junior (UPCI)',
-  question_count: 20,
+  question_count: 15,
   points_correct: 20,
   points_error: -10,
-  team_error_threshold: 3,
+  team_error_threshold: 1,
   foul_penalty: -5,
-  foul_threshold: 2,
-  quiz_out_correct: 4,
-  error_out_errors: 3,
-  third_quizzer_bonus: 10,
-  fourth_quizzer_bonus: 10,
-  fifth_quizzer_bonus: 10,
+  foul_threshold: 1,
+  quiz_out_correct: 6,
+  error_out_errors: 5,
+  third_quizzer_bonus: 0,
+  fourth_quizzer_bonus: 0,
+  fifth_quizzer_bonus: 0,
   answer_timer_sec: 30,
   jump_timer_sec: 5,
   timeouts_per_team: 2,
@@ -61,8 +61,8 @@ const DIVISION_META = {
     shortLabel: 'Beginner',
     presetId: 'junior',
     trackLabel: 'Junior Division (Children\'s Ministries — Beginner / Junior)',
-    ageCutoff: 'Age 8 or younger as of January 1 of the quiz year.',
-    materialNote: 'Covers the Beginner subset of the official UPCI season scripture portion (cumulative foundation verses).'
+    ageCutoff: 'Through age 8 (must not yet have reached their 9th birthday as of December 31).',
+    materialNote: 'Same rules as Junior Sub-Division with a smaller verse list; Cross-Reference questions are excluded except 2-verse consecutive Cross-Reference Quotations.'
   },
   junior: {
     key: 'junior',
@@ -70,8 +70,8 @@ const DIVISION_META = {
     shortLabel: 'Junior',
     presetId: 'junior',
     trackLabel: 'Junior Division (Children\'s Ministries — Beginner / Junior)',
-    ageCutoff: 'Ages 9–11 (11 or younger as of January 1 of the quiz year).',
-    materialNote: 'Covers all Beginner verses plus the Junior expansion verses for the official UPCI season.'
+    ageCutoff: 'Through age 11 (must not yet have reached their 12th birthday as of December 31).',
+    materialNote: 'Covers all Beginner verses plus the Junior expansion verses for the official UPCI season (2027 V2 rules).'
   },
   intermediate: {
     key: 'intermediate',
@@ -97,7 +97,7 @@ const DIVISION_META = {
     shortLabel: 'All Divisions',
     presetId: 'all',
     trackLabel: 'Complete UPCI Reference: Junior (Beg/Jr) & Senior (Int/Exp)',
-    ageCutoff: 'Junior Division: Beginner (≤8), Junior (9–11) • Senior Division: Intermediate (12–14 / 1st-yr), Experienced (12–18) on Jan 1.',
+    ageCutoff: 'Junior Div: Beginner (≤8) & Junior (≤11) as of Dec 31 • Senior Div: Intermediate (12–14 / 1st-yr) & Experienced (12–18) as of Jan 1.',
     materialNote: 'Covers both Main Divisions (Junior & Senior) and all 4 Sub-Divisions (Beginner/Junior and Intermediate/Experienced).'
   }
 };
@@ -128,14 +128,16 @@ function getRuleManualData({ division, presets = [], teamName = 'UPCI Quiz Team'
   const isSeniorTrack = meta.presetId === 'senior';
 
   const comparisonTable = [
-    { metric: 'Regular Questions per Match', junior: `${junior.question_count} Questions`, senior: `${senior.question_count} Questions` },
-    { metric: 'Question Point Values', junior: `10 / 20 / 30 pt (Default ${junior.points_correct} pt)`, senior: 'Q1–8: 10 pt • Q9–17: 20 pt • Q18–20: 30 pt' },
-    { metric: 'Individual Quiz-Out Limit', junior: `${junior.quiz_out_correct} correct answers`, senior: `${senior.quiz_out_correct} correct answers (+10 bonus pts)` },
+    { metric: 'Regular Questions per Match', junior: `${junior.question_count} Questions (+20pt OT)`, senior: `${senior.question_count} Questions (+OT)` },
+    { metric: 'Question Point Values', junior: 'Q1–6: 10 pt • Q7–12: 20 pt • Q13–15: 30 pt • OT: 20 pt', senior: 'Q1–8: 10 pt • Q9–17: 20 pt • Q18–20: 30 pt • OT: 20 pt' },
+    { metric: 'Team Seating at Board', junior: '2–3 active quizzers (2–5 on roster; Captain right)', senior: '3–4 active quizzers (2–5 on roster; Captain right)' },
+    { metric: 'Individual Quiz-Out Limit', junior: `${junior.quiz_out_correct} correct (+10 bonus pts)`, senior: `${senior.quiz_out_correct} correct (+10 bonus pts)` },
     { metric: 'Individual Error-Out Limit', junior: `${junior.error_out_errors} individual errors`, senior: `${senior.error_out_errors} individual errors` },
-    { metric: 'Team Error Penalty', junior: `${junior.points_error} pts starting on team error #${junior.team_error_threshold}`, senior: `${senior.points_error} pts starting on team error #${junior.team_error_threshold}` },
-    { metric: 'Foul Penalty & Threshold', junior: `${junior.foul_penalty} pts starting on foul #${junior.foul_threshold} (3 fouls = Foul Out)`, senior: `${senior.foul_penalty} pts starting on foul #${senior.foul_threshold} (3 fouls = Foul Out)` },
-    { metric: 'Jump & Answer Timers', junior: `${junior.jump_timer_sec}s jump • ${junior.answer_timer_sec}s answer`, senior: `${senior.jump_timer_sec}s jump • ${senior.answer_timer_sec}s answer` },
-    { metric: 'Team Timeouts Allowed', junior: `${junior.timeouts_per_team} timeouts (${junior.timeout_duration_sec}s each)`, senior: `${senior.timeouts_per_team} timeouts (${senior.timeout_duration_sec}s each)` },
+    { metric: 'Team Error Penalty', junior: `-50% of question value (-5/-10/-15) from error #${junior.team_error_threshold}`, senior: `${senior.points_error} pts starting on team error #${senior.team_error_threshold}` },
+    { metric: 'Foul Penalty & Threshold', junior: `${junior.foul_penalty} pts every foul (#${junior.foul_threshold}+) • 3 = Foul-Out`, senior: `${senior.foul_penalty} pts every foul (#${senior.foul_threshold}+) • 3 = Foul-Out` },
+    { metric: 'Jump & Answer Timers', junior: `${junior.jump_timer_sec}s jump • ${junior.answer_timer_sec}s answer • 60s contest • 10m judge`, senior: `${senior.jump_timer_sec}s jump • ${senior.answer_timer_sec}s answer` },
+    { metric: 'Team Timeouts Allowed', junior: `${junior.timeouts_per_team}×${junior.timeout_duration_sec}s + 1×10s Sub TO (+1 OT)`, senior: `${senior.timeouts_per_team} timeouts (${senior.timeout_duration_sec}s each)` },
+    { metric: 'On-Time Reporting Bonus', junior: '+10 pts per team present at quiz opening', senior: 'Standard tournament reporting' },
     { metric: 'Multi-Quizzer Score Bonuses', junior: formatTeamBonuses(junior), senior: formatTeamBonuses(senior) }
   ];
 
@@ -146,58 +148,74 @@ function getRuleManualData({ division, presets = [], teamName = 'UPCI Quiz Team'
       }))
     : [
         { label: 'Division & Branch', value: `${meta.label}` },
-        { label: 'Age Cutoff (Jan 1)', value: meta.ageCutoff },
-        { label: 'Match Length', value: `${activePreset.question_count} Questions` },
+        { label: isSeniorTrack ? 'Age Cutoff (Jan 1)' : 'Age Cutoff (Dec 31)', value: meta.ageCutoff },
+        { label: 'Match Length', value: isSeniorTrack ? `${activePreset.question_count} Questions` : `${activePreset.question_count} Questions (OT: 3×20pt, then 1×20pt)` },
         {
-          label: 'Point Values',
+          label: 'Question Tiers',
           value: isSeniorTrack
-            ? 'Tiered: Q1–8 = 10 pts • Q9–17 = 20 pts • Q18–20 = 30 pts'
-            : `10 / 20 / 30 pt selectable (Preset base: +${activePreset.points_correct} pts)`
+            ? 'Q1–8: 10 pts • Q9–17: 20 pts • Q18–20: 30 pts'
+            : 'Q1–6: 10 pts • Q7–12: 20 pts • Q13–15: 30 pts • OT: 20 pts'
+        },
+        {
+          label: 'Active Table Seating',
+          value: isSeniorTrack ? '3–4 active quizzers at board' : '2–5 registered; 2–3 competing at board (Captain on right)'
         },
         {
           label: 'Quiz-Out Rule',
-          value: isSeniorTrack
-            ? `${activePreset.quiz_out_correct} correct (+10 Quiz-Out Bonus)`
-            : `${activePreset.quiz_out_correct} correct answers`
+          value: `${activePreset.quiz_out_correct} correct (+10 Quiz-Out Bonus)`
         },
-        { label: 'Error-Out Rule', value: `${activePreset.error_out_errors} errors (quizzer leaves table)` },
+        { label: 'Error-Out Rule', value: `${activePreset.error_out_errors} errors (quizzer exits table)` },
         {
-          label: 'Team Error Penalty',
-          value: `${activePreset.points_error} pts starting at team error #${activePreset.team_error_threshold}`
+          label: 'Error Deduction',
+          value: isSeniorTrack
+            ? `${activePreset.points_error} pts starting at team error #${activePreset.team_error_threshold}`
+            : `-50% of question value (-5 / -10 / -15 pts) starting error #${activePreset.team_error_threshold}`
         },
         {
           label: 'Foul Penalty & Limit',
-          value: `${activePreset.foul_penalty} pts @ team/quizzer foul #${activePreset.foul_threshold} • 3 individual fouls = Foul-Out`
+          value: `${activePreset.foul_penalty} pts @ foul #${activePreset.foul_threshold} • 3 individual fouls = Foul-Out (Coach unlimited)`
         },
-        { label: 'Jump / Answer Clocks', value: `${activePreset.jump_timer_sec}s to jump • ${activePreset.answer_timer_sec}s to complete answer` },
-        { label: 'Timeouts', value: `${activePreset.timeouts_per_team} per team (${activePreset.timeout_duration_sec}s each)` },
-        { label: '3rd / 4th / 5th Quizzer Bonuses', value: formatTeamBonuses(activePreset) }
+        { label: 'Jump / Answer Clocks', value: `${activePreset.jump_timer_sec}s jump/run-off • ${activePreset.answer_timer_sec}s answer` },
+        {
+          label: 'Timeouts',
+          value: isSeniorTrack
+            ? `${activePreset.timeouts_per_team} per team (${activePreset.timeout_duration_sec}s each)`
+            : `${activePreset.timeouts_per_team}×${activePreset.timeout_duration_sec}s (+1 OT) + 1×10s Substitution TO`
+        },
+        {
+          label: isSeniorTrack ? '3rd / 4th / 5th Quizzer Bonuses' : 'On-Time Bonus',
+          value: isSeniorTrack ? formatTeamBonuses(activePreset) : '+10 bonus points when team reports on time'
+        }
       ];
 
   const sections = [
     {
       id: 'overview',
-      title: '1. Division Overview & Eligibility',
+      title: '1. Division Overview, Eligibility & Team Setup',
       summary: meta.trackLabel,
       bullets: [
-        `Eligibility: ${meta.ageCutoff}`,
+        `Eligibility (Dec 31 Cutoff): ${meta.ageCutoff}`,
         `Scripture Material Scope: ${meta.materialNote}`,
+        isSeniorTrack
+          ? 'Team Roster & Seating: 2–5 registered quizzers per team with up to 4 active quizzers seated at the quiz board and the Captain seated on the team\'s right.'
+          : 'Team Roster & Seating (JBQ): 2–5 registered quizzers per team (up to two churches with 1 quizzer each may combine); 2–3 active quizzers sit at the board with the Captain on the team\'s right. Quizzers hold the jump switch in either hand with both arms resting on the table from before "Question" through the 5s jump window and rereads.',
         'Team Readiness Milestone: Quizzers should aim for at least 80% of their division material memorized before the first tournament of the season.',
         'Official Translation: All quoting, completion, and reference drills follow the exact King James Version (KJV) text adopted by UPCI Bible Quizzing.'
       ]
     },
     {
       id: 'match-structure',
-      title: '2. Match Structure & Question Point Tiers',
+      title: '2. Match Structure, Point Tiers & Rereads',
       summary: isAll
         ? `Junior (${junior.question_count}Q) and Senior (${senior.question_count}Q) round progression`
         : `${activePreset.question_count} regular questions with tiered 10 / 20 / 30 point values`,
       bullets: isAll
         ? [
-            `Senior Division (Intermediate / Experienced — SBQ): Standard ${senior.question_count}-question round divided into Q1–8 (10 pts each), Q9–17 (20 pts each), and Q18–20 (30 pts each).`,
-            `Junior Division (Beginner / Junior — JBQ): ${junior.question_count}-question round supporting 10-, 20-, and 30-point tiered questions (coach/tournament preset default +${junior.points_correct} pts).`,
-            'Bonus / Rebound Questions: When a team commits an error on a regular question, the opposing team receives a bonus/rebound opportunity worth half the regular point value without risking an error deduction.',
-            'Overtime / Tie-Breaker: If teams are tied at the end of regulation questions, additional tie-breaker questions are asked until one team leads.'
+            `Senior Division (Intermediate / Experienced — SBQ): Standard ${senior.question_count}-question round divided into Q1–8 (10 pts), Q9–17 (20 pts), and Q18–20 (30 pts).`,
+            `Junior Division (Beginner / Junior — JBQ): ${junior.question_count}-question regulation round divided into Q1–6 (10 pts), Q7–12 (20 pts), and Q13–15 (30 pts), plus +10 On-Time Reporting Bonus per team present at opening (>15 min late = forfeit).`,
+            'Junior Interrupted Misses & Rereads: When a Junior quizzer interrupts and misses, the full question is reread uninterrupted to the opposing team for full question value (opposition interrupting a reread draws a foul and closes the question; the originally wrong team interrupting draws a foul and restarts the reread).',
+            'Senior Bonus / Rebound: In Senior division, a missed regular question gives the opposing team a half-value bonus/rebound opportunity with no error deduction.',
+            'Overtime / Tie-Breaker: Tied Junior matches play a 3-question (20 pt each) overtime followed by single 20-pt sudden-death questions if still tied.'
           ]
         : isSeniorTrack
         ? [
@@ -206,75 +224,88 @@ function getRuleManualData({ division, presets = [], teamName = 'UPCI Quiz Team'
             'Tie-Breaker Play: Ties at the end of Question 20 are broken by sudden-death / overtime questions following standard Senior jumping and scoring rules.'
           ]
         : [
-            `Regulation Round: Consists of ${activePreset.question_count} questions with 10-, 20-, and 30-point tiers (preset base +${activePreset.points_correct} pts).`,
-            'Bonus / Rebound Opportunity: If a quizzer misses a regular question, the opposing team receives a bonus chance worth half the question\'s value (+5 / +10 / +15 pts) with no negative penalty for missing.',
-            'Tie-Breaker Play: Any tie after the final regulation question is resolved with overtime questions until a winner is determined.'
+            `Regulation Round (${activePreset.question_count} Questions): Q1–6 are worth 10 pts, Q7–12 are worth 20 pts, and Q13–15 are worth 30 pts. Teams present at the start earn a +10 On-Time Bonus (>15 min late forfeits).`,
+            'Interrupted Misses & Rereads: If an interrupted question is answered incorrectly, the Quizmaster rereads the entire question uninterrupted to the opposing team for full points. An opposing jump during the reread is a foul and closes the question; an originally-erring team jump is a foul and restarts the reread.',
+            'Overtime & Sudden Death: Any tie after Q15 moves to a 3-question (20 pt each) overtime. If still tied after overtime, single 20-pt sudden-death questions continue until one team leads.'
           ]
     },
     {
       id: 'question-types',
-      title: '3. Question Types, Jumping & Interruptions',
+      title: '3. Question Types, Timers & JBQ Interpretations',
       summary: `${activePreset.jump_timer_sec}s jump window and ${activePreset.answer_timer_sec}s answer clock`,
-      bullets: [
-        'Direct Questions: Standard WH-questions answered directly from the scripture material.',
-        'Quotations & Completions: Must be quoted word-perfect from the KJV text without adding, omitting, or transposing words; Completions require seamlessly picking up where the Quizmaster stopped.',
-        'According-To & Reference Questions: Identify exact facts tied to a stated chapter/verse reference or pinpoint the chapter/verse where an event or phrase occurs.',
-        `Jump & Answer Timers: Once the Quizmaster finishes reading the question, quizzers have ${activePreset.jump_timer_sec} seconds to jump. Once recognized, the quizzer has ${activePreset.answer_timer_sec} seconds to begin and complete the answer.`,
-        'Interruptions: When a quizzer jumps before the Quizmaster finishes reading ("Interruption"), the quizzer must accurately complete the remainder of the question if required and give the correct answer without external help.'
-      ]
+      bullets: isSeniorTrack
+        ? [
+            'Direct Questions: Standard WH-questions answered directly from the scripture material.',
+            'Quotations & Completions: Must be quoted word-perfect from the KJV text without adding, omitting, or transposing words; Completions require seamlessly picking up where the Quizmaster stopped.',
+            'According-To & Reference Questions: Identify exact facts tied to a stated chapter/verse reference or pinpoint the chapter/verse where an event or phrase occurs.',
+            `Jump & Answer Timers: Once the Quizmaster finishes reading the question, quizzers have ${activePreset.jump_timer_sec} seconds to jump. Once recognized, the quizzer has ${activePreset.answer_timer_sec} seconds to begin and complete the answer.`,
+            'Interruptions: When a quizzer jumps before the Quizmaster finishes reading ("Interruption"), the quizzer must complete any interrupted question details required and give the correct answer without external help.'
+          ]
+        : [
+            '6 Official JBQ Question Types: Direct, Quotation (exact KJV, no 2-part quotations), Quotation Completion, 2/3/4-Part Questions, Cross-Reference (Junior only), and Cross-Reference Quotation (both Beginner & Junior for 2 consecutive verses).',
+            `Match Clocks: ${activePreset.jump_timer_sec}s jump/run-off after reading finishes, ${activePreset.answer_timer_sec}s to complete an answer once recognized, 60s to decide on a contest, 10 min max judge deliberation, and 15 min forfeit limit.`,
+            'JBQ Interruption Flips & First-Information Rule: Because the "first information given" rule applies strictly, quizzers interrupting early must supply the correct core question/answer match; "According to" + chapter/verse interruptions still require identifying the proper question focus.',
+            'JBQ Text & Grammar Standards: Sentence endings are determined by periods, exclamation points, and question marks (. ! ?). "Lord" alone is not counted as a proper name; "blood," "flesh," and "bones" are not counted as body parts; "saith the Lord" is included; Holy Ghost or personified metaphors (e.g., light, sheep, body) can take WHO or WHAT.'
+          ]
     },
     {
       id: 'scoring-outs',
       title: '4. Scoring, Bonuses, Quiz-Outs & Error-Outs',
       summary: isAll
-        ? `Junior QO: ${junior.quiz_out_correct} / EO: ${junior.error_out_errors} • Senior QO: ${senior.quiz_out_correct} (+10) / EO: ${senior.error_out_errors}`
-        : `Quiz-Out at ${activePreset.quiz_out_correct} correct • Error-Out at ${activePreset.error_out_errors} errors`,
+        ? `Junior QO: ${junior.quiz_out_correct} (+10) / EO: ${junior.error_out_errors} • Senior QO: ${senior.quiz_out_correct} (+10) / EO: ${senior.error_out_errors}`
+        : `Quiz-Out at ${activePreset.quiz_out_correct} correct (+10) • Error-Out at ${activePreset.error_out_errors} errors`,
       bullets: isAll
         ? [
-            `Senior Quiz-Out: A quizzer who answers ${senior.quiz_out_correct} regular questions correctly quizzes out, leaves the table, and earns a +10 point Quiz-Out Bonus for their team.`,
-            `Junior Quiz-Out: A quizzer who answers ${junior.quiz_out_correct} regular questions correctly quizzes out and exits the active table for a substitute.`,
-            `Error-Out: Junior quizzers error out on their ${junior.error_out_errors}rd individual error; Senior quizzers error out on their ${senior.error_out_errors}th individual error and must leave the table.`,
-            `Team Error Penalties: Junior deducts ${junior.points_error} pts beginning on team error #${junior.team_error_threshold}; Senior deducts ${senior.points_error} pts beginning on team error #${senior.team_error_threshold}.`,
-            `Multi-Quizzer Team Bonuses: Additional points are awarded when a team\'s 3rd (+${junior.third_quizzer_bonus}/${senior.third_quizzer_bonus}), 4th (+${junior.fourth_quizzer_bonus}/${senior.fourth_quizzer_bonus}), and 5th (+${junior.fifth_quizzer_bonus}/${senior.fifth_quizzer_bonus}) distinct quizzers score correctly.`
+            `Quiz-Out (${junior.quiz_out_correct} / ${senior.quiz_out_correct} Correct): Junior quizzers quiz out at ${junior.quiz_out_correct} correct answers (+10 bonus pts, even on the final question and when affecting margin of victory); Senior quizzers quiz out at ${senior.quiz_out_correct} correct answers (+10 bonus pts).`,
+            `Error-Out (${junior.error_out_errors} / ${senior.error_out_errors} Errors): A quizzer with ${junior.error_out_errors} individual errors in Junior or ${senior.error_out_errors} in Senior errors out and must leave the active table.`,
+            `Team Error Penalties: Junior deducts half of the question\'s point value (-5 / -10 / -15 pts) on every incorrect answer or unauthorized teammate response (error #${junior.team_error_threshold}+); Senior deducts ${senior.points_error} pts beginning on team error #${senior.team_error_threshold}.`,
+            `Multi-Quizzer Team Bonuses: Junior awards no multi-scorer bonus (${formatTeamBonuses(junior)}); Senior awards ${formatTeamBonuses(senior)}.`
           ]
-        : [
-            isSeniorTrack
-              ? `Quiz-Out (${activePreset.quiz_out_correct} Correct): Answering ${activePreset.quiz_out_correct} questions correctly completes the quizzer\'s match and awards a +10 Quiz-Out Bonus to the team.`
-              : `Quiz-Out (${activePreset.quiz_out_correct} Correct): Answering ${activePreset.quiz_out_correct} questions correctly quizzes the player out with no further active jumps in that match.`,
+        : isSeniorTrack
+        ? [
+            `Quiz-Out (${activePreset.quiz_out_correct} Correct): Answering ${activePreset.quiz_out_correct} questions correctly completes the quizzer\'s match and awards a +10 Quiz-Out Bonus to the team.`,
             `Error-Out (${activePreset.error_out_errors} Errors): Accumulating ${activePreset.error_out_errors} individual errors removes the quizzer from the active bench/table for the remainder of the match.`,
             `Team Error Deductions: Errors deduct ${activePreset.points_error} points from the team score starting on team error #${activePreset.team_error_threshold}.`,
             `Multi-Quizzer Team Bonuses: Scoring with multiple active quizzers awards ${formatTeamBonuses(activePreset)}.`
+          ]
+        : [
+            `Quiz-Out (${activePreset.quiz_out_correct} Correct + 10 Bonus): Answering ${activePreset.quiz_out_correct} questions correctly quizzes the player out, awards +10 bonus points to the team (even on the last question or margin of victory), and brings in an eligible substitute without costing a substitution timeout.`,
+            `Error-Out (${activePreset.error_out_errors} Errors): Accumulating ${activePreset.error_out_errors} individual errors removes the quizzer from the active table for the rest of the quiz.`,
+            'Team Error Deductions (-50%): Every wrong answer or unauthorized teammate response deducts half of the question\'s point value (-5 on 10pt, -10 on 20pt, -15 on 30pt) starting from error #1.',
+            'No Multi-Scorer Team Bonus: Junior and Beginner scoring adds points for individual correct answers, +10 On-Time opening bonus, and +10 Quiz-Out bonuses (no 3rd/4th/5th scorer bonus).'
           ]
     },
     {
       id: 'fouls',
       title: '5. Fouls & Conduct Penalties',
-      summary: isAll
-        ? `Junior: ${junior.foul_penalty} @ foul #${junior.foul_threshold} • Senior: ${senior.foul_penalty} @ foul #${senior.foul_threshold} • 3 fouls = Foul-Out`
-        : `${activePreset.foul_penalty} pts @ foul #${activePreset.foul_threshold} • 3 individual fouls = Foul-Out`,
+      summary: `${activePreset.foul_penalty} pts on every foul (#${activePreset.foul_threshold}+) • 3 individual fouls = Foul-Out`,
       bullets: [
-        'Jump Foul / Anticipation: Jumping before the Quizmaster signals/begins or triggering the pad prematurely without proper start.',
-        'Talking / Mouthing / Helping: Any mouthing of words, whispering, hand signals, or coaching toward an active teammate while the question/answer is live.',
-        'Out of Seat / Seat Contact: Leaving the pad/seat prematurely, touching the pad illegally, or standing before proper recognition.',
-        'Interference & Improper Timeouts: Calling an invalid timeout, contesting out of order, or disrupting the quiz room.',
-        isAll
-          ? `Foul Point Deduction & Foul-Out: Junior deducts ${junior.foul_penalty} pts starting on foul #${junior.foul_threshold}; Senior deducts ${senior.foul_penalty} pts starting on foul #${senior.foul_threshold} (every foul). In ALL divisions, 3 individual fouls result in an automatic Foul-Out from the match.`
-          : `Foul Point Deduction & Foul-Out: ${activePreset.foul_penalty} points are deducted starting on foul #${activePreset.foul_threshold}. Any quizzer reaching 3 individual fouls fouls out of the match and must be substituted.`
+        'Jump / Hand-Position Foul: Triggering the switch before "Question" is called, lifting arms off the table before allowed, or jumping out of turn.',
+        'Talking / Mouthing / Coaching: Any mouthing of words, whispering, hand signals, or unauthorized prompting while a question is live.',
+        'Table Conduct & Reread Interference: Opposing team jumping during a Junior reread causes a foul and closes the question; the originally-erring team jumping during a reread causes a foul and restarts the reread.',
+        'Foul Point Deduction & Foul-Out: Every quizzer foul deducts -5 points immediately from foul #1, and 3 individual fouls result in an automatic Foul-Out (automatic replacement does not consume a substitution timeout). Coach fouls deduct -5 team points with no individual foul-out limit.'
       ]
     },
     {
       id: 'timeouts-appeals',
-      title: '6. Timeouts, Substitutions & Coach Appeals',
+      title: '6. Timeouts, Substitutions & 2027 Contests / Point of Order',
       summary: isAll
-        ? `Junior: ${junior.timeouts_per_team}×${junior.timeout_duration_sec}s • Senior: ${senior.timeouts_per_team}×${senior.timeout_duration_sec}s`
-        : `${activePreset.timeouts_per_team} timeouts (${activePreset.timeout_duration_sec}s each)`,
-      bullets: [
-        isAll
-          ? `Timeouts Allowed: Junior teams receive ${junior.timeouts_per_team} timeouts (${junior.timeout_duration_sec}s each); Senior teams receive ${senior.timeouts_per_team} timeouts (${senior.timeout_duration_sec}s each) per regulation match.`
-          : `Timeouts Allowed: Each team receives ${activePreset.timeouts_per_team} official timeouts per match lasting ${activePreset.timeout_duration_sec} seconds each.`,
-        'Substitutions: Coaches may substitute eligible bench quizzers during timeouts or immediately following a quiz-out, error-out, or foul-out.',
-        'Challenges & Appeals: Only the Head Coach or Captain (per tournament protocol) may respectfully raise an appeal/challenge immediately after a ruling and before the next question is read. Once the next question begins or a timeout is called, prior rulings stand.'
-      ]
+        ? `Junior: 2×60s + 1×10s Sub TO • Senior: ${senior.timeouts_per_team}×${senior.timeout_duration_sec}s`
+        : isSeniorTrack
+        ? `${activePreset.timeouts_per_team} timeouts (${activePreset.timeout_duration_sec}s each)`
+        : '2×60s Timeouts (+1 OT) • 1×10s Sub TO • 2027 Contest Rules',
+      bullets: isSeniorTrack
+        ? [
+            `Timeouts Allowed: Each team receives ${activePreset.timeouts_per_team} official timeouts per match lasting ${activePreset.timeout_duration_sec} seconds each.`,
+            'Substitutions: Coaches may substitute eligible bench quizzers during timeouts or immediately following a quiz-out, error-out, or foul-out.',
+            'Challenges & Appeals: Only the Head Coach or Captain (per tournament protocol) may respectfully raise an appeal/challenge immediately after a ruling and before the next question is read.'
+          ]
+        : [
+            `Team & Substitution Timeouts: Each team gets ${junior.timeouts_per_team} official ${junior.timeout_duration_sec}s timeouts (+1 in overtime, unused carry over) plus one 10-second Substitution Timeout (coach/assistant signals immediately; no conferring). Automatic replacement after 6 correct, 5 errors, or 3 fouls does not use the substitution timeout.`,
+            '2027 Contest Limits (2026 GC Rules): Each team is limited to 2 denied contests per quiz and up to 4 withdrawn contests — note that the 3rd and 4th withdrawn contests now count as denied contests, and a 5th withdrawal draws a foul.',
+            'Reversed Interruption Replacement (2027 Rule): If an interrupted question originally ruled correct is reversed upon contest or during a timeout review, a replacement question of equal point value and type is read uninterrupted to the team that would have received the reread (+ official 60s timeout if reversed during a timeout).',
+            'Point of Order: A coach or captain may respectfully call Point of Order immediately to address procedural or scoring rule issues before play advances.'
+          ]
     },
     {
       id: 'chart-work',
@@ -285,7 +316,7 @@ function getRuleManualData({ division, presets = [], teamName = 'UPCI Quiz Team'
         'Unique Beginnings (A–Z): Practice the shortest unique opening phrase for every verse to distinguish similar openings ("And...", "For...", "Blessed...") at full tournament speed.',
         isSeniorTrack || isAll
           ? 'Senior Chart Work Focus: Track Numbers, People, Places, Lists, Questions (?), Direct Quotes ("said"/"saith"), and Exclamations / Selah in chapter folders.'
-          : 'Junior Chart Work Focus: Focus on Numbers, People, Places, Lists, and Unique Beginnings organized by chapter folder.'
+          : 'Junior & Beginner Study Scope: Organize Numbers, People, Places, Lists, and Unique Beginnings by chapter folder. Note that Beginner follows Junior quiz rules with fewer verses and excludes standalone Cross-Reference questions (retaining 2-verse consecutive Cross-Reference Quotations).'
       ]
     }
   ];

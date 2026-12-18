@@ -1,4 +1,5 @@
 const path = require('path');
+const crypto = require('crypto');
 const express = require('express');
 const {
   db,
@@ -147,13 +148,14 @@ function createApiRouter(io, getNetworkInfo, port) {
 
   function getTargetQuizzerId(req) {
     if (req.user.role === 'quizzer') return req.user.id;
+    const requestedRaw = req.query.quizzerId ?? req.body?.quizzer_id ?? null;
+    const requested = requestedRaw ? Number(requestedRaw) : null;
     if (req.user.role === 'parent') {
-      const requested = req.query.quizzerId ? Number(req.query.quizzerId) : null;
       const linkedIds = getParentLinkedQuizzerIds(req.user.id);
       if (requested && linkedIds.includes(requested)) return requested;
       return linkedIds[0] || null;
     }
-    return req.query.quizzerId ? Number(req.query.quizzerId) : null;
+    return requested;
   }
 
   // =========================================================================
@@ -637,6 +639,106 @@ function createApiRouter(io, getNetworkInfo, port) {
 
     const updated = db.prepare('SELECT * FROM users WHERE id = ?').get(targetId);
     res.json(hydrateUser(updated));
+  });
+
+  // Parent-managed child creation (works even when a young child has no phone or login)
+  router.post('/parent/children', requireRole('parent'), (req, res) => {
+    const {
+      name,
+      division,
+      username = '',
+      password = ''
+    } = req.body || {};
+
+    const cleanName = String(name || '').trim();
+    if (!cleanName) {
+      return res.status(400).json({ error: 'Child\'s name is required.' });
+    }
+
+    const teamRow = db.prepare('SELECT * FROM teams WHERE id = ?').get(req.user.team_id);
+    const activeDivs = (() => {
+      try {
+        const parsed = JSON.parse(teamRow?.active_divisions_json || '[]');
+        return Array.isArray(parsed) && parsed.length > 0 ? parsed : ALL_DIVISIONS;
+      } catch {
+        return ALL_DIVISIONS;
+      }
+    })();
+
+    const defaultDiv = activeDivs.includes('Beginner') ? 'Beginner' : activeDivs[0];
+    const assignedDivision = division && activeDivs.includes(division) ? division : defaultDiv;
+
+    const rawUsername = String(username || '').trim();
+    const rawPassword = String(password || '');
+    let finalUsername = '';
+    let finalPassword = '';
+    let hasOwnLogin = false;
+
+    if (rawUsername) {
+      finalUsername = rawUsername.toLowerCase().replace(/[^a-z0-9_.-]/g, '');
+      if (!finalUsername) {
+        return res.status(400).json({ error: 'Username must contain letters or numbers.' });
+      }
+      if (db.prepare('SELECT id FROM users WHERE LOWER(username) = LOWER(?)').get(finalUsername)) {
+        return res.status(409).json({ error: `Username "${finalUsername}" is already taken.` });
+      }
+      if (rawPassword.length < 4) {
+        return res.status(400).json({ error: 'Password must be at least 4 characters when giving a child their own login.' });
+      }
+      finalPassword = rawPassword;
+      hasOwnLogin = true;
+    } else {
+      const slug = cleanName.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 14) || 'quizzer';
+      for (let attempt = 0; attempt < 10; attempt++) {
+        const candidate = `${slug}_${crypto.randomBytes(2).toString('hex')}`;
+        if (!db.prepare('SELECT id FROM users WHERE LOWER(username) = LOWER(?)').get(candidate)) {
+          finalUsername = candidate;
+          break;
+        }
+      }
+      if (!finalUsername) {
+        finalUsername = `${slug}_${Date.now().toString(36)}`;
+      }
+      finalPassword = crypto.randomBytes(16).toString('hex');
+      hasOwnLogin = false;
+    }
+
+    const { hash, salt } = hashPassword(finalPassword);
+    let newChildId = null;
+
+    const tx = db.transaction(() => {
+      newChildId = Number(
+        db.prepare(`
+          INSERT INTO users (team_id, name, username, password_hash, password_salt, role, linked_quizzer_id, division, avatar_color)
+          VALUES (?, ?, ?, ?, ?, 'quizzer', NULL, ?, '#10b981')
+        `).run(req.user.team_id, cleanName, finalUsername, hash, salt, assignedDivision).lastInsertRowid
+      );
+
+      const verses = db.prepare('SELECT id FROM verses').all();
+      const insProg = db.prepare('INSERT OR IGNORE INTO quizzer_progress (quizzer_id, verse_id, mastery_level) VALUES (?, ?, 1)');
+      for (const v of verses) insProg.run(newChildId, v.id);
+
+      db.prepare('INSERT OR IGNORE INTO parent_quizzer_links (parent_id, quizzer_id) VALUES (?, ?)').run(
+        req.user.id,
+        newChildId
+      );
+
+      const parentRow = db.prepare('SELECT linked_quizzer_id FROM users WHERE id = ?').get(req.user.id);
+      if (!parentRow?.linked_quizzer_id) {
+        db.prepare('UPDATE users SET linked_quizzer_id = ? WHERE id = ?').run(newChildId, req.user.id);
+      }
+    });
+    tx();
+
+    io.to(`team:${req.user.team_id}`).emit('team:roster_updated', { childId: newChildId });
+
+    const childRow = db.prepare('SELECT * FROM users WHERE id = ?').get(newChildId);
+    const parentRow = db.prepare('SELECT * FROM users WHERE id = ?').get(req.user.id);
+    res.status(201).json({
+      child: hydrateUser(childRow),
+      user: hydrateUser(parentRow),
+      hasOwnLogin
+    });
   });
 
   router.patch('/users/:id/password', requireRole('coach'), (req, res) => {
@@ -1168,15 +1270,15 @@ function createApiRouter(io, getNetworkInfo, port) {
   }
 
   router.get('/games/summary', (req, res) => {
-    const userId = req.user.id;
     const targetQuizzerId = getTargetQuizzerId(req);
+    const scoreUserId = targetQuizzerId || req.user.id;
 
     const bestRows = db.prepare(`
       SELECT game_type, MAX(score) AS best_score, MAX(max_streak) AS best_streak, COUNT(*) AS plays
       FROM game_scores
       WHERE user_id = ?
       GROUP BY game_type
-    `).all(userId);
+    `).all(scoreUserId);
     const bestByGame = {};
     for (const r of bestRows) bestByGame[r.game_type] = r;
 
@@ -1185,9 +1287,9 @@ function createApiRouter(io, getNetworkInfo, port) {
       WHERE user_id = ?
       ORDER BY played_at DESC, id DESC
       LIMIT 10
-    `).all(userId);
+    `).all(scoreUserId);
 
-    const climbStops = db.prepare('SELECT * FROM verse_climb_progress WHERE user_id = ?').all(userId);
+    const climbStops = db.prepare('SELECT * FROM verse_climb_progress WHERE user_id = ?').all(scoreUserId);
     const totalClimbStars = climbStops.reduce((acc, s) => acc + (s.stars || 0), 0);
 
     let reviewedToday = 0;
@@ -1228,6 +1330,7 @@ function createApiRouter(io, getNetworkInfo, port) {
     }
 
     const targetQuizzerId = getTargetQuizzerId(req);
+    const scoreUserId = targetQuizzerId || req.user.id;
     let insertedId = null;
 
     const tx = db.transaction(() => {
@@ -1235,7 +1338,7 @@ function createApiRouter(io, getNetworkInfo, port) {
         INSERT INTO game_scores (user_id, game_type, score, verses_completed, max_streak, accuracy_pct)
         VALUES (?, ?, ?, ?, ?, ?)
       `).run(
-        req.user.id,
+        scoreUserId,
         game_type,
         Number(score) || 0,
         Number(verses_completed) || 0,
@@ -1256,6 +1359,7 @@ function createApiRouter(io, getNetworkInfo, port) {
 
     const clampedStars = Math.max(0, Math.min(3, Number(stars) || 0));
     const targetQuizzerId = getTargetQuizzerId(req);
+    const scoreUserId = targetQuizzerId || req.user.id;
 
     const tx = db.transaction(() => {
       db.prepare(`
@@ -1265,13 +1369,13 @@ function createApiRouter(io, getNetworkInfo, port) {
           stars = MAX(verse_climb_progress.stars, excluded.stars),
           best_score = MAX(verse_climb_progress.best_score, excluded.best_score),
           updated_at = datetime('now')
-      `).run(req.user.id, String(stop_key), clampedStars, Number(score) || 0);
+      `).run(scoreUserId, String(stop_key), clampedStars, Number(score) || 0);
 
       creditReviewedVerses(targetQuizzerId, reviewed_verse_ids, req.user.team_id);
     });
     tx();
 
-    const climbStops = db.prepare('SELECT * FROM verse_climb_progress WHERE user_id = ?').all(req.user.id);
+    const climbStops = db.prepare('SELECT * FROM verse_climb_progress WHERE user_id = ?').all(scoreUserId);
     res.json({ ok: true, climbStops });
   });
 
@@ -1544,19 +1648,21 @@ function createApiRouter(io, getNetworkInfo, port) {
       || db.prepare('SELECT * FROM division_presets LIMIT 1').get();
 
     const quizzers = db.prepare("SELECT id, name FROM users WHERE team_id = ? AND role = 'quizzer' ORDER BY id ASC").all(req.user.team_id);
+    const makeEmptySeat = (side, seatNum, linkedUser = null) => ({
+      seat: seatNum,
+      quizzer_id: linkedUser?.id || null,
+      name: linkedUser?.name || `${side === 'red' ? 'Red' : 'Blue'} Seat ${seatNum}`,
+      correct: 0,
+      errors: 0,
+      fouls: 0,
+      quizzed_out: false,
+      errored_out: false,
+      fouled_out: false
+    });
+    const seatCount = normalizedPresetId === 'junior' ? 3 : 4;
     const defaultRoster = roster || {
-      red: [
-        { seat: 1, quizzer_id: quizzers[0]?.id || null, name: quizzers[0]?.name || 'Red Seat 1', correct: 0, errors: 0, fouls: 0, quizzed_out: false, errored_out: false, fouled_out: false },
-        { seat: 2, quizzer_id: null, name: 'Red Seat 2', correct: 0, errors: 0, fouls: 0, quizzed_out: false, errored_out: false, fouled_out: false },
-        { seat: 3, quizzer_id: null, name: 'Red Seat 3', correct: 0, errors: 0, fouls: 0, quizzed_out: false, errored_out: false, fouled_out: false },
-        { seat: 4, quizzer_id: null, name: 'Red Seat 4', correct: 0, errors: 0, fouls: 0, quizzed_out: false, errored_out: false, fouled_out: false }
-      ],
-      blue: [
-        { seat: 1, quizzer_id: quizzers[1]?.id || null, name: quizzers[1]?.name || 'Blue Seat 1', correct: 0, errors: 0, fouls: 0, quizzed_out: false, errored_out: false, fouled_out: false },
-        { seat: 2, quizzer_id: null, name: 'Blue Seat 2', correct: 0, errors: 0, fouls: 0, quizzed_out: false, errored_out: false, fouled_out: false },
-        { seat: 3, quizzer_id: null, name: 'Blue Seat 3', correct: 0, errors: 0, fouls: 0, quizzed_out: false, errored_out: false, fouled_out: false },
-        { seat: 4, quizzer_id: null, name: 'Blue Seat 4', correct: 0, errors: 0, fouls: 0, quizzed_out: false, errored_out: false, fouled_out: false }
-      ]
+      red: Array.from({ length: seatCount }, (_, idx) => makeEmptySeat('red', idx + 1, idx === 0 ? quizzers[0] : null)),
+      blue: Array.from({ length: seatCount }, (_, idx) => makeEmptySeat('blue', idx + 1, idx === 0 ? quizzers[1] : null))
     };
 
     const id = db.prepare(`
@@ -1657,8 +1763,9 @@ function createApiRouter(io, getNetworkInfo, port) {
     const effectiveQuizzerId = quizzer_id || seatObj?.quizzer_id || null;
     const effectiveQuizzerName = quizzer_name || seatObj?.name || (team === 'red' ? match.red_team_name : match.blue_team_name);
 
-    if (result === 'correct' || result === 'bonus_correct') {
-      const qVal = Number(question_points) > 0 ? Number(question_points) : (rules.points_correct || 20);
+    const qVal = Number(question_points) > 0 ? Number(question_points) : (rules.points_correct || 20);
+
+    if (result === 'correct' || result === 'bonus_correct' || result === 'reread_correct') {
       const basePts = result === 'bonus_correct' ? Math.round(qVal / 2) : qVal;
       pointsDelta = basePts;
 
@@ -1666,15 +1773,14 @@ function createApiRouter(io, getNetworkInfo, port) {
         const hadCorrectBefore = seatObj.correct > 0;
         const wasQuizzedOutBefore = Boolean(seatObj.quizzed_out);
         seatObj.correct += 1;
-        if (seatObj.correct >= (rules.quiz_out_correct || 4)) {
+        if (seatObj.correct >= (rules.quiz_out_correct || 6)) {
           seatObj.quizzed_out = true;
-          const isSeniorMatch = rules.id === 'senior' || String(match.division || '').toLowerCase().includes('senior');
-          if (!wasQuizzedOutBefore && isSeniorMatch && result === 'correct') {
+          if (!wasQuizzedOutBefore && (result === 'correct' || result === 'reread_correct')) {
             pointsDelta += 10;
             bonusAwardedText += ' (+10 Quiz-Out Bonus)';
           }
         }
-        if (!hadCorrectBefore && result === 'correct') {
+        if (!hadCorrectBefore && (result === 'correct' || result === 'reread_correct')) {
           const scorersCount = teamRoster.filter((s) => s.correct > 0).length;
           if (scorersCount === 3 && rules.third_quizzer_bonus) {
             pointsDelta += rules.third_quizzer_bonus;
@@ -1691,24 +1797,30 @@ function createApiRouter(io, getNetworkInfo, port) {
 
       if (team === 'red') redScore += pointsDelta;
       if (team === 'blue') blueScore += pointsDelta;
-      if (result === 'correct' || result === 'bonus_correct') currentQuestion += 1;
+      currentQuestion += 1;
+    } else if (result === 'on_time') {
+      pointsDelta = 10;
+      if (team === 'red') redScore += 10;
+      if (team === 'blue') blueScore += 10;
+      bonusAwardedText = ' (+10 On-Time Bonus)';
     } else if (result === 'error' || result === 'bonus_error') {
+      const errPenalty = -Math.round(qVal / 2);
       if (seatObj) {
         seatObj.errors += 1;
-        if (seatObj.errors >= (rules.error_out_errors || 3)) {
+        if (seatObj.errors >= (rules.error_out_errors || 5)) {
           seatObj.errored_out = true;
         }
       }
       if (team === 'red') {
         redErrors += 1;
-        if (result === 'error' && redErrors >= (rules.team_error_threshold || 3)) {
-          pointsDelta = rules.points_error || -10;
+        if (result === 'error' && redErrors >= (rules.team_error_threshold || 1)) {
+          pointsDelta = errPenalty;
           redScore += pointsDelta;
         }
       } else if (team === 'blue') {
         blueErrors += 1;
-        if (result === 'error' && blueErrors >= (rules.team_error_threshold || 3)) {
-          pointsDelta = rules.points_error || -10;
+        if (result === 'error' && blueErrors >= (rules.team_error_threshold || 1)) {
+          pointsDelta = errPenalty;
           blueScore += pointsDelta;
         }
       }
@@ -1724,7 +1836,7 @@ function createApiRouter(io, getNetworkInfo, port) {
           seatObj.fouled_out = true;
         }
       }
-      const threshold = rules.foul_threshold || 2;
+      const threshold = rules.foul_threshold || 1;
       const penalty = rules.foul_penalty || -5;
       if (team === 'red') {
         redFouls += 1;
@@ -1742,6 +1854,9 @@ function createApiRouter(io, getNetworkInfo, port) {
     } else if (result === 'timeout') {
       if (team === 'red' && redTimeouts > 0) redTimeouts -= 1;
       if (team === 'blue' && blueTimeouts > 0) blueTimeouts -= 1;
+    } else if (result === 'sub_timeout') {
+      // 10s Substitution Timeout (Junior UPCI allows 1 free 10s sub timeout without consuming 60s timeouts)
+      bonusAwardedText = bonusAwardedText || ' (10s Substitution Timeout)';
     }
 
     let masteryChange = null;
@@ -1750,7 +1865,7 @@ function createApiRouter(io, getNetworkInfo, port) {
     let newLevel = null;
 
     const tx = db.transaction(() => {
-      if (effectiveQuizzerId && verse_id && ['correct', 'bonus_correct', 'error', 'bonus_error'].includes(result)) {
+      if (effectiveQuizzerId && verse_id && ['correct', 'bonus_correct', 'reread_correct', 'error', 'bonus_error'].includes(result)) {
         const prog = db.prepare(
           'SELECT * FROM quizzer_progress WHERE quizzer_id = ? AND verse_id = ?'
         ).get(effectiveQuizzerId, verse_id);
@@ -1762,7 +1877,7 @@ function createApiRouter(io, getNetworkInfo, port) {
         let nextStreak = prevStreak;
         newLevel = prevLevel;
 
-        if (result === 'correct' || result === 'bonus_correct') {
+        if (result === 'correct' || result === 'bonus_correct' || result === 'reread_correct') {
           totalCorrect += 1;
           nextStreak = prevStreak + 1;
           if (prevLevel <= 2) {
@@ -1903,7 +2018,7 @@ function createApiRouter(io, getNetworkInfo, port) {
       );
 
       if (lastEvent.quizzer_id && lastEvent.verse_id && lastEvent.prev_level !== null) {
-        const isCorrect = lastEvent.result === 'correct' || lastEvent.result === 'bonus_correct';
+        const isCorrect = lastEvent.result === 'correct' || lastEvent.result === 'bonus_correct' || lastEvent.result === 'reread_correct';
         const isError = lastEvent.result === 'error' || lastEvent.result === 'bonus_error';
         db.prepare(`
           UPDATE quizzer_progress SET

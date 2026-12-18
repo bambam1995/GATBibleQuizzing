@@ -64,10 +64,19 @@ export default function DashboardPage() {
   const [teamDivsDraft, setTeamDivsDraft] = useState(activeDivisions);
   const [savingTeam, setSavingTeam] = useState(false);
 
-  // Parent Multi-Kid Link Modal State
+  // Parent Multi-Kid & Add Child Modal State
   const [showLinkKidsModal, setShowLinkKidsModal] = useState(false);
+  const [manageKidsTab, setManageKidsTab] = useState('add');
   const [linkKidsDraft, setLinkKidsDraft] = useState([]);
   const [savingKidsLink, setSavingKidsLink] = useState(false);
+  const [addingChild, setAddingChild] = useState(false);
+  const [newChildForm, setNewChildForm] = useState({
+    name: '',
+    division: activeDivisions.includes('Beginner') ? 'Beginner' : (activeDivisions[0] || 'Beginner'),
+    createLogin: false,
+    username: '',
+    password: ''
+  });
   const [coachPlanQuizzer, setCoachPlanQuizzer] = useState(null);
 
   const [newGoal, setNewGoal] = useState({ title: '', verse_range: '', target_level: 3, due_date: '2027-01-28' });
@@ -236,6 +245,46 @@ export default function DashboardPage() {
     }
   };
 
+  const handleAddChild = async (e) => {
+    e.preventDefault();
+    if (!newChildForm.name.trim()) return;
+    setAddingChild(true);
+    try {
+      const res = await apiFetch('/api/parent/children', {
+        method: 'POST',
+        body: JSON.stringify({
+          name: newChildForm.name.trim(),
+          division: newChildForm.division,
+          username: newChildForm.createLogin ? newChildForm.username.trim() : '',
+          password: newChildForm.createLogin ? newChildForm.password : ''
+        })
+      });
+      await Promise.all([refreshMe(), refreshUsers()]);
+      if (res.child?.id) {
+        setSelectedQuizzerId(res.child.id);
+        setLinkKidsDraft((prev) => (prev.includes(res.child.id) ? prev : [...prev, res.child.id]));
+      }
+      setNewChildForm({
+        name: '',
+        division: activeDivisions.includes('Beginner') ? 'Beginner' : (activeDivisions[0] || 'Beginner'),
+        createLogin: false,
+        username: '',
+        password: ''
+      });
+      setShowLinkKidsModal(false);
+      addToast({
+        type: 'success',
+        title: `${res.child?.name || 'Child'} Added & Linked!`,
+        body: 'Coaches can now track their progress, and you can quiz or practice with them from your phone.',
+        duration: 4500
+      });
+    } catch (err) {
+      addToast({ type: 'error', title: 'Could Not Add Child', body: err.message });
+    } finally {
+      setAddingChild(false);
+    }
+  };
+
   const handleResetUserPassword = async (e) => {
     e.preventDefault();
     if (!resetPwUser || !resetPwValue) return;
@@ -345,7 +394,7 @@ export default function DashboardPage() {
             </span>
             {linkedQuizzers.length === 0 ? (
               <span className="text-xs text-amber-300 font-semibold">
-                No quizzers linked yet.
+                No children added yet — add your child (no phone needed) or link an existing quizzer.
               </span>
             ) : (
               linkedQuizzers.map((q) => (
@@ -363,15 +412,28 @@ export default function DashboardPage() {
               ))
             )}
           </div>
-          <button
-            onClick={() => {
-              setLinkKidsDraft(currentUser.linked_quizzer_ids || []);
-              setShowLinkKidsModal(true);
-            }}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/40 text-emerald-300 text-xs font-bold"
-          >
-            <Link2 className="w-3.5 h-3.5" /> Link / Manage Kids
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              onClick={() => {
+                setManageKidsTab('add');
+                setLinkKidsDraft(currentUser.linked_quizzer_ids || []);
+                setShowLinkKidsModal(true);
+              }}
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold shadow-sm"
+            >
+              <UserPlus className="w-3.5 h-3.5" /> + Add Child
+            </button>
+            <button
+              onClick={() => {
+                setManageKidsTab('link');
+                setLinkKidsDraft(currentUser.linked_quizzer_ids || []);
+                setShowLinkKidsModal(true);
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-bold"
+            >
+              <Link2 className="w-3.5 h-3.5" /> Link Existing
+            </button>
+          </div>
         </div>
       )}
 
@@ -1098,64 +1160,176 @@ export default function DashboardPage() {
         </div>
       )}
 
-      {/* Parent Multi-Kid Link Modal */}
+      {/* Parent Add Child & Multi-Kid Link Modal */}
       {showLinkKidsModal && (
         <div className="fixed inset-0 bg-black/75 backdrop-blur-sm z-50 flex items-center justify-center p-4">
           <div className="bg-[#111827] border border-slate-700 rounded-2xl w-full max-w-md p-5 space-y-4">
             <div className="flex items-center justify-between">
               <h3 className="font-bold text-white text-base flex items-center gap-2">
-                <Link2 className="w-4 h-4 text-emerald-400" /> Link Your Quizzers
+                <Users className="w-4 h-4 text-emerald-400" /> My Children
               </h3>
               <button onClick={() => setShowLinkKidsModal(false)} className="text-slate-400 hover:text-white">
                 <X className="w-5 h-5" />
               </button>
             </div>
-            <p className="text-xs text-slate-400">
-              Select all children on your church team that you want to track and quiz.
-            </p>
-            <div className="space-y-2 max-h-60 overflow-y-auto">
-              {users.filter((u) => u.role === 'quizzer').map((q) => {
-                const checked = linkKidsDraft.includes(q.id);
-                return (
-                  <label
-                    key={q.id}
-                    className="flex items-center justify-between p-3 rounded-xl bg-slate-900 border border-slate-800 cursor-pointer text-xs"
+
+            <div className="grid grid-cols-2 gap-1.5 bg-[#0b0f19] p-1 rounded-xl border border-slate-800">
+              <button
+                type="button"
+                onClick={() => setManageKidsTab('add')}
+                className={`py-2 rounded-lg text-xs font-bold transition ${
+                  manageKidsTab === 'add' ? 'bg-emerald-600 text-white shadow' : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                + Add New Child
+              </button>
+              <button
+                type="button"
+                onClick={() => setManageKidsTab('link')}
+                className={`py-2 rounded-lg text-xs font-bold transition ${
+                  manageKidsTab === 'link' ? 'bg-indigo-600 text-white shadow' : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                Link Existing Quizzer
+              </button>
+            </div>
+
+            {manageKidsTab === 'add' ? (
+              <form onSubmit={handleAddChild} className="space-y-3">
+                <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-xs text-emerald-200 leading-relaxed">
+                  Child doesn't have a phone? Just enter their name and division. Coaches will immediately see their progress, and you can quiz, set daily verses, and play review games with them on your phone.
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-300 mb-1">Child's Full Name</label>
+                  <input
+                    type="text"
+                    placeholder="e.g., Noah B."
+                    value={newChildForm.name}
+                    onChange={(e) => setNewChildForm({ ...newChildForm, name: e.target.value })}
+                    className="w-full bg-[#0b0f19] border border-slate-700 rounded-xl px-3.5 py-2.5 text-sm text-white"
+                    required
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-300 mb-1">Division</label>
+                  <select
+                    value={newChildForm.division}
+                    onChange={(e) => setNewChildForm({ ...newChildForm, division: e.target.value })}
+                    className="w-full bg-[#0b0f19] border border-slate-700 rounded-xl px-3.5 py-2.5 text-sm text-white"
                   >
-                    <span className="flex items-center gap-2.5 font-bold text-white">
-                      <input
-                        type="checkbox"
-                        checked={checked}
-                        onChange={() =>
-                          setLinkKidsDraft((prev) =>
-                            prev.includes(q.id) ? prev.filter((id) => id !== q.id) : [...prev, q.id]
-                          )
-                        }
-                        className="rounded border-slate-600 text-indigo-500 bg-slate-900"
-                      />
-                      {q.name}
-                    </span>
-                    <span className="text-slate-400">{q.division}</span>
-                  </label>
-                );
-              })}
-            </div>
-            <div className="flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setShowLinkKidsModal(false)}
-                className="px-3.5 py-2 rounded-xl bg-slate-800 text-xs font-semibold text-slate-300"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                disabled={savingKidsLink}
-                onClick={handleSaveParentLinks}
-                className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs font-bold text-white"
-              >
-                {savingKidsLink ? 'Saving...' : 'Save Linked Kids'}
-              </button>
-            </div>
+                    {activeDivisions.map((d) => (
+                      <option key={d} value={d}>{d}</option>
+                    ))}
+                  </select>
+                </div>
+
+                <label className="flex items-center gap-2 text-xs text-slate-300 cursor-pointer pt-1">
+                  <input
+                    type="checkbox"
+                    checked={newChildForm.createLogin}
+                    onChange={(e) => setNewChildForm({ ...newChildForm, createLogin: e.target.checked })}
+                    className="rounded border-slate-600 text-indigo-500 bg-slate-900"
+                  />
+                  Optional: Give child their own login (if they have a phone/tablet)
+                </label>
+
+                {newChildForm.createLogin && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
+                    <input
+                      type="text"
+                      placeholder="Child Username"
+                      value={newChildForm.username}
+                      onChange={(e) => setNewChildForm({ ...newChildForm, username: e.target.value })}
+                      className="bg-[#0b0f19] border border-slate-700 rounded-xl px-3 py-2 text-xs text-white"
+                      required
+                    />
+                    <input
+                      type="password"
+                      placeholder="Password (min 4 chars)"
+                      value={newChildForm.password}
+                      onChange={(e) => setNewChildForm({ ...newChildForm, password: e.target.value })}
+                      className="bg-[#0b0f19] border border-slate-700 rounded-xl px-3 py-2 text-xs text-white"
+                      required
+                      minLength={4}
+                    />
+                  </div>
+                )}
+
+                <div className="flex justify-end gap-2 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowLinkKidsModal(false)}
+                    className="px-3.5 py-2 rounded-xl bg-slate-800 text-xs font-semibold text-slate-300"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={addingChild}
+                    className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs font-bold text-white"
+                  >
+                    {addingChild ? 'Adding...' : 'Add Child & Link to My Account'}
+                  </button>
+                </div>
+              </form>
+            ) : (
+              <>
+                <p className="text-xs text-slate-400 leading-relaxed">
+                  If the other parent or coach already added your child, check their name below to sync quoting sessions across devices.
+                </p>
+                <div className="space-y-2 max-h-60 overflow-y-auto">
+                  {users.filter((u) => u.role === 'quizzer').length === 0 ? (
+                    <div className="p-3 rounded-xl bg-slate-900 border border-slate-800 text-xs text-slate-400">
+                      No quizzers on your team yet — switch to the <strong className="text-emerald-300">+ Add New Child</strong> tab to add yours now.
+                    </div>
+                  ) : (
+                    users.filter((u) => u.role === 'quizzer').map((q) => {
+                      const checked = linkKidsDraft.includes(q.id);
+                      return (
+                        <label
+                          key={q.id}
+                          className="flex items-center justify-between p-3 rounded-xl bg-slate-900 border border-slate-800 cursor-pointer text-xs"
+                        >
+                          <span className="flex items-center gap-2.5 font-bold text-white">
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() =>
+                                setLinkKidsDraft((prev) =>
+                                  prev.includes(q.id) ? prev.filter((id) => id !== q.id) : [...prev, q.id]
+                                )
+                              }
+                              className="rounded border-slate-600 text-indigo-500 bg-slate-900"
+                            />
+                            {q.name}
+                          </span>
+                          <span className="text-slate-400">{q.division}</span>
+                        </label>
+                      );
+                    })
+                  )}
+                </div>
+                <div className="flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowLinkKidsModal(false)}
+                    className="px-3.5 py-2 rounded-xl bg-slate-800 text-xs font-semibold text-slate-300"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    disabled={savingKidsLink}
+                    onClick={handleSaveParentLinks}
+                    className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs font-bold text-white"
+                  >
+                    {savingKidsLink ? 'Saving...' : 'Save Linked Kids'}
+                  </button>
+                </div>
+              </>
+            )}
           </div>
         </div>
       )}

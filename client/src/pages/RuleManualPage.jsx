@@ -282,7 +282,7 @@ export default function RuleManualPage() {
                         Official UPCI Rulebooks (Exact Manuals)
                       </h3>
                       <p className="text-xs text-slate-400 mt-0.5">
-                        UPCI&apos;s copyrighted official Junior &amp; Senior Rulebooks are distributed through Pentecostal Publishing House (PPH) and official UPCI ministries. Coaches can upload your team&apos;s official PDF or Word copy below so every parent and quizzer can read and download it here.
+                        UPCI&apos;s official Junior &amp; Senior Rulebooks are copyrighted by Pentecostal Publishing House (PPH) and UPCI Children&apos;s / Youth Ministries. Single-user digital PPH downloads are licensed for personal use only and should not be uploaded for redistribution — only upload church-licensed manuals or team/district addenda you are permitted to share.
                       </p>
                     </div>
                     <div className="flex flex-wrap items-center gap-2 text-[11px] font-bold">

@@ -89,19 +89,25 @@ export default function MockQuizPage() {
     });
   }, [versesVersion, verseScope]);
 
-  // Auto-default UPCI question point tier when question changes (Senior: Q1-8=10pt, Q9-17=20pt, Q18+=30pt)
+  // Auto-default UPCI question point tier when question changes
+  // Junior (15Q): Q1-6=10pt, Q7-12=20pt, Q13-15=30pt, OT 16+=20pt
+  // Senior (20Q): Q1-8=10pt, Q9-17=20pt, Q18-20=30pt, OT 21+=20pt
   useEffect(() => {
     if (!match) return;
     const isSen = String(match.division || '').toLowerCase().includes('senior');
+    const q = Number(match.current_question || 1);
     if (isSen) {
-      const q = Number(match.current_question || 1);
       if (q <= 8) setQuestionPoints(10);
       else if (q <= 17) setQuestionPoints(20);
-      else setQuestionPoints(30);
+      else if (q <= 20) setQuestionPoints(30);
+      else setQuestionPoints(20);
     } else {
-      setQuestionPoints(match.rules?.points_correct || 20);
+      if (q <= 6) setQuestionPoints(10);
+      else if (q <= 12) setQuestionPoints(20);
+      else if (q <= 15) setQuestionPoints(30);
+      else setQuestionPoints(20);
     }
-  }, [match?.id, match?.current_question, match?.division, match?.rules?.points_correct]);
+  }, [match?.id, match?.current_question, match?.division]);
 
   // 5-second jump clock countdown
   useEffect(() => {
@@ -397,29 +403,41 @@ export default function MockQuizPage() {
             </div>
           )}
 
-          {/* Rebound / Bonus Prompt Banner */}
-          {reboundTeam && (
-            <div className="rounded-xl bg-sky-500/20 border border-sky-400/60 p-3.5 flex flex-wrap items-center justify-between gap-2">
-              <div className="text-sm font-extrabold text-sky-200">
-                ⚡ BONUS / REBOUND OPPORTUNITY for{' '}
-                {reboundTeam === 'red' ? match.red_team_name : match.blue_team_name}!
+          {/* Rebound / Reread Prompt Banner */}
+          {reboundTeam && (() => {
+            const isSen = String(match.division || '').toLowerCase().includes('senior');
+            return (
+              <div className="rounded-xl bg-sky-500/20 border border-sky-400/60 p-3.5 flex flex-wrap items-center justify-between gap-2">
+                <div className="text-sm font-extrabold text-sky-200">
+                  ⚡ {isSen ? 'BONUS / REBOUND' : 'REREAD'} OPPORTUNITY for{' '}
+                  {reboundTeam === 'red' ? match.red_team_name : match.blue_team_name}!
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  {!isSen ? (
+                    <button
+                      onClick={() => recordEvent('reread_correct', { team: reboundTeam, notes: 'Interrupted Reread Correct' })}
+                      className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-bold text-white"
+                    >
+                      Reread Correct (+{questionPoints})
+                    </button>
+                  ) : (
+                    <button
+                      onClick={() => recordEvent('bonus_correct', { team: reboundTeam })}
+                      className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-bold text-white"
+                    >
+                      Bonus Correct (+{Math.round(questionPoints / 2)})
+                    </button>
+                  )}
+                  <button
+                    onClick={() => recordEvent('bonus_error', { team: reboundTeam })}
+                    className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-bold text-slate-200"
+                  >
+                    No Response / Next Q
+                  </button>
+                </div>
               </div>
-              <div className="flex gap-2">
-                <button
-                  onClick={() => recordEvent('bonus_correct', { team: reboundTeam })}
-                  className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-bold text-white"
-                >
-                  Bonus Correct (+{Math.round(questionPoints / 2)})
-                </button>
-                <button
-                  onClick={() => recordEvent('bonus_error', { team: reboundTeam })}
-                  className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-bold text-slate-200"
-                >
-                  No Bonus / Next Q
-                </button>
-              </div>
-            </div>
-          )}
+            );
+          })()}
 
           {/* DUAL-TEAM LIVE SCOREBOARD */}
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
@@ -441,7 +459,29 @@ export default function MockQuizPage() {
                       Fouls: <strong className="text-slate-200">{t.fouls}</strong> (Penalty @{rules.foul_threshold})
                     </div>
                   </div>
-                  <div className="flex items-center gap-3">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => recordEvent('on_time', { team: t.key, seat: null, notes: 'On-Time Reporting Bonus' })}
+                      className="px-2 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-[11px] font-bold text-emerald-300"
+                      title="Award +10 On-Time Reporting Bonus"
+                    >
+                      +10 On-Time
+                    </button>
+                    {!String(match.division || '').toLowerCase().includes('senior') && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setTimeoutTeam(`${t.name} Sub`);
+                          setTimeoutClock(10);
+                          recordEvent('sub_timeout', { team: t.key, seat: null, notes: '10s Substitution Timeout' });
+                        }}
+                        className="px-2 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-[11px] font-bold text-amber-300"
+                        title="10-second Substitution Timeout (no conferring)"
+                      >
+                        Sub 10s
+                      </button>
+                    )}
                     <button
                       onClick={() => handleTimeout(t.key)}
                       className="px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-[11px] font-bold text-slate-300"
@@ -526,11 +566,13 @@ export default function MockQuizPage() {
               {match.division} Rules Active
             </div>
             <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
-              <span>Quiz-Out: <strong className="text-emerald-300">{rules.quiz_out_correct || 4}✓{String(match.division || '').toLowerCase().includes('senior') ? ' (+10)' : ''}</strong></span>
-              <span>Error-Out: <strong className="text-rose-300">{rules.error_out_errors || 3}✗</strong></span>
-              <span>Team Err Penalty: <strong className="text-slate-100">{rules.points_error} @{rules.team_error_threshold}</strong></span>
+              <span>Quiz-Out: <strong className="text-emerald-300">{rules.quiz_out_correct || 6}✓ (+10)</strong></span>
+              <span>Error-Out: <strong className="text-rose-300">{rules.error_out_errors || 5}✗</strong></span>
+              <span>Error Penalty: <strong className="text-slate-100">-½ pts @{rules.team_error_threshold || 1}</strong></span>
               <span>Foul: <strong className="text-amber-300">{rules.foul_penalty} @{rules.foul_threshold} (3F = Out)</strong></span>
-              <span>Timeouts: <strong className="text-sky-300">{rules.timeouts_per_team}×{rules.timeout_duration_sec}s</strong></span>
+              <span>
+                Timeouts: <strong className="text-sky-300">{rules.timeouts_per_team}×{rules.timeout_duration_sec}s{!String(match.division || '').toLowerCase().includes('senior') ? ' + 1×10s Sub' : ''}</strong>
+              </span>
             </div>
           </div>
 
@@ -640,7 +682,7 @@ export default function MockQuizPage() {
                   onClick={() => recordEvent('error')}
                   className="py-3 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-extrabold text-xs sm:text-sm flex items-center justify-center gap-1.5 shadow-lg shadow-rose-500/20"
                 >
-                  <XCircle className="w-4 h-4" /> Error ({rules.points_error || -10})
+                  <XCircle className="w-4 h-4" /> Error (-{Math.round(questionPoints / 2)})
                 </button>
                 <button
                   onClick={() => setShowFoulModal(true)}

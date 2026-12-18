@@ -563,6 +563,46 @@ function initSchema() {
   migrateGameScoresConstraint();
   migrateDivisionPresetsToJuniorSenior();
   migrateSeniorSubDivisionToExperienced();
+  migrateJuniorPresetsTo2027Upci();
+}
+
+function migrateJuniorPresetsTo2027Upci(targetDb = db) {
+  try {
+    const flag = targetDb.prepare("SELECT value FROM app_config WHERE key = 'upci_junior_2027_v3'").get();
+    if (flag && flag.value === '1') return;
+  } catch (_) {}
+
+  targetDb.prepare(`
+    INSERT INTO division_presets (
+      id, name, question_count, points_correct, points_error, team_error_threshold,
+      foul_penalty, foul_threshold, quiz_out_correct, error_out_errors,
+      third_quizzer_bonus, fourth_quizzer_bonus, fifth_quizzer_bonus,
+      answer_timer_sec, jump_timer_sec, timeouts_per_team, timeout_duration_sec
+    ) VALUES ('junior', 'Junior (UPCI)', 15, 20, -10, 1, -5, 1, 6, 5, 0, 0, 0, 30, 5, 2, 60)
+    ON CONFLICT(id) DO UPDATE SET
+      name = excluded.name,
+      question_count = excluded.question_count,
+      points_correct = excluded.points_correct,
+      points_error = excluded.points_error,
+      team_error_threshold = excluded.team_error_threshold,
+      foul_penalty = excluded.foul_penalty,
+      foul_threshold = excluded.foul_threshold,
+      quiz_out_correct = excluded.quiz_out_correct,
+      error_out_errors = excluded.error_out_errors,
+      third_quizzer_bonus = excluded.third_quizzer_bonus,
+      fourth_quizzer_bonus = excluded.fourth_quizzer_bonus,
+      fifth_quizzer_bonus = excluded.fifth_quizzer_bonus,
+      answer_timer_sec = excluded.answer_timer_sec,
+      jump_timer_sec = excluded.jump_timer_sec,
+      timeouts_per_team = excluded.timeouts_per_team,
+      timeout_duration_sec = excluded.timeout_duration_sec
+  `).run();
+
+  targetDb.prepare(`
+    INSERT INTO app_config (key, value, updated_at)
+    VALUES ('upci_junior_2027_v3', '1', datetime('now'))
+    ON CONFLICT(key) DO UPDATE SET value = '1', updated_at = datetime('now')
+  `).run();
 }
 
 function migrateSeniorSubDivisionToExperienced(targetDb = db) {
@@ -661,8 +701,8 @@ function migrateDivisionPresetsToJuniorSenior(targetDb = db) {
       timeout_duration_sec = excluded.timeout_duration_sec
   `);
 
-  // Official UPCI Junior (JBQ) & Senior (SBQ) Division Presets
-  upsert.run('junior', 'Junior (UPCI)', 20, 20, -10, 3, -5, 2, 4, 3, 10, 10, 10, 30, 5, 2, 60);
+  // Official UPCI Junior (JBQ 2027 V2) & Senior (SBQ) Division Presets
+  upsert.run('junior', 'Junior (UPCI)', 15, 20, -10, 1, -5, 1, 6, 5, 0, 0, 0, 30, 5, 2, 60);
   upsert.run('senior', 'Senior (UPCI)', 20, 20, -10, 2, -5, 1, 8, 5, 10, 10, 10, 30, 5, 3, 30);
 
   targetDb.prepare(`
@@ -894,10 +934,11 @@ function seedDatabase(forceReset = false) {
       answer_timer_sec, jump_timer_sec, timeouts_per_team, timeout_duration_sec
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
-  insertPreset.run('junior', 'Junior (UPCI)', 20, 20, -10, 3, -5, 2, 4, 3, 10, 10, 10, 30, 5, 2, 60);
+  insertPreset.run('junior', 'Junior (UPCI)', 15, 20, -10, 1, -5, 1, 6, 5, 0, 0, 0, 30, 5, 2, 60);
   insertPreset.run('senior', 'Senior (UPCI)', 20, 20, -10, 2, -5, 1, 8, 5, 10, 10, 10, 30, 5, 3, 30);
   setAppConfig('upci_presets_v2', '1');
   setAppConfig('subdivision_experienced_v1', '1');
+  setAppConfig('upci_junior_2027_v3', '1');
 
   // 2. Seed Users (1 Coach, 2 Quizzers, 2 Parents linked to BOTH kids on Team 1)
   const insertUser = db.prepare(
@@ -1373,6 +1414,7 @@ module.exports = {
   migrateGameScoresConstraint,
   migrateDivisionPresetsToJuniorSenior,
   migrateSeniorSubDivisionToExperienced,
+  migrateJuniorPresetsTo2027Upci,
   isDeadStreamError,
   reconnectCloudDb
 };

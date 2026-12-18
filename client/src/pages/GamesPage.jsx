@@ -73,6 +73,7 @@ export default function GamesPage() {
     linkedQuizzers,
     activeDivisions,
     defaultQuizzerId,
+    setSelectedQuizzerId,
     versesVersion,
     addToast
   } = useApp();
@@ -162,16 +163,20 @@ export default function GamesPage() {
 
   const handleFinishGame = async (payload) => {
     try {
-      await apiFetch('/api/games/score', {
+      const qs = defaultQuizzerId ? `?quizzerId=${defaultQuizzerId}` : '';
+      await apiFetch(`/api/games/score${qs}`, {
         method: 'POST',
-        body: JSON.stringify(payload)
+        body: JSON.stringify({
+          ...payload,
+          quizzer_id: defaultQuizzerId || undefined
+        })
       });
       await loadAll();
       if (payload.reviewed_verse_ids?.length > 0) {
         addToast({
           type: 'success',
           title: 'Game Score & Review Saved!',
-          body: `Credited ${payload.reviewed_verse_ids.length} reviewed verse(s) toward today's goal.`,
+          body: `Credited ${payload.reviewed_verse_ids.length} reviewed verse(s)${activeChildObj ? ` for ${activeChildObj.name}` : ''} toward today's goal.`,
           duration: 3500
         });
       }
@@ -180,9 +185,13 @@ export default function GamesPage() {
 
   const handleSaveClimbStop = async (payload) => {
     try {
-      await apiFetch('/api/games/climb/stop', {
+      const qs = defaultQuizzerId ? `?quizzerId=${defaultQuizzerId}` : '';
+      await apiFetch(`/api/games/climb/stop${qs}`, {
         method: 'POST',
-        body: JSON.stringify(payload)
+        body: JSON.stringify({
+          ...payload,
+          quizzer_id: defaultQuizzerId || undefined
+        })
       });
       await loadAll();
     } catch {}
@@ -204,6 +213,7 @@ export default function GamesPage() {
               <ChevronLeft className="w-4 h-4" /> Games
             </button>
             <span className="px-2.5 py-1.5 rounded-xl bg-indigo-500/15 border border-indigo-500/30 text-indigo-300 text-xs font-bold">
+              {currentUser?.role === 'parent' && activeChildObj ? `${activeChildObj.name} • ` : ''}
               {divisionScope === 'All' ? 'All Material' : `${divisionScope} Division`} • {scopedVerses.length}v
             </span>
           </div>
@@ -292,6 +302,42 @@ export default function GamesPage() {
           </button>
         </div>
       </div>
+
+      {/* Parent Child Practice Selector (For kids without their own phone) */}
+      {currentUser?.role === 'parent' && (
+        <div className="rounded-2xl bg-[#111827] border border-emerald-500/30 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-[11px] font-bold uppercase tracking-wider text-emerald-300 mr-1">
+              Practicing For:
+            </span>
+            {linkedQuizzers.length === 0 ? (
+              <span className="text-xs text-amber-300">
+                No child linked yet — add your child on the Dashboard so game reviews credit their progress.
+              </span>
+            ) : (
+              linkedQuizzers.map((q) => (
+                <button
+                  key={q.id}
+                  type="button"
+                  onClick={() => setSelectedQuizzerId(q.id)}
+                  className={`px-2.5 py-1 rounded-lg text-xs font-bold border transition ${
+                    defaultQuizzerId === q.id
+                      ? 'bg-emerald-600 border-emerald-400 text-white'
+                      : 'bg-slate-900 border-slate-700 text-slate-300 hover:text-white'
+                  }`}
+                >
+                  {q.name} ({q.division})
+                </button>
+              ))
+            )}
+          </div>
+          {activeChildObj && (
+            <span className="text-[11px] text-slate-400">
+              Scores & verse reviews save to <strong className="text-white">{activeChildObj.name}</strong>
+            </span>
+          )}
+        </div>
+      )}
 
       {/* Division Scope Bar */}
       <div className="rounded-2xl bg-[#111827] border border-slate-800 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2">

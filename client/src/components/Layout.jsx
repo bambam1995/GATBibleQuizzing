@@ -27,7 +27,8 @@ import {
   Share,
   FileText,
   Menu,
-  ChevronRight
+  ChevronRight,
+  UserPlus
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { apiFetch, downloadWithAuth, formatRelativeTime, urlBase64ToUint8Array } from '../utils/api';
@@ -93,7 +94,9 @@ export default function Layout({ children }) {
     dismissToast,
     channels,
     toggleChannelNotification,
-    totalUnreadChat
+    totalUnreadChat,
+    activeDivisions,
+    setSelectedQuizzerId
   } = useApp();
 
   const [showNotifs, setShowNotifs] = useState(false);
@@ -108,6 +111,11 @@ export default function Layout({ children }) {
   const [pwBusy, setPwBusy] = useState(false);
   const [linkedIdsDraft, setLinkedIdsDraft] = useState([]);
   const [savingLinks, setSavingLinks] = useState(false);
+  const [quickChildForm, setQuickChildForm] = useState({
+    name: '',
+    division: activeDivisions.includes('Beginner') ? 'Beginner' : (activeDivisions[0] || 'Beginner')
+  });
+  const [addingQuickChild, setAddingQuickChild] = useState(false);
 
   // Apple iOS / Android Installable PWA State
   const [installPrompt, setInstallPrompt] = useState(null);
@@ -181,6 +189,39 @@ export default function Layout({ children }) {
       addToast({ type: 'error', title: 'Update Failed', body: err.message });
     } finally {
       setSavingLinks(false);
+    }
+  };
+
+  const handleQuickAddChild = async (e) => {
+    e.preventDefault();
+    if (!quickChildForm.name.trim()) return;
+    setAddingQuickChild(true);
+    try {
+      const res = await apiFetch('/api/parent/children', {
+        method: 'POST',
+        body: JSON.stringify({
+          name: quickChildForm.name.trim(),
+          division: quickChildForm.division
+        })
+      });
+      await Promise.all([refreshMe(), refreshUsers()]);
+      if (res.child?.id) {
+        setLinkedIdsDraft((prev) => (prev.includes(res.child.id) ? prev : [...prev, res.child.id]));
+        setSelectedQuizzerId(res.child.id);
+      }
+      setQuickChildForm({
+        name: '',
+        division: activeDivisions.includes('Beginner') ? 'Beginner' : (activeDivisions[0] || 'Beginner')
+      });
+      addToast({
+        type: 'success',
+        title: `${res.child?.name || 'Child'} Added!`,
+        body: 'Coaches can now see their progress, and you can quiz or play games for them from your phone.'
+      });
+    } catch (err) {
+      addToast({ type: 'error', title: 'Add Failed', body: err.message });
+    } finally {
+      setAddingQuickChild(false);
     }
   };
 
@@ -833,7 +874,7 @@ export default function Layout({ children }) {
                 </div>
               )}
 
-              {/* Parent Linked Children Multi-Select */}
+              {/* Parent Linked Children Multi-Select & Quick Add */}
               {currentUser.role === 'parent' && (
                 <div className="rounded-xl bg-slate-900/80 border border-slate-800 p-4 space-y-3">
                   <div className="text-sm font-bold text-white flex items-center gap-2">
@@ -843,6 +884,39 @@ export default function Layout({ children }) {
                   <p className="text-xs text-slate-400">
                     Link multiple kids on your church team to track their progress and synced quoting sessions.
                   </p>
+
+                  <form onSubmit={handleQuickAddChild} className="rounded-lg bg-[#0b0f19] border border-emerald-500/30 p-3 space-y-2">
+                    <div className="text-xs font-bold text-emerald-300 flex items-center gap-1.5">
+                      <UserPlus className="w-3.5 h-3.5" /> Add a Child (No Phone Needed)
+                    </div>
+                    <div className="flex flex-col sm:flex-row gap-2">
+                      <input
+                        type="text"
+                        placeholder="Child's Full Name"
+                        value={quickChildForm.name}
+                        onChange={(e) => setQuickChildForm({ ...quickChildForm, name: e.target.value })}
+                        className="flex-1 bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white"
+                        required
+                      />
+                      <select
+                        value={quickChildForm.division}
+                        onChange={(e) => setQuickChildForm({ ...quickChildForm, division: e.target.value })}
+                        className="bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white"
+                      >
+                        {activeDivisions.map((d) => (
+                          <option key={d} value={d}>{d}</option>
+                        ))}
+                      </select>
+                      <button
+                        type="submit"
+                        disabled={addingQuickChild}
+                        className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-bold text-white shrink-0"
+                      >
+                        {addingQuickChild ? 'Adding...' : '+ Add'}
+                      </button>
+                    </div>
+                  </form>
+
                   <div className="space-y-1.5 max-h-40 overflow-y-auto">
                     {users.filter((u) => u.role === 'quizzer').map((q) => {
                       const checked = linkedIdsDraft.includes(q.id);
