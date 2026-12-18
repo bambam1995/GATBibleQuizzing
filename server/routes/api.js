@@ -1,3 +1,4 @@
+const path = require('path');
 const express = require('express');
 const {
   db,
@@ -1332,6 +1333,23 @@ function createApiRouter(io, getNetworkInfo, port) {
     res.json(db.prepare('SELECT * FROM division_presets WHERE id = ?').get(req.params.id));
   });
 
+  function normalizeRuleTrackKey(raw) {
+    const s = String(raw || 'junior').trim().toLowerCase();
+    if (s === 'senior' || s === 'intermediate' || s === 'experienced' || s === 'exp' || s === 'sbq') {
+      return 'senior';
+    }
+    return 'junior';
+  }
+
+  function listOfficialManualFiles(teamId) {
+    return db.prepare(`
+      SELECT id, team_id, division_key, format, filename, mime_type, size_bytes, uploaded_by, uploaded_at
+      FROM rule_manual_files
+      WHERE team_id = ?
+      ORDER BY division_key ASC, format ASC
+    `).all(teamId);
+  }
+
   function buildTeamRuleManual(req, divisionParam) {
     const presets = db
       .prepare("SELECT * FROM division_presets ORDER BY CASE id WHEN 'junior' THEN 1 WHEN 'senior' THEN 2 ELSE 3 END")
@@ -1343,13 +1361,22 @@ function createApiRouter(io, getNetworkInfo, port) {
       if (rawSeason) activeSeason = JSON.parse(rawSeason);
     } catch (_) {}
     const coachNotes = getAppConfig(`rule_notes_team_${req.user.team_id}`) || '';
-    return getRuleManualData({
+    const manual = getRuleManualData({
       division: divisionParam || req.user.division || 'junior',
       presets,
       teamName: team?.name || 'UPCI Quiz Team',
       activeSeason,
       coachNotes
     });
+    return {
+      ...manual,
+      officialFiles: listOfficialManualFiles(req.user.team_id),
+      officialPortals: {
+        pph: 'https://pentecostalpublishing.com',
+        junior: 'https://www.najbq.com',
+        senior: 'https://seniorbiblequizzing.com'
+      }
+    };
   }
 
   router.get('/rule-manual', (req, res) => {
@@ -1362,6 +1389,98 @@ function createApiRouter(io, getNetworkInfo, port) {
     setAppConfig(`rule_notes_team_${req.user.team_id}`, notes);
     await syncCloudDb();
     res.json({ ok: true, notes });
+  });
+
+  router.post('/rule-manual/official', requireRole('coach'), async (req, res) => {
+    const { division_key, filename, mime_type = '', content_base64 } = req.body || {};
+    const divKey = normalizeRuleTrackKey(division_key);
+    if (!['junior', 'senior'].includes(String(division_key || '').trim().toLowerCase())) {
+      return res.status(400).json({ error: 'Select Junior Division or Senior Division.' });
+    }
+    const rawName = String(filename || '').trim();
+    if (!rawName || !content_base64) {
+      return res.status(400).json({ error: 'File name and file contents are required.' });
+    }
+
+    const lowerName = rawName.toLowerCase();
+    const lowerMime = String(mime_type || '').toLowerCase();
+    let format = null;
+    let resolvedMime = mime_type;
+    if (lowerName.endsWith('.pdf') || lowerMime.includes('pdf')) {
+      format = 'pdf';
+      resolvedMime = 'application/pdf';
+    } else if (lowerName.endsWith('.docx') || lowerName.endsWith('.doc') || lowerMime.includes('wordprocessingml') || lowerMime.includes('msword')) {
+      format = 'docx';
+      resolvedMime = lowerName.endsWith('.doc')
+        ? 'application/msword'
+        : 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+    } else {
+      return res.status(400).json({ error: 'Only PDF (.pdf) or Word (.docx / .doc) files are supported.' });
+    }
+
+    const cleanB64 = String(content_base64).replace(/^data:[^;]+;base64,/, '').trim();
+    const buf = Buffer.from(cleanB64, 'base64');
+    if (buf.length === 0) {
+      return res.status(400).json({ error: 'Uploaded file is empty.' });
+    }
+    if (buf.length > 12 * 1024 * 1024) {
+      return res.status(400).json({ error: 'File exceeds the 12 MB upload limit.' });
+    }
+
+    const safeFilename = path.basename(rawName).replace(/["\\/\r\n]/g, '_');
+
+    db.prepare(`
+      INSERT INTO rule_manual_files (team_id, division_key, format, filename, mime_type, size_bytes, content_base64, uploaded_by, uploaded_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
+      ON CONFLICT(team_id, division_key, format) DO UPDATE SET
+        filename = excluded.filename,
+        mime_type = excluded.mime_type,
+        size_bytes = excluded.size_bytes,
+        content_base64 = excluded.content_base64,
+        uploaded_by = excluded.uploaded_by,
+        uploaded_at = datetime('now')
+    `).run(req.user.team_id, divKey, format, safeFilename, resolvedMime, buf.length, cleanB64, req.user.name);
+
+    await syncCloudDb();
+    io.to(`team:${req.user.team_id}`).emit('team:updated');
+
+    const saved = db.prepare(`
+      SELECT id, team_id, division_key, format, filename, mime_type, size_bytes, uploaded_by, uploaded_at
+      FROM rule_manual_files
+      WHERE team_id = ? AND division_key = ? AND format = ?
+    `).get(req.user.team_id, divKey, format);
+
+    res.status(201).json(saved);
+  });
+
+  router.get('/rule-manual/official/download', (req, res) => {
+    const divKey = normalizeRuleTrackKey(req.query.division || req.user.division || 'junior');
+    const format = String(req.query.format || 'pdf').toLowerCase() === 'docx' ? 'docx' : 'pdf';
+    const inline = req.query.inline === '1' || req.query.inline === 'true';
+
+    const row = db.prepare(`
+      SELECT * FROM rule_manual_files
+      WHERE team_id = ? AND division_key = ? AND format = ?
+    `).get(req.user.team_id, divKey, format);
+
+    if (!row) {
+      return res.status(404).json({ error: `Official ${divKey} ${format.toUpperCase()} manual has not been uploaded by your Coach yet.` });
+    }
+
+    const buf = Buffer.from(row.content_base64, 'base64');
+    const safeFilename = String(row.filename || `UPCI_Official_${divKey}.${format}`).replace(/["\\/\r\n]/g, '_');
+    res.setHeader('Content-Type', row.mime_type || (format === 'pdf' ? 'application/pdf' : 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'));
+    res.setHeader('Content-Disposition', `${inline ? 'inline' : 'attachment'}; filename="${safeFilename}"`);
+    res.send(buf);
+  });
+
+  router.delete('/rule-manual/official/:id', requireRole('coach'), async (req, res) => {
+    const existing = db.prepare('SELECT id FROM rule_manual_files WHERE id = ? AND team_id = ?').get(req.params.id, req.user.team_id);
+    if (!existing) return res.status(404).json({ error: 'Official manual file not found.' });
+    db.prepare('DELETE FROM rule_manual_files WHERE id = ? AND team_id = ?').run(req.params.id, req.user.team_id);
+    await syncCloudDb();
+    io.to(`team:${req.user.team_id}`).emit('team:updated');
+    res.json({ ok: true });
   });
 
   router.get('/rule-manual/download', async (req, res) => {

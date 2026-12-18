@@ -537,6 +537,20 @@ function initSchema() {
       FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
       FOREIGN KEY (channel_id) REFERENCES channels(id) ON DELETE CASCADE
     );
+
+    CREATE TABLE IF NOT EXISTS rule_manual_files (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      team_id INTEGER NOT NULL DEFAULT 1,
+      division_key TEXT NOT NULL CHECK(division_key IN ('junior', 'senior')),
+      format TEXT NOT NULL CHECK(format IN ('pdf', 'docx')),
+      filename TEXT NOT NULL,
+      mime_type TEXT NOT NULL,
+      size_bytes INTEGER NOT NULL DEFAULT 0,
+      content_base64 TEXT NOT NULL,
+      uploaded_by TEXT NOT NULL,
+      uploaded_at TEXT DEFAULT (datetime('now')),
+      UNIQUE(team_id, division_key, format)
+    );
   `);
   if (!IS_CLOUD_SYNC) {
     try {
@@ -836,6 +850,7 @@ function seedDatabase(forceReset = false) {
   if (forceReset) {
     db.exec(`
       DELETE FROM auth_sessions;
+      DELETE FROM rule_manual_files;
       DELETE FROM channel_notification_prefs;
       DELETE FROM daily_assignments;
       DELETE FROM parent_quizzer_links;
@@ -1220,7 +1235,7 @@ function seedDatabase(forceReset = false) {
 
 function exportFullSnapshot() {
   const tables = [
-    'teams', 'users', 'parent_quizzer_links', 'verses', 'quizzer_progress', 'daily_assignments', 'verse_context_notes', 'division_presets',
+    'teams', 'rule_manual_files', 'users', 'parent_quizzer_links', 'verses', 'quizzer_progress', 'daily_assignments', 'verse_context_notes', 'division_presets',
     'matches', 'match_events', 'quoting_sessions', 'channels', 'channel_notification_prefs',
     'messages', 'tournaments', 'weekly_goals', 'notifications',
     'game_scores', 'verse_climb_progress'
@@ -1254,7 +1269,7 @@ function importFullSnapshot(snapshot) {
   writeAtomicBackupJson();
 
   const order = [
-    'division_presets', 'teams', 'users', 'parent_quizzer_links', 'verses', 'quizzer_progress', 'daily_assignments', 'verse_context_notes',
+    'division_presets', 'teams', 'rule_manual_files', 'users', 'parent_quizzer_links', 'verses', 'quizzer_progress', 'daily_assignments', 'verse_context_notes',
     'channels', 'channel_notification_prefs', 'messages', 'tournaments', 'weekly_goals',
     'matches', 'match_events', 'quoting_sessions', 'notifications',
     'game_scores', 'verse_climb_progress'

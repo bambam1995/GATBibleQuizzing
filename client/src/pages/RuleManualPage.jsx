@@ -7,10 +7,21 @@ import {
   Save,
   BookOpen,
   Scale,
-  CheckCircle2
+  CheckCircle2,
+  Upload,
+  Trash2,
+  ExternalLink,
+  ShieldCheck
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
-import { apiFetch, downloadWithAuth } from '../utils/api';
+import { apiFetch, downloadWithAuth, getAuthToken } from '../utils/api';
+
+function formatBytes(bytes) {
+  const n = Number(bytes) || 0;
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(2)} MB`;
+}
 
 const DIVISION_TABS = [
   { id: 'beginner', label: 'Beginner (Junior Div.)', badge: 'Junior Division' },
@@ -45,6 +56,7 @@ export default function RuleManualPage() {
   const [expanded, setExpanded] = useState({});
   const [notesDraft, setNotesDraft] = useState('');
   const [savingNotes, setSavingNotes] = useState(false);
+  const [uploadingTrack, setUploadingTrack] = useState(null); // 'junior' | 'senior' | null
 
   const loadManual = async (divKey) => {
     setLoading(true);
@@ -67,10 +79,67 @@ export default function RuleManualPage() {
     downloadWithAuth(`/api/rule-manual/download?division=${encodeURIComponent(division)}&format=${format}`);
     addToast({
       type: 'success',
-      title: `Downloading ${format.toUpperCase()} Rule Manual`,
-      body: `${manual?.shortLabel || division} UPCI Rule Manual (${format.toUpperCase()})`,
+      title: `Downloading Cheat Sheet (${format.toUpperCase()})`,
+      body: `${manual?.shortLabel || division} Quick-Reference Cheat Sheet`,
       duration: 3500
     });
+  };
+
+  const handleDownloadOfficial = (divKey, format, inline = false) => {
+    const token = getAuthToken();
+    const url = `/api/rule-manual/official/download?division=${encodeURIComponent(divKey)}&format=${format}${inline ? '&inline=1' : ''}${token ? `&token=${encodeURIComponent(token)}` : ''}`;
+    if (inline) {
+      window.open(url, '_blank', 'noopener,noreferrer');
+    } else {
+      window.location.href = url;
+    }
+  };
+
+  const handleUploadOfficialFile = async (divKey, file) => {
+    if (!file) return;
+    if (file.size > 12 * 1024 * 1024) {
+      addToast({ type: 'error', title: 'File Too Large', body: 'Official rulebook upload limit is 12 MB.' });
+      return;
+    }
+    setUploadingTrack(divKey);
+    try {
+      const dataUrl = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result);
+        reader.onerror = () => reject(new Error('Could not read selected file.'));
+        reader.readAsDataURL(file);
+      });
+      await apiFetch('/api/rule-manual/official', {
+        method: 'POST',
+        body: JSON.stringify({
+          division_key: divKey,
+          filename: file.name,
+          mime_type: file.type,
+          content_base64: dataUrl
+        })
+      });
+      await loadManual(division);
+      addToast({
+        type: 'success',
+        title: 'Official UPCI Rulebook Uploaded!',
+        body: `${file.name} is now available for your entire team to download.`
+      });
+    } catch (err) {
+      addToast({ type: 'error', title: 'Upload Failed', body: err.message });
+    } finally {
+      setUploadingTrack(null);
+    }
+  };
+
+  const handleDeleteOfficial = async (fileObj) => {
+    if (!window.confirm(`Remove uploaded official manual "${fileObj.filename}"?`)) return;
+    try {
+      await apiFetch(`/api/rule-manual/official/${fileObj.id}`, { method: 'DELETE' });
+      await loadManual(division);
+      addToast({ type: 'info', title: 'Removed Official File', body: fileObj.filename });
+    } catch (err) {
+      addToast({ type: 'error', title: 'Delete Failed', body: err.message });
+    }
   };
 
   const handleSaveNotes = async (e) => {
@@ -150,7 +219,7 @@ export default function RuleManualPage() {
               onClick={() => handleDownload('pdf')}
               className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-xs font-extrabold text-white shadow-lg shadow-rose-500/20 transition"
             >
-              <Download className="w-4 h-4" /> Download PDF
+              <Download className="w-4 h-4" /> Cheat Sheet PDF
             </button>
             <button
               type="button"
@@ -158,7 +227,7 @@ export default function RuleManualPage() {
               onClick={() => handleDownload('docx')}
               className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-sky-600 hover:bg-sky-500 disabled:opacity-50 text-xs font-extrabold text-white shadow-lg shadow-sky-500/20 transition"
             >
-              <FileText className="w-4 h-4" /> Download Word (.docx)
+              <FileText className="w-4 h-4" /> Cheat Sheet Word (.docx)
             </button>
           </div>
         </div>
@@ -195,6 +264,159 @@ export default function RuleManualPage() {
       ) : (
         manual && (
           <>
+            {/* Official Uploaded UPCI Rulebooks Card (Exact PDF / Word Manuals) */}
+            {(() => {
+              const officialFiles = manual.officialFiles || [];
+              const tracksToShow = manual.isAll
+                ? ['junior', 'senior']
+                : manual.isSeniorTrack
+                ? ['senior']
+                : ['junior'];
+
+              return (
+                <div className="rounded-2xl bg-[#111827] border border-indigo-500/35 p-5 space-y-4">
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div>
+                      <h3 className="text-sm font-extrabold text-white flex items-center gap-2">
+                        <ShieldCheck className="w-4 h-4 text-emerald-400" />
+                        Official UPCI Rulebooks (Exact Manuals)
+                      </h3>
+                      <p className="text-xs text-slate-400 mt-0.5">
+                        UPCI&apos;s copyrighted official Junior &amp; Senior Rulebooks are distributed through Pentecostal Publishing House (PPH) and official UPCI ministries. Coaches can upload your team&apos;s official PDF or Word copy below so every parent and quizzer can read and download it here.
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 text-[11px] font-bold">
+                      <a
+                        href="https://pentecostalpublishing.com"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-indigo-300"
+                      >
+                        PPH Store <ExternalLink className="w-3 h-3" />
+                      </a>
+                      <a
+                        href="https://www.najbq.com"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-emerald-300"
+                      >
+                        NAJBQ (Junior) <ExternalLink className="w-3 h-3" />
+                      </a>
+                      <a
+                        href="https://seniorbiblequizzing.com"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-violet-300"
+                      >
+                        UPCI SBQ (Senior) <ExternalLink className="w-3 h-3" />
+                      </a>
+                    </div>
+                  </div>
+
+                  <div className={`grid grid-cols-1 ${tracksToShow.length > 1 ? 'md:grid-cols-2' : ''} gap-3`}>
+                    {tracksToShow.map((trackKey) => {
+                      const filesForTrack = officialFiles.filter((f) => f.division_key === trackKey);
+                      const isJr = trackKey === 'junior';
+                      const trackTitle = isJr
+                        ? 'Junior Division Official Manual (Beginner / Junior)'
+                        : 'Senior Division Official Manual (Intermediate / Experienced)';
+
+                      return (
+                        <div
+                          key={trackKey}
+                          className="rounded-xl bg-[#0b0f19] border border-slate-800 p-4 space-y-3"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span
+                              className={`text-xs font-extrabold ${
+                                isJr ? 'text-emerald-300' : 'text-violet-300'
+                              }`}
+                            >
+                              {trackTitle}
+                            </span>
+
+                            {currentUser?.role === 'coach' && (
+                              <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-[11px] font-bold text-white cursor-pointer">
+                                <Upload className="w-3.5 h-3.5" />
+                                {uploadingTrack === trackKey ? 'Uploading...' : 'Upload PDF / Word'}
+                                <input
+                                  type="file"
+                                  accept=".pdf,.doc,.docx,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                                  disabled={uploadingTrack === trackKey}
+                                  onChange={(e) => {
+                                    const f = e.target.files?.[0];
+                                    e.target.value = '';
+                                    if (f) handleUploadOfficialFile(trackKey, f);
+                                  }}
+                                  className="hidden"
+                                />
+                              </label>
+                            )}
+                          </div>
+
+                          {filesForTrack.length === 0 ? (
+                            <div className="rounded-lg bg-slate-900/70 border border-dashed border-slate-800 p-3 text-[11px] text-slate-400">
+                              {currentUser?.role === 'coach'
+                                ? 'No official UPCI rulebook uploaded yet. Click "Upload PDF / Word" above to share your official PPH/UPCI rulebook with your team.'
+                                : 'Official UPCI rulebook file has not been uploaded by your Coach yet — use the Cheat Sheet buttons above or check the official UPCI links.'}
+                            </div>
+                          ) : (
+                            <div className="space-y-2">
+                              {filesForTrack.map((f) => (
+                                <div
+                                  key={f.id}
+                                  className="rounded-lg bg-slate-900/90 border border-slate-800 p-3 flex flex-wrap items-center justify-between gap-2"
+                                >
+                                  <div className="min-w-0">
+                                    <div className="text-xs font-bold text-white truncate">{f.filename}</div>
+                                    <div className="text-[10px] text-slate-400">
+                                      {f.format.toUpperCase()} • {formatBytes(f.size_bytes)} • Uploaded by {f.uploaded_by}
+                                    </div>
+                                  </div>
+                                  <div className="flex items-center gap-1.5 shrink-0">
+                                    {f.format === 'pdf' && (
+                                      <button
+                                        type="button"
+                                        onClick={() => handleDownloadOfficial(trackKey, f.format, true)}
+                                        className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] font-bold text-slate-200"
+                                      >
+                                        View
+                                      </button>
+                                    )}
+                                    <button
+                                      type="button"
+                                      onClick={() => handleDownloadOfficial(trackKey, f.format, false)}
+                                      className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-bold text-white ${
+                                        f.format === 'pdf'
+                                          ? 'bg-rose-600 hover:bg-rose-500'
+                                          : 'bg-sky-600 hover:bg-sky-500'
+                                      }`}
+                                    >
+                                      <Download className="w-3 h-3" /> Download
+                                    </button>
+                                    {currentUser?.role === 'coach' && (
+                                      <button
+                                        type="button"
+                                        onClick={() => handleDeleteOfficial(f)}
+                                        className="p-1.5 rounded-lg bg-slate-800 hover:bg-rose-500/20 text-slate-400 hover:text-rose-400"
+                                        title="Remove file"
+                                      >
+                                        <Trash2 className="w-3.5 h-3.5" />
+                                      </button>
+                                    )}
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              );
+            })()}
+
             {/* Quick Reference Table */}
             <div className="rounded-2xl bg-[#111827] border border-slate-800 p-5 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
