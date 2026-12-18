@@ -35,23 +35,78 @@ if (IS_CLOUD_SYNC) {
 
 let rawDb;
 let useLibsql = false;
-if (IS_CLOUD_SYNC) {
-  const LibsqlDatabase = require('libsql');
-  rawDb = new LibsqlDatabase(DB_PATH, {
-    syncUrl: TURSO_DATABASE_URL,
-    authToken: TURSO_AUTH_TOKEN,
-    syncPeriod: SYNC_PERIOD_SEC,
-    readYourWrites: true
-  });
-  useLibsql = true;
-} else {
+let connectionEpoch = 0;
+let txDepth = 0;
+
+function openRawDb() {
+  if (IS_CLOUD_SYNC) {
+    const LibsqlDatabase = require('libsql');
+    useLibsql = true;
+    return new LibsqlDatabase(DB_PATH, {
+      syncUrl: TURSO_DATABASE_URL,
+      authToken: TURSO_AUTH_TOKEN,
+      syncPeriod: 0,
+      readYourWrites: true
+    });
+  }
   try {
     const LibsqlDatabase = require('libsql');
-    rawDb = new LibsqlDatabase(DB_PATH);
     useLibsql = true;
+    return new LibsqlDatabase(DB_PATH);
   } catch (err) {
+    useLibsql = false;
     const Database = require('better-sqlite3');
-    rawDb = new Database(DB_PATH);
+    return new Database(DB_PATH);
+  }
+}
+
+rawDb = openRawDb();
+
+function isDeadStreamError(err) {
+  const msg = String(err?.message || err || '');
+  return (
+    /stream not found/i.test(msg) ||
+    /cannot commit - no transaction is active/i.test(msg) ||
+    /Hrana\(.*(404|closed|expired|reset|broken|eof|timeout|connection)/i.test(msg)
+  );
+}
+
+function reconnectCloudDb() {
+  if (!IS_CLOUD_SYNC) return;
+  try {
+    if (rawDb && typeof rawDb.close === 'function') {
+      rawDb.close();
+    }
+  } catch (_) {}
+  rawDb = openRawDb();
+  connectionEpoch += 1;
+  try {
+    if (typeof rawDb.sync === 'function') {
+      const res = rawDb.sync();
+      if (!res || typeof res.then !== 'function') {
+        lastSyncedAt = new Date().toISOString();
+        lastSyncError = null;
+      }
+    }
+  } catch (err) {
+    lastSyncError = err.message;
+    console.warn('⚠️ Cloud DB sync after reconnect warning:', err.message);
+  }
+  try {
+    rawDb.exec('PRAGMA foreign_keys = ON;');
+  } catch (_) {}
+}
+
+function withAutoReconnect(fn) {
+  try {
+    return fn();
+  } catch (err) {
+    if (IS_CLOUD_SYNC && txDepth === 0 && isDeadStreamError(err)) {
+      console.warn('🔄 Reconnecting expired Turso Hrana stream:', err.message);
+      reconnectCloudDb();
+      return fn();
+    }
+    throw err;
   }
 }
 
@@ -69,63 +124,92 @@ function stripMetadata(row) {
 const db = useLibsql
   ? {
       exec(sql) {
-        return rawDb.exec(sql);
+        return withAutoReconnect(() => rawDb.exec(sql));
       },
       pragma(source, options) {
         try {
-          if (typeof rawDb.pragma === 'function') {
-            return rawDb.pragma(source, options);
-          }
-          const rows = rawDb.prepare(`PRAGMA ${source}`).all();
-          return options && options.simple ? (rows[0] ? Object.values(rows[0])[0] : undefined) : rows;
+          return withAutoReconnect(() => {
+            if (typeof rawDb.pragma === 'function') {
+              return rawDb.pragma(source, options);
+            }
+            const rows = rawDb.prepare(`PRAGMA ${source}`).all();
+            return options && options.simple ? (rows[0] ? Object.values(rows[0])[0] : undefined) : rows;
+          });
         } catch (err) {
           if (/journal_mode/i.test(source)) return [];
           throw err;
         }
       },
       prepare(sql) {
-        const stmt = rawDb.prepare(sql);
+        let localEpoch = connectionEpoch;
+        let pluckFlag;
+        let rawFlag;
+        let stmt = withAutoReconnect(() => {
+          localEpoch = connectionEpoch;
+          return rawDb.prepare(sql);
+        });
+
+        const getFreshStmt = () => {
+          if (localEpoch !== connectionEpoch || !stmt) {
+            stmt = rawDb.prepare(sql);
+            if (pluckFlag !== undefined) stmt.pluck(pluckFlag);
+            if (rawFlag !== undefined) stmt.raw(rawFlag);
+            localEpoch = connectionEpoch;
+          }
+          return stmt;
+        };
+
         return {
           run(...args) {
-            const res = stmt.run(...normalizeArgs(args));
-            if (res && typeof res.lastInsertRowid === 'bigint') {
-              res.lastInsertRowid = Number(res.lastInsertRowid);
-            }
-            return res;
+            return withAutoReconnect(() => {
+              const res = getFreshStmt().run(...normalizeArgs(args));
+              if (res && typeof res.lastInsertRowid === 'bigint') {
+                res.lastInsertRowid = Number(res.lastInsertRowid);
+              }
+              return res;
+            });
           },
           get(...args) {
-            return stripMetadata(stmt.get(...normalizeArgs(args)));
+            return withAutoReconnect(() => stripMetadata(getFreshStmt().get(...normalizeArgs(args))));
           },
           all(...args) {
-            return stmt.all(...normalizeArgs(args)).map(stripMetadata);
+            return withAutoReconnect(() => getFreshStmt().all(...normalizeArgs(args)).map(stripMetadata));
           },
           iterate(...args) {
-            return stmt.iterate(...normalizeArgs(args));
+            return withAutoReconnect(() => getFreshStmt().iterate(...normalizeArgs(args)));
           },
           pluck(toggle) {
-            stmt.pluck(toggle);
+            pluckFlag = toggle ?? true;
+            stmt.pluck(pluckFlag);
             return this;
           },
           raw(toggle) {
-            stmt.raw(toggle);
+            rawFlag = toggle ?? true;
+            stmt.raw(rawFlag);
             return this;
           }
         };
       },
       transaction(fn) {
-        return (...args) => {
-          rawDb.exec('BEGIN');
+        const execTx = (...args) => {
+          txDepth += 1;
           try {
-            const result = fn(...args);
-            rawDb.exec('COMMIT');
-            return result;
-          } catch (err) {
+            rawDb.exec('BEGIN');
             try {
-              rawDb.exec('ROLLBACK');
-            } catch (_) {}
-            throw err;
+              const result = fn(...args);
+              rawDb.exec('COMMIT');
+              return result;
+            } catch (err) {
+              try {
+                rawDb.exec('ROLLBACK');
+              } catch (_) {}
+              throw err;
+            }
+          } finally {
+            txDepth -= 1;
           }
         };
+        return (...args) => withAutoReconnect(() => execTx(...args));
       },
       close() {
         if (typeof rawDb.close === 'function') rawDb.close();
@@ -137,15 +221,29 @@ async function syncCloudDb() {
   if (!IS_CLOUD_SYNC || typeof rawDb.sync !== 'function') {
     return { ok: true, mode: 'local-sqlite', lastSyncedAt: null };
   }
-  try {
+  const runSync = async () => {
     const res = rawDb.sync();
     if (res && typeof res.then === 'function') {
       await res;
     }
+  };
+  try {
+    await runSync();
     lastSyncedAt = new Date().toISOString();
     lastSyncError = null;
     return { ok: true, mode: 'turso-cloud', lastSyncedAt };
   } catch (err) {
+    if (isDeadStreamError(err)) {
+      try {
+        console.warn('🔄 Reconnecting expired Turso Hrana stream during sync:', err.message);
+        reconnectCloudDb();
+        lastSyncedAt = new Date().toISOString();
+        lastSyncError = null;
+        return { ok: true, mode: 'turso-cloud', lastSyncedAt };
+      } catch (retryErr) {
+        err = retryErr;
+      }
+    }
     lastSyncError = err.message;
     console.error('⚠️ Cloud DB sync failed:', err.message);
     return { ok: false, mode: 'turso-cloud', error: err.message, lastSyncedAt };
@@ -1137,5 +1235,7 @@ module.exports = {
   writeAtomicBackupJson,
   generateTeamCode,
   createDefaultTeamChannels,
-  migrateGameScoresConstraint
+  migrateGameScoresConstraint,
+  isDeadStreamError,
+  reconnectCloudDb
 };

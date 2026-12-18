@@ -76,6 +76,12 @@ app.get('/api/health', (req, res) => {
 // REST API
 app.use('/api', createApiRouter(io, getNetworkInfo, PORT));
 
+app.use('/api', (err, req, res, next) => {
+  console.error('⚠️ API Error:', err?.message || err);
+  if (res.headersSent) return next(err);
+  res.status(err?.status || 500).json({ error: err?.message || 'Internal server error' });
+});
+
 // Socket.io Real-Time Auth & Rooms (Multi-Team & Multi-Kid Parent Scoped)
 io.use((socket, next) => {
   const token = socket.handshake.auth?.token;
