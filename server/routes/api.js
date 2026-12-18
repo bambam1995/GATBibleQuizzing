@@ -13,7 +13,8 @@ const {
   importFullSnapshot,
   writeAtomicBackupJson,
   generateTeamCode,
-  createDefaultTeamChannels
+  createDefaultTeamChannels,
+  syncNtxUpci2027ForTeam
 } = require('../db');
 const {
   getOfficialSeasonsSummary,
@@ -259,6 +260,7 @@ function createApiRouter(io, getNetworkInfo, port) {
       `).run(teamId, String(name).trim(), cleanUsername, hash, salt, validDivs[validDivs.length - 1]).lastInsertRowid;
 
       createDefaultTeamChannels(teamId, coachId, String(name).trim(), String(teamName).trim());
+      syncNtxUpci2027ForTeam(db, teamId, { replaceLegacy: false });
 
       db.prepare(`
         INSERT INTO auth_sessions (token, user_id, expires_at)
@@ -3078,6 +3080,15 @@ function createApiRouter(io, getNetworkInfo, port) {
     res.json({ ok: true });
   });
 
+  router.post('/tournaments/sync-ntx-2027', requireRole('coach'), (req, res) => {
+    const result = syncNtxUpci2027ForTeam(db, req.user.team_id, { replaceLegacy: true });
+    io.to(`team:${req.user.team_id}`).emit('tournaments:updated');
+    const tournaments = db
+      .prepare('SELECT * FROM tournaments WHERE team_id = ? ORDER BY date ASC')
+      .all(req.user.team_id);
+    res.json({ ...result, tournaments });
+  });
+
   // =========================================================================
   // DIVISION-BASED DAILY ASSIGNMENTS & 80% BY FIRST TOURNAMENT PACING
   // =========================================================================
@@ -3119,9 +3130,21 @@ function createApiRouter(io, getNetworkInfo, port) {
       reference: `${v.book} ${v.chapter}:${v.verse}`
     }));
 
+    const allTeamTournaments = db
+      .prepare('SELECT * FROM tournaments WHERE team_id = ? ORDER BY date ASC')
+      .all(teamId);
+    const quizDivLower = String(quizzerRow.division || '').trim().toLowerCase();
+    const matchesQuizzerDivision = (t) => {
+      const divs = String(t.divisions || '').toLowerCase();
+      if (!quizDivLower || !divs || divs.includes('all')) return true;
+      return divs.includes(quizDivLower);
+    };
+    const upcomingTeamTournaments = allTeamTournaments.filter((t) => t.date >= todayStr);
     const firstTournament =
-      db.prepare("SELECT * FROM tournaments WHERE team_id = ? AND date >= date('now') ORDER BY date ASC LIMIT 1").get(teamId) ||
-      db.prepare('SELECT * FROM tournaments WHERE team_id = ? ORDER BY date ASC LIMIT 1').get(teamId) ||
+      upcomingTeamTournaments.find(matchesQuizzerDivision) ||
+      upcomingTeamTournaments[0] ||
+      allTeamTournaments.find(matchesQuizzerDivision) ||
+      allTeamTournaments[0] ||
       null;
 
     const totalDivisionVerses = divisionVerses.length;

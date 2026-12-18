@@ -2,6 +2,7 @@ const path = require('path');
 const fs = require('fs');
 const { computeUniqueWordsMap } = require('./uniqueWords');
 const { hashPassword } = require('./auth');
+const { syncNtxUpci2027ForTeam } = require('./ntxCalendar');
 
 const DATA_DIR = process.env.DATA_DIR
   ? path.resolve(process.env.DATA_DIR)
@@ -578,6 +579,28 @@ function initSchema() {
   migrateSeniorSubDivisionToExperienced();
   migrateJuniorPresetsTo2027Upci();
   migrateSeniorPresetsTo2027Upci();
+  migrateNtxUpci2027Tournaments();
+}
+
+function migrateNtxUpci2027Tournaments(targetDb = db) {
+  try {
+    const flag = targetDb.prepare("SELECT value FROM app_config WHERE key = 'ntx_upci_2027_tournaments_v1'").get();
+    if (flag && flag.value === '1') return;
+  } catch (_) {}
+
+  try {
+    const teams = targetDb.prepare('SELECT id FROM teams').all();
+    for (const t of teams) {
+      syncNtxUpci2027ForTeam(targetDb, t.id, { replaceLegacy: true });
+    }
+    targetDb.prepare(`
+      INSERT INTO app_config (key, value, updated_at)
+      VALUES ('ntx_upci_2027_tournaments_v1', '1', datetime('now'))
+      ON CONFLICT(key) DO UPDATE SET value = '1', updated_at = datetime('now')
+    `).run();
+  } catch (err) {
+    console.warn('⚠️ NTX UPCI 2027 tournament migration warning:', err.message);
+  }
 }
 
 function migrateJuniorPresetsTo2027Upci(targetDb = db) {
@@ -1226,51 +1249,9 @@ function seedDatabase(forceReset = false) {
     1, '-1 hour'
   );
 
-  // 6. Seed Tournaments
-  const insertTourney = db.prepare(`
-    INSERT INTO tournaments (name, date, location, divisions, material_coverage, arrival_time, notes, packing_list)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-  `);
-  insertTourney.run(
-    'Season Kickoff Invitational',
-    '2027-01-16',
-    'First Pentecostal Church — Fellowship Hall',
-    'Beginner, Junior, Intermediate, Experienced',
-    'Acts Chapters 1–2',
-    '8:00 AM (Check-in 8:15 AM)',
-    'Great warm-up tournament! Coaches meeting at 8:30 AM sharp.',
-    'Study Bible / Quote Sheet, Team Polo, Water Bottle, Highlighter, Jacket'
-  );
-  insertTourney.run(
-    'District Extravaganza',
-    '2027-02-20',
-    'Landmark Tabernacle — Main Sanctuary',
-    'Beginner, Junior, Intermediate, Experienced',
-    'Acts Chapters 1–4',
-    '7:30 AM (Bus departs church 6:45 AM)',
-    'Full district qualifier. Lunch concessions available on site ($8 meal deal).',
-    'Team Jersey, Extra Pens, Lunch Money, Snacks, Phone Charger'
-  );
-  insertTourney.run(
-    'South Central Regional Tournament',
-    '2027-04-10',
-    'Gateway Apostolic Center — Convention Wing',
-    'Junior, Intermediate, Experienced',
-    'Acts Chapters 1–8',
-    '7:45 AM (Hotel breakfast 6:45 AM)',
-    'Overnight stay Friday night at Hampton Inn (Group Code: UPCIQZ).',
-    'Overnight Bag, Team Shirt + Dress Attire, Printed Unique Words Sheet, Snacks'
-  );
-  insertTourney.run(
-    'UPCI National Bible Quizzing Finals',
-    '2027-07-12',
-    'Tulsa Convention Center — Arena B',
-    'Junior, Intermediate, Experienced',
-    'Full Season Material (Acts 1–14)',
-    '8:00 AM Opening Ceremony',
-    'Week-long national finals! Check-in Sunday afternoon 2:00–5:00 PM.',
-    'Full Week Luggage, Official Team Uniforms, Backup Buzzer Batteries, Study Cards'
-  );
+  // 6. Seed Official 2027 North Texas District UPCI Bible Quizzing Tournaments
+  syncNtxUpci2027ForTeam(db, 1, { replaceLegacy: false });
+  setAppConfig('ntx_upci_2027_tournaments_v1', '1');
 
   // 7. Seed Weekly Study Goals
   const insertGoal = db.prepare(
@@ -1470,6 +1451,7 @@ module.exports = {
   migrateDivisionPresetsToJuniorSenior,
   migrateSeniorSubDivisionToExperienced,
   migrateJuniorPresetsTo2027Upci,
+  syncNtxUpci2027ForTeam,
   isDeadStreamError,
   reconnectCloudDb
 };

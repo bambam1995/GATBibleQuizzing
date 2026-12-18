@@ -1,7 +1,40 @@
-import React, { useEffect, useState, useCallback } from 'react';
-import { Calendar, MapPin, Clock, BookOpen, Backpack, Plus, Pencil, Trash2, X } from 'lucide-react';
+import React, { useEffect, useState, useCallback, useMemo } from 'react';
+import {
+  Calendar,
+  MapPin,
+  Clock,
+  BookOpen,
+  Backpack,
+  Plus,
+  Pencil,
+  Trash2,
+  X,
+  RefreshCw,
+  ExternalLink
+} from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { apiFetch } from '../utils/api';
+
+function getTournamentSection(divisionsText) {
+  const d = String(divisionsText || '').toLowerCase();
+  const isJbq = d.includes('beginner') || d.includes('junior');
+  const isSbq = d.includes('intermediate') || d.includes('experienced');
+  if (isJbq && isSbq) return 'both';
+  if (isJbq) return 'jbq';
+  if (isSbq) return 'sbq';
+  return 'both';
+}
+
+function formatDisplayDate(isoDate) {
+  if (!isoDate || !/^\d{4}-\d{2}-\d{2}$/.test(isoDate)) return isoDate;
+  const [y, m, d] = isoDate.split('-').map(Number);
+  return new Date(Date.UTC(y, m - 1, d)).toLocaleDateString('en-US', {
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+    timeZone: 'UTC'
+  });
+}
 
 const EMPTY_FORM = {
   name: '',
@@ -17,6 +50,8 @@ const EMPTY_FORM = {
 export default function SchedulePage() {
   const { currentUser, socket, addToast } = useApp();
   const [tournaments, setTournaments] = useState([]);
+  const [divisionFilter, setDivisionFilter] = useState('all'); // 'all' | 'jbq' | 'sbq'
+  const [syncing, setSyncing] = useState(false);
   const [modalOpen, setModalOpen] = useState(false);
   const [editingId, setEditingId] = useState(null);
   const [form, setForm] = useState(EMPTY_FORM);
@@ -87,46 +122,180 @@ export default function SchedulePage() {
     loadTournaments();
   };
 
+  const handleSyncNtx = async () => {
+    setSyncing(true);
+    try {
+      const res = await apiFetch('/api/tournaments/sync-ntx-2027', { method: 'POST' });
+      if (Array.isArray(res?.tournaments)) {
+        setTournaments(res.tournaments);
+      } else {
+        await loadTournaments();
+      }
+      if (res?.inserted > 0) {
+        addToast({
+          type: 'success',
+          title: 'NTX UPCI 2027 Calendar Synced',
+          body: `Added ${res.inserted} official event${res.inserted === 1 ? '' : 's'}${res.removedLegacy ? ` (replaced ${res.removedLegacy} placeholder${res.removedLegacy === 1 ? '' : 's'})` : ''}.`
+        });
+      } else {
+        addToast({
+          type: 'info',
+          title: 'Schedule Up to Date',
+          body: 'All 14 official North Texas District UPCI 2027 events are already on your schedule.'
+        });
+      }
+    } catch (err) {
+      addToast({ type: 'error', title: 'Sync Failed', body: err.message });
+    } finally {
+      setSyncing(false);
+    }
+  };
+
+  const counts = useMemo(() => {
+    let jbq = 0;
+    let sbq = 0;
+    for (const t of tournaments) {
+      const sec = getTournamentSection(t.divisions);
+      if (sec === 'jbq' || sec === 'both') jbq += 1;
+      if (sec === 'sbq' || sec === 'both') sbq += 1;
+    }
+    return { all: tournaments.length, jbq, sbq };
+  }, [tournaments]);
+
+  const filteredTournaments = useMemo(() => {
+    if (divisionFilter === 'all') return tournaments;
+    return tournaments.filter((t) => {
+      const sec = getTournamentSection(t.divisions);
+      return sec === divisionFilter || sec === 'both';
+    });
+  }, [tournaments, divisionFilter]);
+
   return (
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
           <h2 className="text-2xl font-extrabold text-white">UPCI Tournament Schedule</h2>
           <p className="text-xs text-slate-400 mt-0.5">
-            Dates, locations, material coverage, arrival times, and packing lists for the season.
+            Dates, locations, material coverage, arrival times, and packing lists for the 2027 season.
           </p>
         </div>
 
         {currentUser.role === 'coach' && (
-          <button
-            onClick={openAdd}
-            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-xs font-bold text-white shadow-lg shadow-indigo-500/20"
-          >
-            <Plus className="w-4 h-4" /> Add Tournament
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={handleSyncNtx}
+              disabled={syncing}
+              className="inline-flex items-center gap-2 px-3.5 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-50 border border-slate-700 text-xs font-bold text-slate-200"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
+              {syncing ? 'Syncing...' : 'Sync NTX UPCI 2027'}
+            </button>
+            <button
+              onClick={openAdd}
+              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-xs font-bold text-white shadow-lg shadow-indigo-500/20"
+            >
+              <Plus className="w-4 h-4" /> Add Tournament
+            </button>
+          </div>
         )}
       </div>
 
-      <div className="space-y-4">
-        {tournaments.map((t, idx) => (
-          <div
-            key={t.id}
-            className="rounded-2xl bg-[#111827] border border-slate-800 hover:border-slate-700 p-5 transition relative overflow-hidden"
+      {/* North Texas District UPCI Calendar Info Strip */}
+      <div className="rounded-2xl bg-[#0f172a] border border-slate-800 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+        <div className="text-slate-300">
+          <span className="font-bold text-white">North Texas District UPCI — 2027 Psalms Season</span>
+          <span className="mx-2 text-slate-600">•</span>
+          <span>NTX SBQ Coordinator: Tim &amp; Marla Jacobs (</span>
+          <a
+            href="mailto:brotmj@gmail.com"
+            className="text-sky-400 hover:text-sky-300 underline"
           >
-            <div className="absolute left-0 top-0 bottom-0 w-1.5 bg-gradient-to-b from-indigo-500 to-sky-500" />
-            <div className="pl-3 space-y-3">
-              <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2">
-                <div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="px-2.5 py-0.5 rounded-full bg-indigo-500/20 border border-indigo-500/40 text-indigo-300 text-[11px] font-bold">
-                      Event #{idx + 1}
-                    </span>
-                    <span className="text-xs font-bold text-sky-300 flex items-center gap-1">
-                      <Calendar className="w-3.5 h-3.5" /> {t.date}
-                    </span>
-                  </div>
-                  <h3 className="text-lg sm:text-xl font-extrabold text-white mt-1.5">{t.name}</h3>
-                </div>
+            brotmj@gmail.com
+          </a>
+          <span>)</span>
+        </div>
+        <a
+          href="https://ntxupci.weebly.com/calendar.html"
+          target="_blank"
+          rel="noopener noreferrer"
+          className="inline-flex items-center gap-1.5 text-indigo-300 hover:text-indigo-200 font-bold shrink-0"
+        >
+          Official NTX UPCI Calendar <ExternalLink className="w-3.5 h-3.5" />
+        </a>
+      </div>
+
+      {/* Division Filter Tabs */}
+      <div className="flex flex-wrap items-center gap-2">
+        {[
+          { id: 'all', label: `All (${counts.all})` },
+          { id: 'jbq', label: `Junior / Beginner (JBQ) (${counts.jbq})` },
+          { id: 'sbq', label: `Senior / Interm. & Exp. (SBQ) (${counts.sbq})` }
+        ].map((tab) => (
+          <button
+            key={tab.id}
+            type="button"
+            onClick={() => setDivisionFilter(tab.id)}
+            className={`px-3.5 py-2 rounded-xl text-xs font-bold border transition ${
+              divisionFilter === tab.id
+                ? tab.id === 'jbq'
+                  ? 'bg-emerald-500/20 border-emerald-500/50 text-emerald-300'
+                  : tab.id === 'sbq'
+                  ? 'bg-indigo-500/20 border-indigo-500/50 text-indigo-300'
+                  : 'bg-sky-500/20 border-sky-500/50 text-sky-300'
+                : 'bg-[#111827] border-slate-800 text-slate-400 hover:text-white hover:border-slate-700'
+            }`}
+          >
+            {tab.label}
+          </button>
+        ))}
+      </div>
+
+      <div className="space-y-4">
+        {filteredTournaments.length === 0 ? (
+          <div className="rounded-2xl bg-[#111827] border border-slate-800 p-8 text-center text-xs text-slate-500">
+            No tournaments match this filter yet.
+          </div>
+        ) : (
+          filteredTournaments.map((t, idx) => {
+            const section = getTournamentSection(t.divisions);
+            return (
+              <div
+                key={t.id}
+                className="rounded-2xl bg-[#111827] border border-slate-800 hover:border-slate-700 p-5 transition relative overflow-hidden"
+              >
+                <div
+                  className={`absolute left-0 top-0 bottom-0 w-1.5 ${
+                    section === 'jbq'
+                      ? 'bg-gradient-to-b from-emerald-500 to-teal-500'
+                      : section === 'sbq'
+                      ? 'bg-gradient-to-b from-indigo-500 to-violet-500'
+                      : 'bg-gradient-to-b from-indigo-500 to-sky-500'
+                  }`}
+                />
+                <div className="pl-3 space-y-3">
+                  <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2">
+                    <div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="px-2.5 py-0.5 rounded-full bg-indigo-500/20 border border-indigo-500/40 text-indigo-300 text-[11px] font-bold">
+                          Event #{idx + 1}
+                        </span>
+                        {section === 'jbq' && (
+                          <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 text-[10px] font-extrabold uppercase">
+                            JBQ
+                          </span>
+                        )}
+                        {section === 'sbq' && (
+                          <span className="px-2 py-0.5 rounded-full bg-indigo-500/20 border border-indigo-500/40 text-indigo-300 text-[10px] font-extrabold uppercase">
+                            SBQ
+                          </span>
+                        )}
+                        <span className="text-xs font-bold text-sky-300 flex items-center gap-1">
+                          <Calendar className="w-3.5 h-3.5" /> {formatDisplayDate(t.date)}
+                        </span>
+                      </div>
+                      <h3 className="text-lg sm:text-xl font-extrabold text-white mt-1.5">{t.name}</h3>
+                    </div>
 
                 {currentUser.role === 'coach' && (
                   <div className="flex items-center gap-1.5">
@@ -183,18 +352,20 @@ export default function SchedulePage() {
                 </div>
               )}
 
-              {t.packing_list && (
-                <div className="flex items-start gap-2 text-xs text-slate-300">
-                  <Backpack className="w-4 h-4 text-sky-400 shrink-0 mt-0.5" />
-                  <div>
-                    <span className="font-bold text-slate-200 mr-1.5">Packing List:</span>
-                    {t.packing_list}
-                  </div>
+                  {t.packing_list && (
+                    <div className="flex items-start gap-2 text-xs text-slate-300">
+                      <Backpack className="w-4 h-4 text-sky-400 shrink-0 mt-0.5" />
+                      <div>
+                        <span className="font-bold text-slate-200 mr-1.5">Packing List:</span>
+                        {t.packing_list}
+                      </div>
+                    </div>
+                  )}
                 </div>
-              )}
-            </div>
-          </div>
-        ))}
+              </div>
+            );
+          })
+        )}
       </div>
 
       {/* Add / Edit Tournament Modal */}

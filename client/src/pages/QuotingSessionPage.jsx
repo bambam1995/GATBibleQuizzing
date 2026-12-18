@@ -88,12 +88,24 @@ function shuffleIds(ids) {
 
 function parseTournamentChapters(coverageText) {
   const text = String(coverageText || '').trim();
-  if (!text || /\ball\b/i.test(text)) return null;
-  const rangeMatch = text.match(/(\d+)\s*[–\-to]+\s*(\d+)/i);
+  if (!text || /\b(all|full|tbd|early-season|mid-season)\b/i.test(text)) return null;
+
+  // Prefer explicit chapter / Psalm ranges (e.g., "Psalms 3–34", "Acts Chapters 1–4")
+  const explicitRange = text.match(/(?:psalms?|chapters?|ch\.?)\s*(\d{1,3})\s*[–\-to]+\s*(\d{1,3})/i);
+  if (explicitRange) {
+    return { minCh: Number(explicitRange[1]), maxCh: Number(explicitRange[2]) };
+  }
+
+  // Strip 4-digit years and verse counts (e.g., "2027", "224 vv.") before fallback matching
+  const cleaned = text
+    .replace(/\b\d{4}\b/g, ' ')
+    .replace(/\b\d+\s*vv\.?\b/gi, ' ');
+
+  const rangeMatch = cleaned.match(/(\d{1,3})\s*[–\-]\s*(\d{1,3})/);
   if (rangeMatch) {
     return { minCh: Number(rangeMatch[1]), maxCh: Number(rangeMatch[2]) };
   }
-  const singleMatch = text.match(/(\d+)/);
+  const singleMatch = cleaned.match(/(?:psalms?|chapters?|ch\.?)\s*(\d{1,3})/i);
   if (singleMatch) {
     const ch = Number(singleMatch[1]);
     return { minCh: ch, maxCh: ch };
