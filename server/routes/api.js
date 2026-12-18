@@ -351,9 +351,10 @@ function createApiRouter(io, getNetworkInfo, port) {
       ).lastInsertRowid;
 
       if (role === 'quizzer') {
-        const verses = db.prepare('SELECT id FROM verses').all();
-        const ins = db.prepare('INSERT OR IGNORE INTO quizzer_progress (quizzer_id, verse_id, mastery_level) VALUES (?, ?, 1)');
-        for (const v of verses) ins.run(newUserId, v.id);
+        db.prepare(`
+          INSERT OR IGNORE INTO quizzer_progress (quizzer_id, verse_id, mastery_level)
+          SELECT ?, id, 1 FROM verses
+        `).run(newUserId);
       }
 
       if (role === 'parent' && validLinkedIds.length > 0) {
@@ -594,12 +595,10 @@ function createApiRouter(io, getNetworkInfo, port) {
     ).lastInsertRowid;
 
     if (role === 'quizzer') {
-      const verses = db.prepare('SELECT id FROM verses').all();
-      const ins = db.prepare('INSERT OR IGNORE INTO quizzer_progress (quizzer_id, verse_id, mastery_level) VALUES (?, ?, 1)');
-      const tx = db.transaction(() => {
-        for (const v of verses) ins.run(id, v.id);
-      });
-      tx();
+      db.prepare(`
+        INSERT OR IGNORE INTO quizzer_progress (quizzer_id, verse_id, mastery_level)
+        SELECT ?, id, 1 FROM verses
+      `).run(id);
     }
 
     if (role === 'parent' && validLinkedIds.length > 0) {
@@ -714,9 +713,10 @@ function createApiRouter(io, getNetworkInfo, port) {
         `).run(req.user.team_id, cleanName, finalUsername, hash, salt, assignedDivision).lastInsertRowid
       );
 
-      const verses = db.prepare('SELECT id FROM verses').all();
-      const insProg = db.prepare('INSERT OR IGNORE INTO quizzer_progress (quizzer_id, verse_id, mastery_level) VALUES (?, ?, 1)');
-      for (const v of verses) insProg.run(newChildId, v.id);
+      db.prepare(`
+        INSERT OR IGNORE INTO quizzer_progress (quizzer_id, verse_id, mastery_level)
+        SELECT ?, id, 1 FROM verses
+      `).run(newChildId);
 
       db.prepare('INSERT OR IGNORE INTO parent_quizzer_links (parent_id, quizzer_id) VALUES (?, ?)').run(
         req.user.id,
@@ -2719,6 +2719,38 @@ function createApiRouter(io, getNetworkInfo, port) {
     return qRow;
   }
 
+  /**
+   * Inserts daily_assignments rows in batches of 50 to avoid per-row Hrana round-trips.
+   */
+  function insertDailyAssignmentsBatched(rows, ignoreDuplicates = false) {
+    if (!rows.length) return;
+    const CHUNK_SIZE = 50;
+    const verb = ignoreDuplicates ? 'INSERT OR IGNORE' : 'INSERT';
+    for (let i = 0; i < rows.length; i += CHUNK_SIZE) {
+      const chunk = rows.slice(i, i + CHUNK_SIZE);
+      const placeholders = chunk.map(() => '(?, ?, ?, ?, ?, ?, ?, ?, ?)').join(', ');
+      const params = [];
+      for (const r of chunk) {
+        params.push(
+          r.team_id,
+          r.quizzer_id,
+          r.verse_id,
+          r.assigned_date,
+          r.assigned_by_id,
+          r.assigned_by_name,
+          r.status,
+          r.notes,
+          r.completed_at
+        );
+      }
+      db.prepare(`
+        ${verb} INTO daily_assignments
+          (team_id, quizzer_id, verse_id, assigned_date, assigned_by_id, assigned_by_name, status, notes, completed_at)
+        VALUES ${placeholders}
+      `).run(...params);
+    }
+  }
+
   router.get('/daily-assignments/:quizzerId', (req, res) => {
     const qRow = authorizeQuizzerAccess(req, res, Number(req.params.quizzerId), false);
     if (!qRow) return;
@@ -2742,24 +2774,22 @@ function createApiRouter(io, getNetworkInfo, port) {
       const statusMap = new Map(existing.map((r) => [r.verse_id, r]));
 
       db.prepare('DELETE FROM daily_assignments WHERE quizzer_id = ? AND assigned_date = ?').run(qRow.id, dateStr);
-      const ins = db.prepare(`
-        INSERT INTO daily_assignments (team_id, quizzer_id, verse_id, assigned_date, assigned_by_id, assigned_by_name, status, notes, completed_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-      `);
-      for (const vid of cleanIds) {
+      const trimmedNotes = String(notes || '').trim();
+      const rowsToInsert = cleanIds.map((vid) => {
         const prev = statusMap.get(vid);
-        ins.run(
-          req.user.team_id,
-          qRow.id,
-          vid,
-          dateStr,
-          req.user.id,
-          req.user.name,
-          prev ? prev.status : 'pending',
-          String(notes || '').trim(),
-          prev ? prev.completed_at : null
-        );
-      }
+        return {
+          team_id: req.user.team_id,
+          quizzer_id: qRow.id,
+          verse_id: vid,
+          assigned_date: dateStr,
+          assigned_by_id: req.user.id,
+          assigned_by_name: req.user.name,
+          status: prev ? prev.status : 'pending',
+          notes: trimmedNotes,
+          completed_at: prev ? prev.completed_at : null
+        };
+      });
+      insertDailyAssignmentsBatched(rowsToInsert, false);
     });
     tx();
 
@@ -2781,14 +2811,19 @@ function createApiRouter(io, getNetworkInfo, port) {
       .sort((a, b) => a.mastery_level - b.mastery_level || a.chapter - b.chapter || a.verse - b.verse);
 
     const selected = candidates.slice(0, pickCount);
-    const ins = db.prepare(`
-      INSERT OR IGNORE INTO daily_assignments (team_id, quizzer_id, verse_id, assigned_date, assigned_by_id, assigned_by_name, status, notes)
-      VALUES (?, ?, ?, ?, ?, ?, 'pending', ?)
-    `);
+    const rowsToInsert = selected.map((v) => ({
+      team_id: req.user.team_id,
+      quizzer_id: qRow.id,
+      verse_id: v.verse_id,
+      assigned_date: payload.date,
+      assigned_by_id: req.user.id,
+      assigned_by_name: req.user.name,
+      status: 'pending',
+      notes,
+      completed_at: null
+    }));
     const tx = db.transaction(() => {
-      for (const v of selected) {
-        ins.run(req.user.team_id, qRow.id, v.verse_id, payload.date, req.user.id, req.user.name, notes);
-      }
+      insertDailyAssignmentsBatched(rowsToInsert, true);
     });
     tx();
 
