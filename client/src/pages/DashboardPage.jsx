@@ -6,7 +6,6 @@ import {
   Zap,
   Calendar,
   Target,
-  Upload,
   Sliders,
   Plus,
   Trash2,
@@ -56,6 +55,7 @@ export default function DashboardPage() {
   const [tournaments, setTournaments] = useState([]);
   const [goals, setGoals] = useState([]);
   const [presets, setPresets] = useState([]);
+  const [activeSeason, setActiveSeason] = useState(null);
   const [showImporter, setShowImporter] = useState(false);
   const [editingPreset, setEditingPreset] = useState(null);
 
@@ -89,12 +89,14 @@ export default function DashboardPage() {
 
   const loadData = useCallback(async () => {
     try {
-      const [tourneys, goalList] = await Promise.all([
+      const [tourneys, goalList, seasonsInfo] = await Promise.all([
         apiFetch('/api/tournaments'),
-        apiFetch('/api/goals')
+        apiFetch('/api/goals'),
+        apiFetch('/api/material/seasons').catch(() => null)
       ]);
       setTournaments(tourneys);
       setGoals(goalList);
+      setActiveSeason(seasonsInfo?.activeSeason || null);
 
       if (currentUser.role === 'coach') {
         const [matrix, presetList] = await Promise.all([
@@ -294,7 +296,7 @@ export default function DashboardPage() {
           </h2>
           <p className="text-sm text-slate-400 mt-0.5">
             {currentUser.role === 'coach'
-              ? `${currentUser.team?.name || 'Team'} • Active Divisions: ${activeDivisions.join(', ')}`
+              ? `${currentUser.team?.name || 'Team'} • Active Divisions: ${activeDivisions.join(', ')}${activeSeason ? ` • Material: ${activeSeason.theme} (${activeSeason.totalVerses}v)` : ''}`
               : currentUser.role === 'parent'
               ? activeChildObj
                 ? `Tracking ${activeChildObj.name} (${activeChildObj.division}) • ${linkedQuizzers.length} linked child(ren)`
@@ -309,7 +311,7 @@ export default function DashboardPage() {
               onClick={() => setShowImporter(true)}
               className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-xs font-bold text-white shadow-lg shadow-indigo-500/20"
             >
-              <Upload className="w-4 h-4" /> Material Importer
+              <BookOpen className="w-4 h-4" /> Season Material
             </button>
           )}
           {(currentUser.role === 'parent' || currentUser.role === 'coach') && (

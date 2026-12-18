@@ -3,6 +3,8 @@ const {
   db,
   syncCloudDb,
   getStorageStatus,
+  getAppConfig,
+  setAppConfig,
   recalculateUniqueWords,
   seedDatabase,
   exportFullSnapshot,
@@ -11,7 +13,13 @@ const {
   generateTeamCode,
   createDefaultTeamChannels
 } = require('../db');
-const { extractQuickReference, tokenize } = require('../uniqueWords');
+const {
+  getOfficialSeasonsSummary,
+  pullOfficialSeason,
+  pullCustomKjvReferences,
+  verseMatchesDivision
+} = require('../officialMaterial');
+const { extractQuickReference, tokenize, computeUniqueWordsMap } = require('../uniqueWords');
 const { getPublicVapidKey, sendPausedSessionNotifications } = require('../push');
 const { hashPassword, verifyPassword, generateSessionToken, sanitizeUser } = require('../auth');
 
@@ -705,21 +713,19 @@ function createApiRouter(io, getNetworkInfo, port) {
       sql += ' AND chapter = ?';
       params.push(Number(chapter));
     }
-    if (division && division !== 'All') {
-      sql += " AND (division_tag = ? OR division_tag = 'All')";
-      params.push(division);
-    }
     if (search) {
       sql += " AND (text LIKE ? OR book LIKE ? OR CAST(chapter AS TEXT) || ':' || CAST(verse AS TEXT) LIKE ?)";
       const like = `%${search}%`;
       params.push(like, like, like);
     }
     sql += ' ORDER BY book ASC, chapter ASC, verse ASC';
-    const rows = db.prepare(sql).all(...params).map((r) => ({
-      ...r,
-      unique_words: JSON.parse(r.unique_words || '[]'),
-      reference: `${r.book} ${r.chapter}:${r.verse}`
-    }));
+    const rows = db.prepare(sql).all(...params)
+      .filter((r) => !division || division === 'All' || verseMatchesDivision(r.division_tag, division))
+      .map((r) => ({
+        ...r,
+        unique_words: JSON.parse(r.unique_words || '[]'),
+        reference: `${r.book} ${r.chapter}:${r.verse}`
+      }));
     res.json(rows);
   });
 
@@ -831,50 +837,124 @@ function createApiRouter(io, getNetworkInfo, port) {
     }
   });
 
-  router.post('/verses/import', requireRole('coach'), (req, res) => {
+  function importVersesBatch(incoming, replaceExisting = false) {
+    writeAtomicBackupJson();
+    const valid = [];
+    for (const v of incoming) {
+      if (!v.book || !v.chapter || !v.verse || !v.text) continue;
+      valid.push({
+        book: String(v.book).trim(),
+        chapter: Number(v.chapter),
+        verse: Number(v.verse),
+        text: String(v.text).trim(),
+        division_tag: v.division_tag ? String(v.division_tag).trim() : 'All'
+      });
+    }
+    if (valid.length === 0) return 0;
+
+    let uniqueMap = null;
+    if (replaceExisting) {
+      uniqueMap = computeUniqueWordsMap(valid.map((v, idx) => ({ id: idx, text: v.text })));
+      db.exec('DELETE FROM verses');
+    }
+
+    const CHUNK_SIZE = 50;
+    for (let i = 0; i < valid.length; i += CHUNK_SIZE) {
+      const chunk = valid.slice(i, i + CHUNK_SIZE);
+      const placeholders = chunk.map(() => '(?, ?, ?, ?, ?, ?)').join(', ');
+      const params = [];
+      for (let j = 0; j < chunk.length; j++) {
+        const v = chunk[j];
+        const uw = uniqueMap ? JSON.stringify(uniqueMap.get(i + j) || []) : '[]';
+        params.push(v.book, v.chapter, v.verse, v.text, uw, v.division_tag);
+      }
+      db.prepare(`
+        INSERT INTO verses (book, chapter, verse, text, unique_words, division_tag)
+        VALUES ${placeholders}
+        ON CONFLICT(book, chapter, verse) DO UPDATE SET
+          text = excluded.text,
+          unique_words = excluded.unique_words,
+          division_tag = excluded.division_tag
+      `).run(...params);
+    }
+
+    if (!replaceExisting) {
+      recalculateUniqueWords();
+    }
+
+    db.exec(`
+      INSERT OR IGNORE INTO quizzer_progress (quizzer_id, verse_id, mastery_level)
+      SELECT u.id, v.id, 1
+      FROM users u
+      CROSS JOIN verses v
+      WHERE u.role = 'quizzer'
+    `);
+
+    return valid.length;
+  }
+
+  router.get('/material/seasons', (req, res) => {
+    let activeSeason = null;
+    try {
+      const raw = getAppConfig('active_season');
+      if (raw) activeSeason = JSON.parse(raw);
+    } catch (_) {}
+    res.json({
+      seasons: getOfficialSeasonsSummary(),
+      activeSeason
+    });
+  });
+
+  router.post('/material/pull-official', requireRole('coach'), async (req, res) => {
+    const { seasonId = 'upci-2027-all', replaceExisting = true } = req.body || {};
+    try {
+      const { season, verses, countsByDivision } = await pullOfficialSeason(seasonId);
+      const importedCount = importVersesBatch(verses, Boolean(replaceExisting));
+      const activeMeta = {
+        ...season,
+        loadedAt: new Date().toISOString(),
+        totalVerses: importedCount,
+        countsByDivision
+      };
+      setAppConfig('active_season', JSON.stringify(activeMeta));
+      await syncCloudDb();
+      io.emit('verses:updated');
+      res.json({
+        ok: true,
+        season: activeMeta,
+        importedCount,
+        countsByDivision
+      });
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  router.post('/material/pull-custom', requireRole('coach'), async (req, res) => {
+    const { referencesText, divisionTag = 'All', replaceExisting = false } = req.body || {};
+    try {
+      const { verses, parsedReferences } = await pullCustomKjvReferences(referencesText, divisionTag);
+      const importedCount = importVersesBatch(verses, Boolean(replaceExisting));
+      await syncCloudDb();
+      io.emit('verses:updated');
+      res.json({
+        ok: true,
+        importedCount,
+        parsedReferences
+      });
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  router.post('/verses/import', requireRole('coach'), async (req, res) => {
     const { verses: incoming, replaceExisting = false } = req.body;
     if (!Array.isArray(incoming) || incoming.length === 0) {
       return res.status(400).json({ error: 'Provide a non-empty verses array' });
     }
     try {
-      writeAtomicBackupJson();
-      const insert = db.prepare(`
-        INSERT INTO verses (book, chapter, verse, text, division_tag)
-        VALUES (?, ?, ?, ?, ?)
-        ON CONFLICT(book, chapter, verse) DO UPDATE SET
-          text = excluded.text,
-          division_tag = excluded.division_tag
-      `);
-      let importedCount = 0;
-      const tx = db.transaction(() => {
-        if (replaceExisting) db.exec('DELETE FROM verses');
-        for (const v of incoming) {
-          if (!v.book || !v.chapter || !v.verse || !v.text) continue;
-          insert.run(
-            String(v.book).trim(),
-            Number(v.chapter),
-            Number(v.verse),
-            String(v.text).trim(),
-            v.division_tag ? String(v.division_tag).trim() : 'All'
-          );
-          importedCount++;
-        }
-      });
-      tx();
-      recalculateUniqueWords();
-
-      const quizzers = db.prepare("SELECT id FROM users WHERE role = 'quizzer'").all();
-      const allVerses = db.prepare('SELECT id FROM verses').all();
-      const ensureProg = db.prepare(
-        'INSERT OR IGNORE INTO quizzer_progress (quizzer_id, verse_id, mastery_level) VALUES (?, ?, 1)'
-      );
-      const progTx = db.transaction(() => {
-        for (const q of quizzers) {
-          for (const v of allVerses) ensureProg.run(q.id, v.id);
-        }
-      });
-      progTx();
-
+      const importedCount = importVersesBatch(incoming, Boolean(replaceExisting));
+      await syncCloudDb();
       io.emit('verses:updated');
       res.json({ ok: true, importedCount });
     } catch (err) {
@@ -2048,14 +2128,6 @@ function createApiRouter(io, getNetworkInfo, port) {
   // =========================================================================
   // DIVISION-BASED DAILY ASSIGNMENTS & 80% BY FIRST TOURNAMENT PACING
   // =========================================================================
-  function getIncludedDivisionTags(division) {
-    const d = String(division || 'Intermediate').toLowerCase();
-    if (d === 'beginner') return ['All', 'Beginner'];
-    if (d === 'junior') return ['All', 'Beginner', 'Junior'];
-    if (d === 'intermediate') return ['All', 'Beginner', 'Junior', 'Intermediate'];
-    return ['All', 'Beginner', 'Junior', 'Intermediate', 'Senior'];
-  }
-
   function autoCompleteTodayAssignment(quizzerId, verseId, teamId) {
     const todayStr = db.prepare("SELECT date('now') AS d").get().d;
     const res = db.prepare(`
@@ -2071,10 +2143,8 @@ function createApiRouter(io, getNetworkInfo, port) {
   function getDailyPlanPayload(quizzerRow, teamId, requestedDate = null) {
     const todayStr = db.prepare("SELECT date('now') AS d").get().d;
     const dateStr = requestedDate || todayStr;
-    const tags = getIncludedDivisionTags(quizzerRow.division);
-    const placeholders = tags.map(() => '?').join(',');
 
-    let divisionVerses = db.prepare(`
+    const allWithProg = db.prepare(`
       SELECT
         v.id AS verse_id, v.book, v.chapter, v.verse, v.text, v.division_tag,
         COALESCE(p.mastery_level, 1) AS mastery_level,
@@ -2083,22 +2153,12 @@ function createApiRouter(io, getNetworkInfo, port) {
         COALESCE(p.total_errors, 0) AS total_errors
       FROM verses v
       LEFT JOIN quizzer_progress p ON p.verse_id = v.id AND p.quizzer_id = ?
-      WHERE v.division_tag IN (${placeholders})
       ORDER BY v.book ASC, v.chapter ASC, v.verse ASC
-    `).all(quizzerRow.id, ...tags);
+    `).all(quizzerRow.id);
 
+    let divisionVerses = allWithProg.filter((v) => verseMatchesDivision(v.division_tag, quizzerRow.division));
     if (divisionVerses.length === 0) {
-      divisionVerses = db.prepare(`
-        SELECT
-          v.id AS verse_id, v.book, v.chapter, v.verse, v.text, v.division_tag,
-          COALESCE(p.mastery_level, 1) AS mastery_level,
-          COALESCE(p.correct_streak, 0) AS correct_streak,
-          COALESCE(p.total_correct, 0) AS total_correct,
-          COALESCE(p.total_errors, 0) AS total_errors
-        FROM verses v
-        LEFT JOIN quizzer_progress p ON p.verse_id = v.id AND p.quizzer_id = ?
-        ORDER BY v.book ASC, v.chapter ASC, v.verse ASC
-      `).all(quizzerRow.id);
+      divisionVerses = allWithProg;
     }
 
     divisionVerses = divisionVerses.map((v) => ({

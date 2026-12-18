@@ -10,7 +10,11 @@ fs.mkdirSync(DATA_DIR, { recursive: true });
 
 const TURSO_DATABASE_URL = (process.env.TURSO_DATABASE_URL || '').trim();
 const TURSO_AUTH_TOKEN = (process.env.TURSO_AUTH_TOKEN || '').trim();
-const IS_CLOUD_SYNC = Boolean(TURSO_DATABASE_URL);
+const IS_CLOUD_SYNC = Boolean(
+  TURSO_DATABASE_URL &&
+  !/^(off|false|local|none)$/i.test(TURSO_DATABASE_URL) &&
+  process.env.DISABLE_CLOUD_SYNC !== '1'
+);
 const SYNC_PERIOD_SEC = Math.max(10, Number(process.env.TURSO_SYNC_PERIOD_SEC) || 30);
 
 const DB_PATH = IS_CLOUD_SYNC
@@ -30,6 +34,7 @@ if (IS_CLOUD_SYNC) {
 }
 
 let rawDb;
+let useLibsql = false;
 if (IS_CLOUD_SYNC) {
   const LibsqlDatabase = require('libsql');
   rawDb = new LibsqlDatabase(DB_PATH, {
@@ -38,9 +43,16 @@ if (IS_CLOUD_SYNC) {
     syncPeriod: SYNC_PERIOD_SEC,
     readYourWrites: true
   });
+  useLibsql = true;
 } else {
-  const Database = require('better-sqlite3');
-  rawDb = new Database(DB_PATH);
+  try {
+    const LibsqlDatabase = require('libsql');
+    rawDb = new LibsqlDatabase(DB_PATH);
+    useLibsql = true;
+  } catch (err) {
+    const Database = require('better-sqlite3');
+    rawDb = new Database(DB_PATH);
+  }
 }
 
 const normalizeArgs = (args) => (args.length === 1 && args[0] === null ? [[null]] : args);
@@ -54,7 +66,7 @@ function stripMetadata(row) {
   return row;
 }
 
-const db = IS_CLOUD_SYNC
+const db = useLibsql
   ? {
       exec(sql) {
         return rawDb.exec(sql);
@@ -120,11 +132,6 @@ const db = IS_CLOUD_SYNC
       }
     }
   : rawDb;
-
-if (!IS_CLOUD_SYNC) {
-  db.pragma('journal_mode = WAL');
-  db.pragma('foreign_keys = ON');
-}
 
 async function syncCloudDb() {
   if (!IS_CLOUD_SYNC || typeof rawDb.sync !== 'function') {
@@ -423,6 +430,11 @@ function initSchema() {
       FOREIGN KEY (verse_id) REFERENCES verses(id) ON DELETE CASCADE
     );
   `);
+  if (!IS_CLOUD_SYNC) {
+    try {
+      db.pragma('journal_mode = WAL');
+    } catch (_) {}
+  }
   db.pragma('foreign_keys = ON');
   migrateExistingUsers();
   migrateTeamsAndParentLinks();
@@ -553,15 +565,25 @@ function migrateExistingUsers() {
 }
 
 function recalculateUniqueWords() {
-  const verses = db.prepare('SELECT id, text FROM verses').all();
+  const verses = db.prepare('SELECT id, text, unique_words FROM verses').all();
   const uniqueMap = computeUniqueWordsMap(verses);
-  const update = db.prepare('UPDATE verses SET unique_words = ? WHERE id = ?');
-  const tx = db.transaction(() => {
-    for (const v of verses) {
-      update.run(JSON.stringify(uniqueMap.get(v.id) || []), v.id);
+  const changed = [];
+  for (const v of verses) {
+    const nextJson = JSON.stringify(uniqueMap.get(v.id) || []);
+    if (nextJson !== (v.unique_words || '[]')) {
+      changed.push({ id: v.id, json: nextJson });
     }
-  });
-  tx();
+  }
+  const CHUNK_SIZE = 50;
+  for (let i = 0; i < changed.length; i += CHUNK_SIZE) {
+    const chunk = changed.slice(i, i + CHUNK_SIZE);
+    const cases = chunk.map(() => 'WHEN ? THEN ?').join(' ');
+    const inList = chunk.map(() => '?').join(',');
+    const params = [];
+    for (const item of chunk) params.push(item.id, item.json);
+    for (const item of chunk) params.push(item.id);
+    db.prepare(`UPDATE verses SET unique_words = CASE id ${cases} END WHERE id IN (${inList})`).run(...params);
+  }
 }
 
 function seedDatabase(forceReset = false) {
