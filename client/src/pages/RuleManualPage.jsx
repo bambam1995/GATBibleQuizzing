@@ -13,12 +13,18 @@ import { useApp } from '../context/AppContext';
 import { apiFetch, downloadWithAuth } from '../utils/api';
 
 const DIVISION_TABS = [
-  { id: 'beginner', label: 'Beginner (JBQ)', badge: 'Junior Track' },
-  { id: 'junior', label: 'Junior (JBQ)', badge: 'Junior Track' },
-  { id: 'intermediate', label: 'Intermediate (SBQ)', badge: 'Senior Track' },
-  { id: 'senior', label: 'Senior (SBQ)', badge: 'Senior Track' },
-  { id: 'all', label: 'All Divisions', badge: 'Side-by-Side' }
+  { id: 'beginner', label: 'Beginner (Junior Div.)', badge: 'Junior Division' },
+  { id: 'junior', label: 'Junior (Junior Div.)', badge: 'Junior Division' },
+  { id: 'intermediate', label: 'Intermediate (Senior Div.)', badge: 'Senior Division' },
+  { id: 'experienced', label: 'Experienced (Senior Div.)', badge: 'Senior Division' },
+  { id: 'all', label: 'All Divisions (Junior & Senior)', badge: 'Side-by-Side' }
 ];
+
+function mapRawDivToManualTab(raw) {
+  const s = String(raw || 'junior').trim().toLowerCase();
+  if (s === 'senior') return 'experienced';
+  return s;
+}
 
 export default function RuleManualPage() {
   const { currentUser, linkedQuizzers, selectedQuizzerId, addToast } = useApp();
@@ -27,9 +33,9 @@ export default function RuleManualPage() {
     if (currentUser?.role === 'coach') return 'all';
     if (currentUser?.role === 'parent') {
       const child = linkedQuizzers.find((q) => q.id === selectedQuizzerId) || linkedQuizzers[0];
-      return String(child?.division || currentUser?.division || 'junior').toLowerCase();
+      return mapRawDivToManualTab(child?.division || currentUser?.division || 'junior');
     }
-    return String(currentUser?.division || 'junior').toLowerCase();
+    return mapRawDivToManualTab(currentUser?.division || 'junior');
   }, [currentUser?.role, currentUser?.division, linkedQuizzers, selectedQuizzerId]);
 
   const [division, setDivision] = useState(initialDivision);
@@ -160,7 +166,7 @@ export default function RuleManualPage() {
         {/* Division Selector Pills */}
         <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-800/80">
           <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400 mr-1">
-            Quoting Division:
+            Division / Sub-Division:
           </span>
           {DIVISION_TABS.map((d) => {
             const active = division === d.id;

@@ -36,7 +36,7 @@ export default function MockQuizPage() {
 
   // Setup controls (UPCI: Junior vs Senior only)
   const [division, setDivision] = useState(() => {
-    const hasSenior = activeDivisions?.some((d) => d === 'Senior' || d === 'Intermediate');
+    const hasSenior = activeDivisions?.some((d) => d === 'Experienced' || d === 'Senior' || d === 'Intermediate');
     const hasJunior = activeDivisions?.some((d) => d === 'Junior' || d === 'Beginner');
     return hasSenior && !hasJunior ? 'senior' : 'junior';
   });
@@ -83,7 +83,7 @@ export default function MockQuizPage() {
         apiFetch(`/api/matches/${mList[0].id}`).then((loaded) => {
           setMatch(loaded);
           const isSen = String(loaded?.division || '').toLowerCase().includes('senior');
-          setVerseScope(isSen ? 'Senior' : 'Junior');
+          setVerseScope(isSen ? 'Experienced' : 'Junior');
         });
       }
     });
@@ -156,7 +156,7 @@ export default function MockQuizPage() {
       setReboundTeam(null);
       setAnswerClock(created.rules?.answer_timer_sec || 30);
       setJumpClock(created.rules?.jump_timer_sec || 5);
-      setVerseScope(String(created.division || '').toLowerCase().includes('senior') ? 'Senior' : 'Junior');
+      setVerseScope(String(created.division || '').toLowerCase().includes('senior') ? 'Experienced' : 'Junior');
       addToast({ type: 'success', title: 'New Match Started', body: `${created.division} (${created.rules.question_count} Questions)` });
     } catch (err) {
       addToast({ type: 'error', title: 'Error', body: err.message });
@@ -581,8 +581,8 @@ export default function MockQuizPage() {
               <div className="flex flex-wrap items-center gap-2">
                 <div className="inline-flex bg-[#0b0f19] border border-slate-700 rounded-xl p-0.5 gap-0.5">
                   {[
-                    { id: 'Junior', label: 'Junior Mat.' },
-                    { id: 'Senior', label: 'Senior Mat.' },
+                    { id: 'Junior', label: 'Junior Mat. (Beg/Jr)' },
+                    { id: 'Experienced', label: 'Senior Mat. (Int/Exp)' },
                     { id: 'All', label: 'All' }
                   ].map((sc) => (
                     <button

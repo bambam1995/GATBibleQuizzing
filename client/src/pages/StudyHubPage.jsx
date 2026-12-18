@@ -275,7 +275,7 @@ export default function StudyHubPage() {
     };
   }, [versesVersion, divisionScope, studyFocusVerseId, setStudyFocusVerseId]);
 
-  const isSeniorTrack = ['Intermediate', 'Senior', 'All'].includes(divisionScope);
+  const isSeniorTrack = ['Intermediate', 'Experienced', 'Senior', 'All'].includes(divisionScope);
 
   useEffect(() => {
     if (!isSeniorTrack && ['questions', 'quotes', 'exclamations'].includes(quickRefFilter)) {
@@ -692,7 +692,7 @@ export default function StudyHubPage() {
           <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400 mr-1">
             Material Scope:
           </span>
-          {['All', ...(activeDivisions || ['Beginner', 'Junior', 'Intermediate', 'Senior'])].map((div) => (
+          {['All', ...(activeDivisions || ['Beginner', 'Junior', 'Intermediate', 'Experienced'])].map((div) => (
             <button
               key={div}
               type="button"
@@ -1934,7 +1934,9 @@ export default function StudyHubPage() {
                       : 'bg-emerald-500/20 border-emerald-500/40 text-emerald-200'
                   }`}
                 >
-                  {isSeniorTrack ? 'Senior Chart Work (UPCI SBQ)' : 'Junior Chart Work (UPCI JBQ)'}
+                  {isSeniorTrack
+                    ? 'Senior Division Chart Work (Intermediate / Experienced)'
+                    : 'Junior Division Chart Work (Beginner / Junior)'}
                 </span>
                 <span className="text-[11px] text-slate-400 hidden sm:inline">
                   {isSeniorTrack

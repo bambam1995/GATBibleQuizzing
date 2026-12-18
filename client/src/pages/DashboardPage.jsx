@@ -28,7 +28,7 @@ import { apiFetch, formatRelativeTime, MASTERY_META } from '../utils/api';
 import MaterialImporterModal from '../components/MaterialImporterModal';
 import DailyMemorizationCard from '../components/DailyMemorizationCard';
 
-const ALL_DIVISIONS = ['Beginner', 'Junior', 'Intermediate', 'Senior'];
+const ALL_DIVISIONS = ['Beginner', 'Junior', 'Intermediate', 'Experienced'];
 
 export default function DashboardPage() {
   const {
@@ -441,7 +441,7 @@ export default function DashboardPage() {
             <form onSubmit={handleSaveTeamSettings} className="space-y-3">
               <div className="flex items-center gap-2">
                 <Building2 className="w-4 h-4 text-indigo-400" />
-                <h3 className="text-base font-bold text-white">Church Team & Active Divisions</h3>
+                <h3 className="text-base font-bold text-white">Church Team & Active Sub-Divisions</h3>
               </div>
               <input
                 type="text"
@@ -696,7 +696,7 @@ export default function DashboardPage() {
                   <h3 className="text-base font-bold text-white">UPCI Quiz Rule Presets (Junior & Senior)</h3>
                 </div>
                 <span className="text-[11px] text-slate-400">
-                  Beginner & Junior → Junior (UPCI) • Intermediate & Senior → Senior (UPCI)
+                  Junior Div (Beginner / Junior) • Senior Div (Intermediate / Experienced)
                 </span>
               </div>
 

@@ -24,7 +24,7 @@ const { getRuleManualData, generateRuleManualPdfBuffer, generateRuleManualDocxBu
 const { getPublicVapidKey, sendPausedSessionNotifications, sendChatChannelNotifications } = require('../push');
 const { hashPassword, verifyPassword, generateSessionToken, sanitizeUser } = require('../auth');
 
-const ALL_DIVISIONS = ['Beginner', 'Junior', 'Intermediate', 'Senior'];
+const ALL_DIVISIONS = ['Beginner', 'Junior', 'Intermediate', 'Experienced'];
 
 const CONTEXT_STOP_WORDS = new Set([
   'the', 'and', 'of', 'to', 'in', 'that', 'he', 'was', 'for', 'it', 'with',
@@ -64,7 +64,7 @@ function createApiRouter(io, getNetworkInfo, port) {
 
   function hydrateTeamForRole(teamRow, role) {
     if (!teamRow) return null;
-    const activeDivisions = JSON.parse(teamRow.active_divisions_json || '["Beginner","Junior","Intermediate","Senior"]');
+    const activeDivisions = JSON.parse(teamRow.active_divisions_json || '["Beginner","Junior","Intermediate","Experienced"]');
     const base = {
       id: teamRow.id,
       name: teamRow.name,
@@ -195,7 +195,7 @@ function createApiRouter(io, getNetworkInfo, port) {
       team: {
         id: team.id,
         name: team.name,
-        active_divisions: JSON.parse(team.active_divisions_json || '["Beginner","Junior","Intermediate","Senior"]')
+        active_divisions: JSON.parse(team.active_divisions_json || '["Beginner","Junior","Intermediate","Experienced"]')
       },
       codeType,
       quizzers
@@ -312,9 +312,10 @@ function createApiRouter(io, getNetworkInfo, port) {
       return res.status(409).json({ error: `Username "${cleanUsername}" is already taken.` });
     }
 
-    const activeDivs = JSON.parse(team.active_divisions_json || '["Beginner","Junior","Intermediate","Senior"]');
+    const activeDivs = JSON.parse(team.active_divisions_json || '["Beginner","Junior","Intermediate","Experienced"]');
+    const normDiv = String(division || '').toLowerCase() === 'senior' ? 'Experienced' : division;
     const assignedDivision = role === 'quizzer'
-      ? (activeDivs.includes(division) ? division : activeDivs[0])
+      ? (activeDivs.includes(normDiv) ? normDiv : activeDivs[0])
       : activeDivs[0];
 
     const avatarColors = { quizzer: '#10b981', parent: '#f59e0b', coach: '#6366f1' };
@@ -431,9 +432,10 @@ function createApiRouter(io, getNetworkInfo, port) {
     if (!existing) return res.status(404).json({ error: 'Team not found' });
 
     const nextName = name && String(name).trim() ? String(name).trim() : existing.name;
-    let nextDivs = JSON.parse(existing.active_divisions_json || '["Beginner","Junior","Intermediate","Senior"]');
+    let nextDivs = JSON.parse(existing.active_divisions_json || '["Beginner","Junior","Intermediate","Experienced"]');
     if (Array.isArray(active_divisions)) {
-      const filtered = active_divisions.filter((d) => ALL_DIVISIONS.includes(d));
+      const normalized = active_divisions.map((d) => (String(d).toLowerCase() === 'senior' ? 'Experienced' : d));
+      const filtered = [...new Set(normalized.filter((d) => ALL_DIVISIONS.includes(d)))];
       if (filtered.length === 0) {
         return res.status(400).json({ error: 'At least one active division must remain selected.' });
       }
@@ -1418,7 +1420,7 @@ function createApiRouter(io, getNetworkInfo, port) {
     const { division = 'junior', red_team_name = 'Red Team', blue_team_name = 'Blue Team', roster } = req.body;
     const rawDiv = String(division || 'junior').toLowerCase();
     const normalizedPresetId =
-      rawDiv.includes('senior') || rawDiv.includes('intermediate') ? 'senior' : 'junior';
+      rawDiv.includes('senior') || rawDiv.includes('intermediate') || rawDiv.includes('experienced') ? 'senior' : 'junior';
     const preset = db.prepare('SELECT * FROM division_presets WHERE id = ?').get(normalizedPresetId)
       || db.prepare('SELECT * FROM division_presets LIMIT 1').get();
 

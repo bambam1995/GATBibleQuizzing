@@ -119,29 +119,37 @@ async function fetchKjvBook(bookName) {
   throw new Error(`Failed to fetch KJV text for ${canonical}: ${lastErr?.message || 'Network error'}`);
 }
 
-const ALL_DIVISIONS = ['Beginner', 'Junior', 'Intermediate', 'Senior'];
+const ALL_DIVISIONS = ['Beginner', 'Junior', 'Intermediate', 'Experienced'];
+
+function normalizeSubDivName(val) {
+  const s = String(val || '').trim();
+  if (!s) return '';
+  if (s.toLowerCase() === 'senior') return 'Experienced';
+  return ALL_DIVISIONS.find((d) => d.toLowerCase() === s.toLowerCase()) || s;
+}
 
 function verseMatchesDivision(divisionTag, division) {
   const div = String(division || '').trim();
   if (!div || div.toLowerCase() === 'all') return true;
 
-  const normDiv = ALL_DIVISIONS.find((d) => d.toLowerCase() === div.toLowerCase()) || div;
+  const normDiv = normalizeSubDivName(div);
   const rawTag = String(divisionTag || 'All').trim();
   if (!rawTag || rawTag === 'All') return true;
 
-  // Explicit multi-division list (e.g. "Junior,Senior" or "Intermediate,Senior")
+  // Explicit multi-division list (e.g. "Junior,Experienced" or "Intermediate,Experienced")
   if (rawTag.includes(',')) {
-    const allowed = rawTag.split(',').map((s) => s.trim().toLowerCase());
+    const allowed = rawTag.split(',').map((s) => normalizeSubDivName(s).toLowerCase());
     return allowed.includes('all') || allowed.includes(normDiv.toLowerCase());
   }
 
   // Cumulative UPCI hierarchy for single-division tags
   const idx = ALL_DIVISIONS.indexOf(normDiv);
-  const tagNorm = ALL_DIVISIONS.find((d) => d.toLowerCase() === rawTag.toLowerCase());
-  if (idx !== -1 && tagNorm) {
-    return ALL_DIVISIONS.indexOf(tagNorm) <= idx;
+  const tagNorm = normalizeSubDivName(rawTag);
+  const tagIdx = ALL_DIVISIONS.indexOf(tagNorm);
+  if (idx !== -1 && tagIdx !== -1) {
+    return tagIdx <= idx;
   }
-  return rawTag.toLowerCase() === normDiv.toLowerCase();
+  return tagNorm.toLowerCase() === normDiv.toLowerCase();
 }
 
 function computeCountsByDivision(verses) {
@@ -204,8 +212,8 @@ const OFFICIAL_SEASONS = [
     theme: 'FEARLESS (Beg/Jr) & Lift Up (Int/Exp)',
     book: 'Psalms',
     recommended: true,
-    summary: 'Complete 2027 UPCI curriculum across all 4 divisions (Beginner 192, Junior 288, Intermediate 429, Senior/Exp 530).',
-    expectedCounts: { Beginner: 192, Junior: 288, Intermediate: 429, Senior: 530 },
+    summary: 'Complete 2027 UPCI curriculum across all 4 sub-divisions (Beginner 192, Junior 288, Intermediate 429, Experienced 530).',
+    expectedCounts: { Beginner: 192, Junior: 288, Intermediate: 429, Experienced: 530 },
     async build() {
       const psalms = await fetchKjvBook('Psalms');
       const begSet = new Set(getChapterRanges(psalms, PSALMS_2027_BEGINNER).map((v) => `${v.chapter}:${v.verse}`));
@@ -225,7 +233,7 @@ const OFFICIAL_SEASONS = [
         if (begSet.has(key)) divs.push('Beginner');
         if (jrSet.has(key)) divs.push('Junior');
         if (intSet.has(key)) divs.push('Intermediate');
-        divs.push('Senior');
+        divs.push('Experienced');
         const division_tag = divs.length === 4 ? 'All' : divs.join(',');
         return { ...v, division_tag };
       });
@@ -239,7 +247,7 @@ const OFFICIAL_SEASONS = [
     book: 'Psalms',
     recommended: false,
     summary: '20 chapters of Selected Psalms: Beginner 192 verses (Psalms 3–37) and Junior 288 verses (Psalms 3–139).',
-    expectedCounts: { Beginner: 192, Junior: 288, Intermediate: 288, Senior: 288 },
+    expectedCounts: { Beginner: 192, Junior: 288, Intermediate: 288, Experienced: 288 },
     async build() {
       const psalms = await fetchKjvBook('Psalms');
       const beg = getChapterRanges(psalms, PSALMS_2027_BEGINNER).map((v) => ({ ...v, division_tag: 'All' }));
@@ -254,17 +262,17 @@ const OFFICIAL_SEASONS = [
     theme: 'Lift Up (Youth Ministries)',
     book: 'Psalms',
     recommended: false,
-    summary: 'Intermediate (29 Psalms, 429 verses) and Experienced/Senior (37 Psalms, 530 verses).',
-    expectedCounts: { Beginner: 0, Junior: 0, Intermediate: 429, Senior: 530 },
+    summary: 'Senior Division (Lift Up): Intermediate (29 Psalms, 429 verses) and Experienced (37 Psalms, 530 verses).',
+    expectedCounts: { Beginner: 0, Junior: 0, Intermediate: 429, Experienced: 530 },
     async build() {
       const psalms = await fetchKjvBook('Psalms');
       const intVerses = getAllChapterVerses(psalms, PSALMS_2027_INTERMEDIATE_CHAPTERS).map((v) => ({
         ...v,
-        division_tag: 'Intermediate,Senior'
+        division_tag: 'Intermediate,Experienced'
       }));
       const srExtra = getAllChapterVerses(psalms, PSALMS_2027_SENIOR_EXTRA_CHAPTERS).map((v) => ({
         ...v,
-        division_tag: 'Senior'
+        division_tag: 'Experienced'
       }));
       return [...intVerses, ...srExtra].sort((a, b) => a.chapter - b.chapter || a.verse - b.verse);
     }
@@ -276,13 +284,13 @@ const OFFICIAL_SEASONS = [
     theme: 'Grace & Truth (John Chapters 1–12)',
     book: 'John',
     recommended: false,
-    summary: 'Gospel of John Chapters 1–12 with cumulative division tags (Ch 1–4 All, 5–6 Junior, 7–10 Intermediate, 11–12 Senior).',
+    summary: 'Gospel of John Chapters 1–12 with cumulative sub-division tags (Ch 1–4 All, 5–6 Junior, 7–10 Intermediate, 11–12 Experienced).',
     expectedCounts: null,
     async build() {
       const john = await fetchKjvBook('John');
       const list = [];
       for (let ch = 1; ch <= 12; ch++) {
-        const tag = ch <= 4 ? 'All' : ch <= 6 ? 'Junior' : ch <= 10 ? 'Intermediate' : 'Senior';
+        const tag = ch <= 4 ? 'All' : ch <= 6 ? 'Junior' : ch <= 10 ? 'Intermediate' : 'Experienced';
         for (const v of getAllChapterVerses(john, [ch])) {
           list.push({ ...v, division_tag: tag });
         }
@@ -297,13 +305,13 @@ const OFFICIAL_SEASONS = [
     theme: 'Book of Acts',
     book: 'Acts',
     recommended: false,
-    summary: 'Book of Acts Chapters 1–14 with cumulative division tags (Ch 1–4 All, 5–7 Junior, 8–11 Intermediate, 12–14 Senior).',
+    summary: 'Book of Acts Chapters 1–14 with cumulative sub-division tags (Ch 1–4 All, 5–7 Junior, 8–11 Intermediate, 12–14 Experienced).',
     expectedCounts: null,
     async build() {
       const acts = await fetchKjvBook('Acts');
       const list = [];
       for (let ch = 1; ch <= 14; ch++) {
-        const tag = ch <= 4 ? 'All' : ch <= 7 ? 'Junior' : ch <= 11 ? 'Intermediate' : 'Senior';
+        const tag = ch <= 4 ? 'All' : ch <= 7 ? 'Junior' : ch <= 11 ? 'Intermediate' : 'Experienced';
         for (const v of getAllChapterVerses(acts, [ch])) {
           list.push({ ...v, division_tag: tag });
         }

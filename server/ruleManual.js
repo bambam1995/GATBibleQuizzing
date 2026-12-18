@@ -57,48 +57,48 @@ const DEFAULT_SENIOR = {
 const DIVISION_META = {
   beginner: {
     key: 'beginner',
-    label: 'Beginner Division (UPCI JBQ)',
+    label: 'Beginner Sub-Division (Junior Division — UPCI JBQ)',
     shortLabel: 'Beginner',
     presetId: 'junior',
-    trackLabel: 'Junior Bible Quizzing Track (Children\'s Ministries)',
+    trackLabel: 'Junior Division (Children\'s Ministries — Beginner / Junior)',
     ageCutoff: 'Age 8 or younger as of January 1 of the quiz year.',
     materialNote: 'Covers the Beginner subset of the official UPCI season scripture portion (cumulative foundation verses).'
   },
   junior: {
     key: 'junior',
-    label: 'Junior Division (UPCI JBQ)',
+    label: 'Junior Sub-Division (Junior Division — UPCI JBQ)',
     shortLabel: 'Junior',
     presetId: 'junior',
-    trackLabel: 'Junior Bible Quizzing Track (Children\'s Ministries)',
+    trackLabel: 'Junior Division (Children\'s Ministries — Beginner / Junior)',
     ageCutoff: 'Ages 9–11 (11 or younger as of January 1 of the quiz year).',
     materialNote: 'Covers all Beginner verses plus the Junior expansion verses for the official UPCI season.'
   },
   intermediate: {
     key: 'intermediate',
-    label: 'Intermediate Division (UPCI SBQ)',
+    label: 'Intermediate Sub-Division (Senior Division — UPCI SBQ)',
     shortLabel: 'Intermediate',
     presetId: 'senior',
-    trackLabel: 'Senior Bible Quizzing Track (Youth Ministries)',
+    trackLabel: 'Senior Division (Youth Ministries — Intermediate / Experienced)',
     ageCutoff: 'Ages 12–14 as of January 1, or ages 15–18 in their first year of Senior Bible Quizzing.',
     materialNote: 'Covers all Beginner & Junior verses plus Intermediate passages for the official UPCI season.'
   },
-  senior: {
-    key: 'senior',
-    label: 'Senior / Experienced Division (UPCI SBQ)',
-    shortLabel: 'Senior',
+  experienced: {
+    key: 'experienced',
+    label: 'Experienced Sub-Division (Senior Division — UPCI SBQ)',
+    shortLabel: 'Experienced',
     presetId: 'senior',
-    trackLabel: 'Senior Bible Quizzing Track (Youth Ministries)',
-    ageCutoff: 'Ages 12–18 as of January 1 of the quiz year (Experienced / Senior competition).',
-    materialNote: 'Covers the full official UPCI season scripture material (Beginner + Junior + Intermediate + Senior/Experienced).'
+    trackLabel: 'Senior Division (Youth Ministries — Intermediate / Experienced)',
+    ageCutoff: 'Ages 12–18 as of January 1 of the quiz year (Experienced sub-division).',
+    materialNote: 'Covers the full official UPCI season scripture material (Beginner + Junior + Intermediate + Experienced).'
   },
   all: {
     key: 'all',
-    label: 'All Divisions — Junior (JBQ) & Senior (SBQ)',
+    label: 'All Divisions — Junior (Beginner / Junior) & Senior (Intermediate / Experienced)',
     shortLabel: 'All Divisions',
     presetId: 'all',
-    trackLabel: 'Complete UPCI Bible Quizzing Reference (JBQ & SBQ)',
-    ageCutoff: 'Beginner (≤8), Junior (9–11), Intermediate (12–14 / 1st-yr), Senior/Experienced (12–18) on January 1.',
-    materialNote: 'Includes rules for both Junior (Beginner/Junior) and Senior (Intermediate/Senior) competition tracks.'
+    trackLabel: 'Complete UPCI Reference: Junior (Beg/Jr) & Senior (Int/Exp)',
+    ageCutoff: 'Junior Division: Beginner (≤8), Junior (9–11) • Senior Division: Intermediate (12–14 / 1st-yr), Experienced (12–18) on Jan 1.',
+    materialNote: 'Covers both Main Divisions (Junior & Senior) and all 4 Sub-Divisions (Beginner/Junior and Intermediate/Experienced).'
   }
 };
 
@@ -107,7 +107,7 @@ function normalizeDivisionKey(raw) {
   if (s === 'beginner' || s === 'beg') return 'beginner';
   if (s === 'junior' || s === 'jbq') return 'junior';
   if (s === 'intermediate' || s === 'int') return 'intermediate';
-  if (s === 'senior' || s === 'experienced' || s === 'sbq') return 'senior';
+  if (s === 'experienced' || s === 'exp' || s === 'senior' || s === 'sbq') return 'experienced';
   if (s === 'all') return 'all';
   return 'junior';
 }
@@ -194,8 +194,8 @@ function getRuleManualData({ division, presets = [], teamName = 'UPCI Quiz Team'
         : `${activePreset.question_count} regular questions with tiered 10 / 20 / 30 point values`,
       bullets: isAll
         ? [
-            `Senior / Experienced & Intermediate (SBQ): Standard ${senior.question_count}-question round divided into Q1–8 (10 pts each), Q9–17 (20 pts each), and Q18–20 (30 pts each).`,
-            `Junior & Beginner (JBQ): ${junior.question_count}-question round supporting 10-, 20-, and 30-point tiered questions (coach/tournament preset default +${junior.points_correct} pts).`,
+            `Senior Division (Intermediate / Experienced — SBQ): Standard ${senior.question_count}-question round divided into Q1–8 (10 pts each), Q9–17 (20 pts each), and Q18–20 (30 pts each).`,
+            `Junior Division (Beginner / Junior — JBQ): ${junior.question_count}-question round supporting 10-, 20-, and 30-point tiered questions (coach/tournament preset default +${junior.points_correct} pts).`,
             'Bonus / Rebound Questions: When a team commits an error on a regular question, the opposing team receives a bonus/rebound opportunity worth half the regular point value without risking an error deduction.',
             'Overtime / Tie-Breaker: If teams are tied at the end of regulation questions, additional tie-breaker questions are asked until one team leads.'
           ]

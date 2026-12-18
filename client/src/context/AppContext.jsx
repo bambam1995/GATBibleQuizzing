@@ -412,7 +412,7 @@ export function AppProvider({ children }) {
   const unreadNotifCount = notifications.filter((n) => !n.is_read).length;
 
   const linkedQuizzers = currentUser?.linked_quizzers || [];
-  const activeDivisions = currentUser?.team?.active_divisions || ['Beginner', 'Junior', 'Intermediate', 'Senior'];
+  const activeDivisions = currentUser?.team?.active_divisions || ['Beginner', 'Junior', 'Intermediate', 'Experienced'];
 
   return (
     <AppContext.Provider

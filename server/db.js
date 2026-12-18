@@ -274,7 +274,7 @@ function initSchema() {
       name TEXT NOT NULL,
       join_code TEXT UNIQUE NOT NULL,
       coach_code TEXT UNIQUE NOT NULL,
-      active_divisions_json TEXT NOT NULL DEFAULT '["Beginner","Junior","Intermediate","Senior"]',
+      active_divisions_json TEXT NOT NULL DEFAULT '["Beginner","Junior","Intermediate","Experienced"]',
       created_at TEXT DEFAULT (datetime('now'))
     );
 
@@ -548,6 +548,69 @@ function initSchema() {
   migrateTeamsAndParentLinks();
   migrateGameScoresConstraint();
   migrateDivisionPresetsToJuniorSenior();
+  migrateSeniorSubDivisionToExperienced();
+}
+
+function migrateSeniorSubDivisionToExperienced(targetDb = db) {
+  try {
+    const flag = targetDb.prepare("SELECT value FROM app_config WHERE key = 'subdivision_experienced_v1'").get();
+    if (flag && flag.value === '1') return;
+  } catch (_) {}
+
+  // 1. Update teams.active_divisions_json ('Senior' -> 'Experienced', deduplicated)
+  const teams = targetDb.prepare('SELECT id, active_divisions_json FROM teams').all();
+  const updTeam = targetDb.prepare('UPDATE teams SET active_divisions_json = ? WHERE id = ?');
+  for (const t of teams) {
+    try {
+      const arr = JSON.parse(t.active_divisions_json || '[]');
+      if (Array.isArray(arr) && arr.some((d) => String(d).toLowerCase() === 'senior')) {
+        const mapped = [...new Set(arr.map((d) => (String(d).toLowerCase() === 'senior' ? 'Experienced' : d)))];
+        updTeam.run(JSON.stringify(mapped), t.id);
+      }
+    } catch (_) {}
+  }
+
+  // 2. Update users.division ('Senior' -> 'Experienced')
+  targetDb.exec("UPDATE users SET division = 'Experienced' WHERE LOWER(division) = 'senior'");
+
+  // 3. Update verses.division_tag ('Senior' token -> 'Experienced')
+  const taggedVerses = targetDb.prepare("SELECT id, division_tag FROM verses WHERE division_tag LIKE '%Senior%'").all();
+  const updVerse = targetDb.prepare('UPDATE verses SET division_tag = ? WHERE id = ?');
+  for (const v of taggedVerses) {
+    const parts = String(v.division_tag || '')
+      .split(',')
+      .map((s) => (s.trim().toLowerCase() === 'senior' ? 'Experienced' : s.trim()))
+      .filter(Boolean);
+    updVerse.run([...new Set(parts)].join(','), v.id);
+  }
+
+  // 4. Update tournaments.divisions
+  const tourneys = targetDb.prepare("SELECT id, divisions FROM tournaments WHERE divisions LIKE '%Senior%'").all();
+  const updTourney = targetDb.prepare('UPDATE tournaments SET divisions = ? WHERE id = ?');
+  for (const tr of tourneys) {
+    updTourney.run(String(tr.divisions).replace(/\bSenior\b/g, 'Experienced'), tr.id);
+  }
+
+  // 5. Update active_season countsByDivision key if present
+  try {
+    const seasonRow = targetDb.prepare("SELECT value FROM app_config WHERE key = 'active_season'").get();
+    if (seasonRow?.value) {
+      const parsed = JSON.parse(seasonRow.value);
+      if (parsed?.countsByDivision && parsed.countsByDivision.Senior !== undefined) {
+        parsed.countsByDivision.Experienced = parsed.countsByDivision.Senior;
+        delete parsed.countsByDivision.Senior;
+        targetDb.prepare("UPDATE app_config SET value = ?, updated_at = datetime('now') WHERE key = 'active_season'").run(
+          JSON.stringify(parsed)
+        );
+      }
+    }
+  } catch (_) {}
+
+  targetDb.prepare(`
+    INSERT INTO app_config (key, value, updated_at)
+    VALUES ('subdivision_experienced_v1', '1', datetime('now'))
+    ON CONFLICT(key) DO UPDATE SET value = '1', updated_at = datetime('now')
+  `).run();
 }
 
 function migrateDivisionPresetsToJuniorSenior(targetDb = db) {
@@ -629,7 +692,7 @@ function migrateTeamsAndParentLinks() {
     db.prepare(`
       INSERT INTO teams (id, name, join_code, coach_code, active_divisions_json)
       VALUES (1, 'GAT Bible Quizzing', 'GAT-2026', 'COACH-2026', ?)
-    `).run(JSON.stringify(['Beginner', 'Junior', 'Intermediate', 'Senior']));
+    `).run(JSON.stringify(['Beginner', 'Junior', 'Intermediate', 'Experienced']));
   }
 
   for (const tbl of ['users', 'channels', 'tournaments', 'weekly_goals', 'matches', 'quoting_sessions']) {
@@ -805,7 +868,7 @@ function seedDatabase(forceReset = false) {
   db.prepare(`
     INSERT OR IGNORE INTO teams (id, name, join_code, coach_code, active_divisions_json)
     VALUES (1, 'GAT Bible Quizzing', 'GAT-2026', 'COACH-2026', ?)
-  `).run(JSON.stringify(['Beginner', 'Junior', 'Intermediate', 'Senior']));
+  `).run(JSON.stringify(['Beginner', 'Junior', 'Intermediate', 'Experienced']));
 
   // 1. Seed Official UPCI Division Presets (Junior & Senior only)
   const insertPreset = db.prepare(`
@@ -819,6 +882,7 @@ function seedDatabase(forceReset = false) {
   insertPreset.run('junior', 'Junior (UPCI)', 20, 20, -10, 3, -5, 2, 4, 3, 10, 10, 10, 30, 5, 2, 60);
   insertPreset.run('senior', 'Senior (UPCI)', 20, 20, -10, 2, -5, 1, 8, 5, 10, 10, 10, 30, 5, 3, 30);
   setAppConfig('upci_presets_v2', '1');
+  setAppConfig('subdivision_experienced_v1', '1');
 
   // 2. Seed Users (1 Coach, 2 Quizzers, 2 Parents linked to BOTH kids on Team 1)
   const insertUser = db.prepare(
@@ -828,7 +892,7 @@ function seedDatabase(forceReset = false) {
     const { hash, salt } = hashPassword(password);
     return insertUser.run(name, username, hash, salt, role, linkedId, division, color).lastInsertRowid;
   };
-  const coachId = addUser('Coach Wes', 'coach', 'coach123', 'coach', null, 'Senior', '#6366f1');
+  const coachId = addUser('Coach Wes', 'coach', 'coach123', 'coach', null, 'Experienced', '#6366f1');
   const quizzer1Id = addUser('Caleb B.', 'caleb', 'quiz123', 'quizzer', null, 'Intermediate', '#10b981');
   const quizzer2Id = addUser('Hannah M.', 'hannah', 'quiz123', 'quizzer', null, 'Junior', '#38bdf8');
   const momId = addUser('Mom (Sarah)', 'mom', 'parent123', 'parent', quizzer1Id, 'Intermediate', '#f59e0b');
@@ -899,7 +963,7 @@ function seedDatabase(forceReset = false) {
       text: 'Neither is there salvation in any other: for there is none other name under heaven given among men, whereby we must be saved.'
     },
     {
-      book: 'Acts', chapter: 4, verse: 31, division_tag: 'Senior',
+      book: 'Acts', chapter: 4, verse: 31, division_tag: 'Experienced',
       text: 'And when they had prayed, the place was shaken where they were assembled together; and they were all filled with the Holy Ghost, and they spake the word of God with boldness.'
     }
   ];
@@ -1060,7 +1124,7 @@ function seedDatabase(forceReset = false) {
     'Season Kickoff Invitational',
     '2027-01-16',
     'First Pentecostal Church — Fellowship Hall',
-    'Beginner, Junior, Intermediate, Senior',
+    'Beginner, Junior, Intermediate, Experienced',
     'Acts Chapters 1–2',
     '8:00 AM (Check-in 8:15 AM)',
     'Great warm-up tournament! Coaches meeting at 8:30 AM sharp.',
@@ -1070,7 +1134,7 @@ function seedDatabase(forceReset = false) {
     'District Extravaganza',
     '2027-02-20',
     'Landmark Tabernacle — Main Sanctuary',
-    'Beginner, Junior, Intermediate, Senior',
+    'Beginner, Junior, Intermediate, Experienced',
     'Acts Chapters 1–4',
     '7:30 AM (Bus departs church 6:45 AM)',
     'Full district qualifier. Lunch concessions available on site ($8 meal deal).',
@@ -1080,7 +1144,7 @@ function seedDatabase(forceReset = false) {
     'South Central Regional Tournament',
     '2027-04-10',
     'Gateway Apostolic Center — Convention Wing',
-    'Junior, Intermediate, Senior',
+    'Junior, Intermediate, Experienced',
     'Acts Chapters 1–8',
     '7:45 AM (Hotel breakfast 6:45 AM)',
     'Overnight stay Friday night at Hampton Inn (Group Code: UPCIQZ).',
@@ -1090,7 +1154,7 @@ function seedDatabase(forceReset = false) {
     'UPCI National Bible Quizzing Finals',
     '2027-07-12',
     'Tulsa Convention Center — Arena B',
-    'Junior, Intermediate, Senior',
+    'Junior, Intermediate, Experienced',
     'Full Season Material (Acts 1–14)',
     '8:00 AM Opening Ceremony',
     'Week-long national finals! Check-in Sunday afternoon 2:00–5:00 PM.',
@@ -1293,6 +1357,7 @@ module.exports = {
   createDefaultTeamChannels,
   migrateGameScoresConstraint,
   migrateDivisionPresetsToJuniorSenior,
+  migrateSeniorSubDivisionToExperienced,
   isDeadStreamError,
   reconnectCloudDb
 };

@@ -299,7 +299,7 @@ export default function GamesPage() {
           <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400 flex items-center gap-1 mr-1">
             <Layers className="w-3.5 h-3.5 text-indigo-400" /> Division Pool:
           </span>
-          {['All', ...(activeDivisions || ['Beginner', 'Junior', 'Intermediate', 'Senior'])].map((div) => (
+          {['All', ...(activeDivisions || ['Beginner', 'Junior', 'Intermediate', 'Experienced'])].map((div) => (
             <button
               key={div}
               type="button"

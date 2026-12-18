@@ -7,7 +7,7 @@ const EMPTY_FORM = {
   name: '',
   date: '',
   location: '',
-  divisions: 'Beginner, Junior, Intermediate, Senior',
+  divisions: 'Beginner, Junior, Intermediate, Experienced',
   material_coverage: '',
   arrival_time: '8:00 AM',
   notes: '',

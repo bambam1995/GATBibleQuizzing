@@ -16,7 +16,7 @@ import {
 import { useApp } from '../context/AppContext';
 import { apiFetch } from '../utils/api';
 
-const ALL_DIVISIONS = ['Beginner', 'Junior', 'Intermediate', 'Senior'];
+const ALL_DIVISIONS = ['Beginner', 'Junior', 'Intermediate', 'Experienced'];
 
 const DEMO_ACCOUNTS = [
   { role: 'Coach View', username: 'coach', pass: 'coach123', badge: 'text-indigo-300 bg-indigo-500/15 border-indigo-500/30' },
@@ -54,7 +54,7 @@ export default function LoginScreen() {
   // Create Team (Coach) State
   const [createForm, setCreateForm] = useState({
     teamName: '',
-    activeDivisions: ['Beginner', 'Junior', 'Intermediate', 'Senior'],
+    activeDivisions: ['Beginner', 'Junior', 'Intermediate', 'Experienced'],
     name: '',
     username: '',
     password: ''

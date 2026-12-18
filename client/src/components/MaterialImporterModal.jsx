@@ -69,7 +69,7 @@ function parseMaterialInput(raw) {
   return verses.filter((v) => v.book && !Number.isNaN(v.chapter) && !Number.isNaN(v.verse) && v.text);
 }
 
-const DIVISION_OPTIONS = ['All', 'Beginner', 'Junior', 'Intermediate', 'Senior'];
+const DIVISION_OPTIONS = ['All', 'Beginner', 'Junior', 'Intermediate', 'Experienced'];
 
 export default function MaterialImporterModal({ onClose, onImported }) {
   const { addToast } = useApp();
