@@ -45,6 +45,7 @@ const NAV_GROUPS = [
     title: 'Study & Quizzing',
     items: [
       { id: 'study', label: 'Study Hub', icon: BookOpen },
+      { id: 'quoting', label: 'Quote & Level', icon: Mic },
       { id: 'games', label: 'Review Games', icon: Gamepad2 },
       { id: 'mockquiz', label: 'Mock Quiz', icon: Zap }
     ]
@@ -52,7 +53,6 @@ const NAV_GROUPS = [
   {
     title: 'Team & Resources',
     items: [
-      { id: 'quoting', label: 'Synced Quoting', icon: Mic, roles: ['parent', 'coach'] },
       { id: 'channels', label: 'Channels', icon: MessageSquare },
       { id: 'schedule', label: 'Schedule', icon: Calendar },
       { id: 'rules', label: 'Rule Manual', icon: FileText }

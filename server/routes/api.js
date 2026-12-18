@@ -1111,7 +1111,7 @@ function createApiRouter(io, getNetworkInfo, port) {
   // =========================================================================
   router.get('/progress/:quizzerId', (req, res) => {
     const quizzerId = Number(req.params.quizzerId);
-    const targetQuizzer = db.prepare('SELECT id, team_id FROM users WHERE id = ?').get(quizzerId);
+    const targetQuizzer = db.prepare('SELECT id, team_id, division FROM users WHERE id = ?').get(quizzerId);
     if (!targetQuizzer || targetQuizzer.team_id !== req.user.team_id) {
       return res.status(403).json({ error: 'Quizzer not found on your team.' });
     }
@@ -1122,7 +1122,10 @@ function createApiRouter(io, getNetworkInfo, port) {
       return res.status(403).json({ error: 'Parents can only view their linked quizzers.' });
     }
 
-    const rows = db.prepare(`
+    const rawDivParam = req.query.division ? String(req.query.division).trim() : '';
+    const effectiveDiv = rawDivParam.toLowerCase() === 'auto' ? (targetQuizzer.division || '') : rawDivParam;
+
+    let rows = db.prepare(`
       SELECT
         v.id AS verse_id, v.book, v.chapter, v.verse, v.text, v.unique_words, v.division_tag,
         COALESCE(p.mastery_level, 1) AS mastery_level,
@@ -1139,6 +1142,10 @@ function createApiRouter(io, getNetworkInfo, port) {
       reference: `${r.book} ${r.chapter}:${r.verse}`,
       unique_words: JSON.parse(r.unique_words || '[]')
     }));
+
+    if (effectiveDiv && effectiveDiv.toLowerCase() !== 'all') {
+      rows = rows.filter((r) => verseMatchesDivision(r.division_tag, effectiveDiv));
+    }
     res.json(rows);
   });
 
@@ -2084,120 +2091,298 @@ function createApiRouter(io, getNetworkInfo, port) {
   });
 
   // =========================================================================
-  // CROSS-DEVICE SYNCED PARENT QUOTING SESSIONS (Multi-Kid & Team Scoped)
+  // CROSS-DEVICE SYNCED QUOTING & LEVELING SESSIONS (All Roles + Multi-Device)
   // =========================================================================
+  function parseSessionResults(rawJson) {
+    let parsed = {};
+    try {
+      parsed = JSON.parse(rawJson || '{}');
+    } catch (_) {
+      parsed = {};
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      parsed = {};
+    }
+    const rawMeta = parsed._meta && typeof parsed._meta === 'object' ? parsed._meta : {};
+    const resultsMap = { ...parsed };
+    delete resultsMap._meta;
+    const meta = {
+      set_levels: Boolean(rawMeta.set_levels),
+      listener_mode: rawMeta.listener_mode === 'remote' ? 'remote' : 'here',
+      join_code: rawMeta.join_code ? String(rawMeta.join_code) : null,
+      authorized_listener_ids: Array.isArray(rawMeta.authorized_listener_ids)
+        ? [...new Set(rawMeta.authorized_listener_ids.map(Number).filter(Boolean))]
+        : [],
+      history: Array.isArray(rawMeta.history) ? rawMeta.history : []
+    };
+    return { resultsMap, meta };
+  }
+
+  function serializeSessionResults(resultsMap, meta) {
+    const clean = { ...resultsMap };
+    delete clean._meta;
+    clean._meta = meta;
+    return JSON.stringify(clean);
+  }
+
+  function canAccessQuotingSession(user, row, parsedMeta = null) {
+    if (!user || !row || user.team_id !== row.team_id) return false;
+    if (user.role === 'coach') return true;
+    if (user.role === 'parent' && isParentLinkedTo(user.id, row.quizzer_id)) return true;
+    if (user.role === 'quizzer' && row.quizzer_id === user.id) return true;
+    const meta = parsedMeta || parseSessionResults(row.results_json).meta;
+    return (meta.authorized_listener_ids || []).includes(user.id);
+  }
+
+  function emitSessionUpdated(row, hydrated, extraPayload = {}) {
+    const { meta } = parseSessionResults(row.results_json);
+    const rooms = [`quizzer:${row.quizzer_id}`];
+    for (const uid of meta.authorized_listener_ids || []) {
+      rooms.push(`user:${uid}`);
+    }
+    io.to([...new Set(rooms)]).emit('session:updated', {
+      session: hydrated,
+      ...extraPayload
+    });
+  }
+
+  function generateSessionJoinCode(teamId) {
+    const activeRows = db.prepare(
+      "SELECT results_json FROM quoting_sessions WHERE team_id = ? AND status IN ('active', 'paused')"
+    ).all(teamId);
+    const used = new Set(
+      activeRows
+        .map((r) => parseSessionResults(r.results_json).meta.join_code)
+        .filter(Boolean)
+        .map((c) => c.toUpperCase())
+    );
+    const alphabet = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
+    for (let attempt = 0; attempt < 25; attempt++) {
+      let suffix = '';
+      const bytes = crypto.randomBytes(4);
+      for (let i = 0; i < 4; i++) suffix += alphabet[bytes[i] % alphabet.length];
+      const code = `Q${suffix}`;
+      if (!used.has(code)) return code;
+    }
+    return `Q${String(Date.now()).slice(-4)}`;
+  }
+
   function hydrateSession(row) {
     if (!row) return null;
     const queue = JSON.parse(row.verse_queue_json || '[]');
-    const results = JSON.parse(row.results_json || '{}');
+    const { resultsMap, meta } = parseSessionResults(row.results_json);
     const quizzer = db.prepare('SELECT id, name, division FROM users WHERE id = ?').get(row.quizzer_id);
+
+    const progRows = db.prepare(`
+      SELECT verse_id, mastery_level, correct_streak, total_correct, total_errors, last_quizzed_at
+      FROM quizzer_progress
+      WHERE quizzer_id = ?
+    `).all(row.quizzer_id);
+    const progMap = new Map(progRows.map((p) => [p.verse_id, p]));
 
     let verses = [];
     if (queue.length > 0) {
       const placeholders = queue.map(() => '?').join(',');
       const vRows = db.prepare(`SELECT * FROM verses WHERE id IN (${placeholders})`).all(...queue);
-      const vMap = new Map(vRows.map((v) => [v.id, {
-        ...v,
-        unique_words: JSON.parse(v.unique_words || '[]'),
-        reference: `${v.book} ${v.chapter}:${v.verse}`
-      }]));
+      const vMap = new Map(vRows.map((v) => {
+        const prog = progMap.get(v.id);
+        return [v.id, {
+          ...v,
+          unique_words: JSON.parse(v.unique_words || '[]'),
+          reference: `${v.book} ${v.chapter}:${v.verse}`,
+          mastery_level: prog ? prog.mastery_level : 1,
+          correct_streak: prog ? prog.correct_streak : 0,
+          total_correct: prog ? prog.total_correct : 0,
+          total_errors: prog ? prog.total_errors : 0,
+          last_quizzed_at: prog ? prog.last_quizzed_at : null
+        }];
+      }));
       verses = queue.map((id) => vMap.get(id)).filter(Boolean);
     }
 
-    const currentVerse = verses[row.current_index] || verses[0] || null;
+    const safeIndex = Math.max(0, Math.min(Number(row.current_index) || 0, Math.max(0, verses.length - 1)));
+    const currentVerse = verses[safeIndex] || null;
+    const nextVerse = verses[safeIndex + 1] || null;
+
     return {
       ...row,
       verse_queue: queue,
-      results,
+      results: resultsMap,
+      set_levels: meta.set_levels,
+      listener_mode: meta.listener_mode,
+      join_code: meta.join_code,
+      can_undo: Array.isArray(meta.history) && meta.history.length > 0,
       quizzer_name: quizzer?.name || 'Quizzer',
+      quizzer_division: quizzer?.division || 'Junior',
       verses,
       current_reference: currentVerse ? currentVerse.reference : 'Completed',
+      next_reference: nextVerse ? nextVerse.reference : null,
       total_verses: verses.length
     };
   }
 
-  router.get('/quoting-sessions', requireRole('parent', 'coach'), (req, res) => {
+  router.get('/quoting-sessions', (req, res) => {
     const { quizzerId, includeCompleted } = req.query;
     let sql = 'SELECT * FROM quoting_sessions WHERE team_id = ?';
     const params = [req.user.team_id];
 
-    if (req.user.role === 'parent') {
-      const linkedIds = getParentLinkedQuizzerIds(req.user.id);
-      if (linkedIds.length === 0) {
-        return res.json([]);
-      }
-      sql += ` AND quizzer_id IN (${linkedIds.map(() => '?').join(',')})`;
-      params.push(...linkedIds);
-    } else if (quizzerId) {
+    if (req.user.role === 'coach' && quizzerId) {
       sql += ' AND quizzer_id = ?';
       params.push(Number(quizzerId));
     }
-
     if (!includeCompleted) {
       sql += " AND status IN ('active', 'paused')";
     }
     sql += ' ORDER BY updated_at DESC';
     const rows = db.prepare(sql).all(...params);
-    res.json(rows.map(hydrateSession));
+    const accessible = req.user.role === 'coach'
+      ? rows
+      : rows.filter((r) => canAccessQuotingSession(req.user, r));
+    res.json(accessible.map(hydrateSession));
   });
 
-  router.get('/quoting-sessions/:id', requireRole('parent', 'coach'), (req, res) => {
+  router.post('/quoting-sessions/join-code', (req, res) => {
+    const normCode = String(req.body?.code || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+    if (!normCode) {
+      return res.status(400).json({ error: 'Please enter a session join code.' });
+    }
+    const candidates = db.prepare(
+      "SELECT * FROM quoting_sessions WHERE team_id = ? AND status IN ('active', 'paused') ORDER BY updated_at DESC"
+    ).all(req.user.team_id);
+
+    let matched = null;
+    for (const row of candidates) {
+      const { meta } = parseSessionResults(row.results_json);
+      const rowCode = (meta.join_code || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+      if ((rowCode && rowCode === normCode) || (/^\d+$/.test(normCode) && String(row.id) === normCode)) {
+        matched = row;
+        break;
+      }
+    }
+
+    if (!matched) {
+      return res.status(404).json({ error: 'No active or paused quoting session found with that code on your team.' });
+    }
+
+    const { resultsMap, meta } = parseSessionResults(matched.results_json);
+    if (!meta.authorized_listener_ids.includes(req.user.id)) {
+      meta.authorized_listener_ids.push(req.user.id);
+      db.prepare('UPDATE quoting_sessions SET results_json = ? WHERE id = ?').run(
+        serializeSessionResults(resultsMap, meta),
+        matched.id
+      );
+    }
+
+    const freshRow = db.prepare('SELECT * FROM quoting_sessions WHERE id = ?').get(matched.id);
+    const hydrated = hydrateSession(freshRow);
+    emitSessionUpdated(freshRow, hydrated, {
+      action: 'listener_joined',
+      by: req.user.name,
+      byUserId: req.user.id
+    });
+    res.json(hydrated);
+  });
+
+  router.get('/quoting-sessions/:id', (req, res) => {
     const row = db.prepare('SELECT * FROM quoting_sessions WHERE id = ? AND team_id = ?').get(req.params.id, req.user.team_id);
     if (!row) return res.status(404).json({ error: 'Quoting session not found' });
-    if (req.user.role === 'parent' && !isParentLinkedTo(req.user.id, row.quizzer_id)) {
-      return res.status(403).json({ error: 'Access denied to another family\'s quoting session.' });
+    if (!canAccessQuotingSession(req.user, row)) {
+      return res.status(403).json({ error: 'Access denied to this quoting session.' });
     }
     res.json(hydrateSession(row));
   });
 
-  router.post('/quoting-sessions', requireRole('parent', 'coach'), (req, res) => {
+  router.post('/quoting-sessions', (req, res) => {
     const {
       quizzer_id,
       material_scope = 'All Material',
       chapter = 'all',
-      mode = 'standard'
+      mode = 'standard',
+      verse_ids = null,
+      set_levels = false,
+      listener_mode = 'here'
     } = req.body;
 
-    const targetQuizzerId = Number(quizzer_id);
+    const targetQuizzerId = req.user.role === 'quizzer'
+      ? req.user.id
+      : Number(quizzer_id);
     if (!targetQuizzerId) return res.status(400).json({ error: 'quizzer_id is required' });
 
     const qRow = db.prepare("SELECT id, team_id FROM users WHERE id = ? AND role = 'quizzer'").get(targetQuizzerId);
     if (!qRow || qRow.team_id !== req.user.team_id) {
       return res.status(403).json({ error: 'Quizzer does not belong to your team.' });
     }
+    if (req.user.role === 'quizzer' && targetQuizzerId !== req.user.id) {
+      return res.status(403).json({ error: 'Quizzers can only start sessions for themselves.' });
+    }
     if (req.user.role === 'parent' && !isParentLinkedTo(req.user.id, targetQuizzerId)) {
       return res.status(403).json({ error: 'You are not linked to that quizzer.' });
     }
 
-    let verseRows;
-    if (chapter && chapter !== 'all') {
-      verseRows = db.prepare('SELECT id FROM verses WHERE chapter = ? ORDER BY book, chapter, verse').all(Number(chapter));
+    let queue = [];
+    if (Array.isArray(verse_ids) && verse_ids.length > 0) {
+      const requested = verse_ids.map(Number).filter((id) => Number.isInteger(id) && id > 0);
+      if (requested.length > 0) {
+        const uniqueIds = [...new Set(requested)];
+        const validSet = new Set();
+        const CHUNK = 400;
+        for (let i = 0; i < uniqueIds.length; i += CHUNK) {
+          const slice = uniqueIds.slice(i, i + CHUNK);
+          const rows = db.prepare(`SELECT id FROM verses WHERE id IN (${slice.map(() => '?').join(',')})`).all(...slice);
+          for (const r of rows) validSet.add(r.id);
+        }
+        queue = requested.filter((id) => validSet.has(id));
+      }
+    } else if (chapter && chapter !== 'all') {
+      queue = db.prepare('SELECT id FROM verses WHERE chapter = ? ORDER BY book, chapter, verse').all(Number(chapter)).map((v) => v.id);
     } else {
-      verseRows = db.prepare('SELECT id FROM verses ORDER BY book, chapter, verse').all();
+      queue = db.prepare('SELECT id FROM verses ORDER BY book, chapter, verse').all().map((v) => v.id);
     }
-    const queue = verseRows.map((v) => v.id);
+
     if (queue.length === 0) {
       return res.status(400).json({ error: 'No verses found for the selected scope.' });
     }
+
+    const joinCode = generateSessionJoinCode(req.user.team_id);
+    const meta = {
+      set_levels: Boolean(set_levels),
+      listener_mode: listener_mode === 'remote' ? 'remote' : 'here',
+      join_code: joinCode,
+      authorized_listener_ids: [req.user.id],
+      history: []
+    };
+    const effectiveMode = set_levels ? 'leveling' : (mode || 'standard');
 
     const id = db.prepare(`
       INSERT INTO quoting_sessions (
         team_id, quizzer_id, active_parent_id, material_scope, verse_queue_json,
         current_index, word_cursor, results_json, mode, status, updated_at, updated_by_name
-      ) VALUES (?, ?, ?, ?, ?, 0, -1, '{}', ?, 'active', datetime('now'), ?)
-    `).run(req.user.team_id, targetQuizzerId, req.user.id, material_scope, JSON.stringify(queue), mode, req.user.name).lastInsertRowid;
+      ) VALUES (?, ?, ?, ?, ?, 0, -1, ?, ?, 'active', datetime('now'), ?)
+    `).run(
+      req.user.team_id,
+      targetQuizzerId,
+      req.user.id,
+      material_scope,
+      JSON.stringify(queue),
+      serializeSessionResults({}, meta),
+      effectiveMode,
+      req.user.name
+    ).lastInsertRowid;
 
-    const hydrated = hydrateSession(db.prepare('SELECT * FROM quoting_sessions WHERE id = ?').get(id));
-    io.to(`quizzer:${targetQuizzerId}`).emit('session:updated', { session: hydrated, action: 'created', by: req.user.name });
+    const createdRow = db.prepare('SELECT * FROM quoting_sessions WHERE id = ?').get(id);
+    const hydrated = hydrateSession(createdRow);
+    emitSessionUpdated(createdRow, hydrated, { action: 'created', by: req.user.name });
     io.to(`team:${req.user.team_id}`).emit('sessions:changed');
     res.status(201).json(hydrated);
   });
 
-  router.patch('/quoting-sessions/:id/sync', requireRole('parent', 'coach'), async (req, res) => {
+  router.patch('/quoting-sessions/:id/sync', async (req, res) => {
     const sessionId = Number(req.params.id);
     const existing = db.prepare('SELECT * FROM quoting_sessions WHERE id = ? AND team_id = ?').get(sessionId, req.user.team_id);
     if (!existing) return res.status(404).json({ error: 'Quoting session not found' });
-    if (req.user.role === 'parent' && !isParentLinkedTo(req.user.id, existing.quizzer_id)) {
+
+    const { resultsMap: nextResults, meta } = parseSessionResults(existing.results_json);
+    if (!canAccessQuotingSession(req.user, existing, meta)) {
       return res.status(403).json({ error: 'Forbidden' });
     }
 
@@ -2208,81 +2393,221 @@ function createApiRouter(io, getNetworkInfo, port) {
       mode,
       status,
       grade_verse_id,
-      grade_value
+      grade_value,
+      set_levels,
+      set_level,
+      skip_verse_id,
+      undo_last
     } = req.body;
 
     const prevStatus = existing.status;
-    const nextStatus = status || existing.status;
-    const nextIndex = current_index !== undefined ? Number(current_index) : existing.current_index;
-    const nextWordCursor = word_cursor !== undefined ? Number(word_cursor) : existing.word_cursor;
-    const nextMode = mode || existing.mode;
+    let nextStatus = status || existing.status;
+    let nextIndex = current_index !== undefined ? Number(current_index) : existing.current_index;
+    let nextWordCursor = word_cursor !== undefined ? Number(word_cursor) : existing.word_cursor;
+    let nextMode = mode || existing.mode;
     const nextParentId = req.user.id;
     const nextByName = req.user.name;
 
-    let nextResults = JSON.parse(existing.results_json || '{}');
-    if (results && typeof results === 'object') nextResults = results;
-    if (grade_verse_id && grade_value) nextResults[grade_verse_id] = grade_value;
-
-    db.prepare(`
-      UPDATE quoting_sessions SET
-        active_parent_id = ?,
-        current_index = ?,
-        word_cursor = ?,
-        results_json = ?,
-        mode = ?,
-        status = ?,
-        updated_by_name = ?,
-        updated_at = datetime('now')
-      WHERE id = ?
-    `).run(
-      nextParentId,
-      nextIndex,
-      nextWordCursor,
-      JSON.stringify(nextResults),
-      nextMode,
-      nextStatus,
-      nextByName,
-      sessionId
-    );
-
-    if (grade_verse_id && grade_value) {
-      const prog = db.prepare('SELECT * FROM quizzer_progress WHERE quizzer_id = ? AND verse_id = ?').get(existing.quizzer_id, grade_verse_id);
-      const prevLevel = prog ? prog.mastery_level : 1;
-      let streak = prog ? prog.correct_streak : 0;
-      let totalCorrect = prog ? prog.total_correct : 0;
-      let totalErrors = prog ? prog.total_errors : 0;
-      let newLevel = prevLevel;
-
-      if (grade_value === 'got_it') {
-        totalCorrect += 1;
-        streak += 1;
-        newLevel = prevLevel < 3 ? 3 : (streak >= 2 ? 4 : prevLevel);
-      } else if (grade_value === 'missed') {
-        totalErrors += 1;
-        streak = 0;
-        newLevel = prevLevel > 2 ? prevLevel - 1 : prevLevel;
-      }
-      db.prepare(`
-        INSERT INTO quizzer_progress (quizzer_id, verse_id, mastery_level, correct_streak, total_correct, total_errors, last_quizzed_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, datetime('now'), datetime('now'))
-        ON CONFLICT(quizzer_id, verse_id) DO UPDATE SET
-          mastery_level = excluded.mastery_level,
-          correct_streak = excluded.correct_streak,
-          total_correct = excluded.total_correct,
-          total_errors = excluded.total_errors,
-          last_quizzed_at = datetime('now'),
-          updated_at = datetime('now')
-      `).run(existing.quizzer_id, grade_verse_id, newLevel, streak, totalCorrect, totalErrors);
-      io.to(`team:${req.user.team_id}`).emit('progress:updated', { quizzer_id: existing.quizzer_id, verse_id: grade_verse_id, prevLevel, newLevel });
-      if (newLevel >= 3) {
-        autoCompleteTodayAssignment(existing.quizzer_id, grade_verse_id, req.user.team_id);
+    if (typeof set_levels === 'boolean') {
+      meta.set_levels = set_levels;
+      if (!mode) {
+        nextMode = set_levels ? 'leveling' : 'standard';
       }
     }
 
-    const hydrated = hydrateSession(db.prepare('SELECT * FROM quoting_sessions WHERE id = ?').get(sessionId));
+    if (results && typeof results === 'object' && !Array.isArray(results)) {
+      for (const [k, v] of Object.entries(results)) {
+        if (k !== '_meta') nextResults[k] = v;
+      }
+    }
 
-    io.to(`quizzer:${existing.quizzer_id}`).emit('session:updated', {
-      session: hydrated,
+    const explicitLevel = set_level !== undefined && set_level !== null
+      ? Number(set_level)
+      : (typeof grade_value === 'string' && /^level_([1-4])$/.test(grade_value)
+          ? Number(grade_value.slice(6))
+          : null);
+    const isSkip = Boolean(skip_verse_id) || grade_value === 'skipped';
+    const targetVerseId = Number(skip_verse_id || grade_verse_id || 0);
+
+    let progressEvent = null;
+
+    const upsertProgStmt = db.prepare(`
+      INSERT INTO quizzer_progress (quizzer_id, verse_id, mastery_level, correct_streak, total_correct, total_errors, last_quizzed_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, datetime('now'), datetime('now'))
+      ON CONFLICT(quizzer_id, verse_id) DO UPDATE SET
+        mastery_level = excluded.mastery_level,
+        correct_streak = excluded.correct_streak,
+        total_correct = excluded.total_correct,
+        total_errors = excluded.total_errors,
+        last_quizzed_at = datetime('now'),
+        updated_at = datetime('now')
+    `);
+
+    const tx = db.transaction(() => {
+      if (undo_last && meta.history.length > 0) {
+        const lastEntry = meta.history.pop();
+        nextIndex = Number(lastEntry.index) || 0;
+        nextWordCursor = -1;
+        if (nextStatus === 'completed') nextStatus = 'active';
+        if (lastEntry.prev_result !== undefined && lastEntry.prev_result !== null) {
+          nextResults[lastEntry.verse_id] = lastEntry.prev_result;
+        } else {
+          delete nextResults[lastEntry.verse_id];
+        }
+
+        if (lastEntry.changed_progress && lastEntry.verse_id) {
+          const curProg = db.prepare('SELECT mastery_level FROM quizzer_progress WHERE quizzer_id = ? AND verse_id = ?')
+            .get(existing.quizzer_id, lastEntry.verse_id);
+          db.prepare(`
+            INSERT INTO quizzer_progress (quizzer_id, verse_id, mastery_level, correct_streak, total_correct, total_errors, last_quizzed_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, datetime('now'))
+            ON CONFLICT(quizzer_id, verse_id) DO UPDATE SET
+              mastery_level = excluded.mastery_level,
+              correct_streak = excluded.correct_streak,
+              total_correct = excluded.total_correct,
+              total_errors = excluded.total_errors,
+              last_quizzed_at = excluded.last_quizzed_at,
+              updated_at = datetime('now')
+          `).run(
+            existing.quizzer_id,
+            lastEntry.verse_id,
+            lastEntry.prev_level ?? 1,
+            lastEntry.prev_streak ?? 0,
+            lastEntry.prev_correct ?? 0,
+            lastEntry.prev_errors ?? 0,
+            lastEntry.prev_last_quizzed_at ?? null
+          );
+          progressEvent = {
+            quizzer_id: existing.quizzer_id,
+            verse_id: lastEntry.verse_id,
+            prevLevel: curProg ? curProg.mastery_level : 1,
+            newLevel: lastEntry.prev_level ?? 1
+          };
+        }
+      } else if (targetVerseId && isSkip) {
+        meta.history.push({
+          index: existing.current_index,
+          verse_id: targetVerseId,
+          prev_result: nextResults[targetVerseId] ?? null,
+          changed_progress: false
+        });
+        if (meta.history.length > 50) meta.history = meta.history.slice(-50);
+        nextResults[targetVerseId] = 'skipped';
+      } else if (targetVerseId && explicitLevel && explicitLevel >= 1 && explicitLevel <= 4) {
+        const prog = db.prepare('SELECT * FROM quizzer_progress WHERE quizzer_id = ? AND verse_id = ?')
+          .get(existing.quizzer_id, targetVerseId);
+        const prevLevel = prog ? prog.mastery_level : 1;
+        const prevStreak = prog ? prog.correct_streak : 0;
+        const prevCorrect = prog ? prog.total_correct : 0;
+        const prevErrors = prog ? prog.total_errors : 0;
+        const prevLastQuizzedAt = prog ? prog.last_quizzed_at : null;
+
+        meta.history.push({
+          index: existing.current_index,
+          verse_id: targetVerseId,
+          prev_result: nextResults[targetVerseId] ?? null,
+          changed_progress: true,
+          prev_level: prevLevel,
+          prev_streak: prevStreak,
+          prev_correct: prevCorrect,
+          prev_errors: prevErrors,
+          prev_last_quizzed_at: prevLastQuizzedAt
+        });
+        if (meta.history.length > 50) meta.history = meta.history.slice(-50);
+
+        const nextStreak = explicitLevel >= 3 ? prevStreak + 1 : 0;
+        const nextTotalCorrect = explicitLevel >= 3 ? prevCorrect + 1 : prevCorrect;
+        upsertProgStmt.run(existing.quizzer_id, targetVerseId, explicitLevel, nextStreak, nextTotalCorrect, prevErrors);
+
+        nextResults[targetVerseId] = `level_${explicitLevel}`;
+        progressEvent = {
+          quizzer_id: existing.quizzer_id,
+          verse_id: targetVerseId,
+          prevLevel,
+          newLevel: explicitLevel
+        };
+      } else if (targetVerseId && grade_value) {
+        const prog = db.prepare('SELECT * FROM quizzer_progress WHERE quizzer_id = ? AND verse_id = ?')
+          .get(existing.quizzer_id, targetVerseId);
+        const prevLevel = prog ? prog.mastery_level : 1;
+        const prevStreak = prog ? prog.correct_streak : 0;
+        const prevCorrect = prog ? prog.total_correct : 0;
+        const prevErrors = prog ? prog.total_errors : 0;
+        const prevLastQuizzedAt = prog ? prog.last_quizzed_at : null;
+
+        let streak = prevStreak;
+        let totalCorrect = prevCorrect;
+        let totalErrors = prevErrors;
+        let newLevel = prevLevel;
+
+        if (grade_value === 'got_it') {
+          totalCorrect += 1;
+          streak += 1;
+          newLevel = prevLevel < 3 ? 3 : (streak >= 2 ? 4 : prevLevel);
+        } else if (grade_value === 'missed') {
+          totalErrors += 1;
+          streak = 0;
+          newLevel = prevLevel > 2 ? prevLevel - 1 : prevLevel;
+        }
+
+        meta.history.push({
+          index: existing.current_index,
+          verse_id: targetVerseId,
+          prev_result: nextResults[targetVerseId] ?? null,
+          changed_progress: true,
+          prev_level: prevLevel,
+          prev_streak: prevStreak,
+          prev_correct: prevCorrect,
+          prev_errors: prevErrors,
+          prev_last_quizzed_at: prevLastQuizzedAt
+        });
+        if (meta.history.length > 50) meta.history = meta.history.slice(-50);
+
+        upsertProgStmt.run(existing.quizzer_id, targetVerseId, newLevel, streak, totalCorrect, totalErrors);
+        nextResults[targetVerseId] = grade_value;
+        progressEvent = {
+          quizzer_id: existing.quizzer_id,
+          verse_id: targetVerseId,
+          prevLevel,
+          newLevel
+        };
+      }
+
+      db.prepare(`
+        UPDATE quoting_sessions SET
+          active_parent_id = ?,
+          current_index = ?,
+          word_cursor = ?,
+          results_json = ?,
+          mode = ?,
+          status = ?,
+          updated_by_name = ?,
+          updated_at = datetime('now')
+        WHERE id = ?
+      `).run(
+        nextParentId,
+        nextIndex,
+        nextWordCursor,
+        serializeSessionResults(nextResults, meta),
+        nextMode,
+        nextStatus,
+        nextByName,
+        sessionId
+      );
+    });
+    tx();
+
+    if (progressEvent) {
+      io.to(`team:${req.user.team_id}`).emit('progress:updated', progressEvent);
+      if (progressEvent.newLevel >= 3 && !undo_last) {
+        autoCompleteTodayAssignment(existing.quizzer_id, progressEvent.verse_id, req.user.team_id);
+      }
+    }
+
+    const updatedRow = db.prepare('SELECT * FROM quoting_sessions WHERE id = ?').get(sessionId);
+    const hydrated = hydrateSession(updatedRow);
+
+    emitSessionUpdated(updatedRow, hydrated, {
       by: nextByName,
       byUserId: nextParentId
     });
@@ -2307,11 +2632,11 @@ function createApiRouter(io, getNetworkInfo, port) {
     res.json(hydrated);
   });
 
-  router.post('/quoting-sessions/:id/resume', requireRole('parent', 'coach'), (req, res) => {
+  router.post('/quoting-sessions/:id/resume', (req, res) => {
     const sessionId = Number(req.params.id);
     const existing = db.prepare('SELECT * FROM quoting_sessions WHERE id = ? AND team_id = ?').get(sessionId, req.user.team_id);
     if (!existing) return res.status(404).json({ error: 'Quoting session not found' });
-    if (req.user.role === 'parent' && !isParentLinkedTo(req.user.id, existing.quizzer_id)) {
+    if (!canAccessQuotingSession(req.user, existing)) {
       return res.status(403).json({ error: 'Forbidden' });
     }
 
@@ -2326,9 +2651,9 @@ function createApiRouter(io, getNetworkInfo, port) {
 
     db.prepare('UPDATE notifications SET is_read = 1 WHERE session_id = ?').run(sessionId);
 
-    const hydrated = hydrateSession(db.prepare('SELECT * FROM quoting_sessions WHERE id = ?').get(sessionId));
-    io.to(`quizzer:${existing.quizzer_id}`).emit('session:updated', {
-      session: hydrated,
+    const updatedRow = db.prepare('SELECT * FROM quoting_sessions WHERE id = ?').get(sessionId);
+    const hydrated = hydrateSession(updatedRow);
+    emitSessionUpdated(updatedRow, hydrated, {
       by: req.user.name,
       byUserId: req.user.id,
       action: 'resumed'
@@ -2339,10 +2664,10 @@ function createApiRouter(io, getNetworkInfo, port) {
     res.json(hydrated);
   });
 
-  router.delete('/quoting-sessions/:id', requireRole('parent', 'coach'), (req, res) => {
+  router.delete('/quoting-sessions/:id', (req, res) => {
     const existing = db.prepare('SELECT * FROM quoting_sessions WHERE id = ? AND team_id = ?').get(req.params.id, req.user.team_id);
     if (!existing) return res.status(404).json({ error: 'Not found' });
-    if (req.user.role === 'parent' && !isParentLinkedTo(req.user.id, existing.quizzer_id)) {
+    if (!canAccessQuotingSession(req.user, existing)) {
       return res.status(403).json({ error: 'Forbidden' });
     }
     db.prepare('DELETE FROM quoting_sessions WHERE id = ?').run(req.params.id);

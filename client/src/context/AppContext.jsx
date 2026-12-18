@@ -73,7 +73,7 @@ export function AppProvider({ children }) {
 
   const refreshSessions = useCallback(async () => {
     const user = currentUserRef.current;
-    if (!getAuthToken() || !user || !['parent', 'coach'].includes(user.role)) {
+    if (!getAuthToken() || !user) {
       setActiveSessions([]);
       return;
     }
