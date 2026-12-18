@@ -398,7 +398,7 @@ function createApiRouter(io, getNetworkInfo, port) {
     res.json({ ok: true });
   });
 
-  router.post('/auth/change-password', requireAuth, (req, res) => {
+  router.post('/auth/change-password', requireAuth, requireRole('coach'), (req, res) => {
     const { currentPassword, newPassword } = req.body || {};
     if (!currentPassword || !newPassword || String(newPassword).length < 4) {
       return res.status(400).json({ error: 'Provide current password and a new password of at least 4 characters.' });

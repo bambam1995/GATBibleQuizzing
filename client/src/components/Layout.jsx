@@ -556,46 +556,53 @@ export default function Layout({ children }) {
                 </div>
               )}
 
-              {/* Change Password (All Authenticated Users) */}
-              <form onSubmit={handleChangePassword} className="rounded-xl bg-slate-900/80 border border-slate-800 p-4 space-y-3">
-                <div className="text-sm font-bold text-white flex items-center gap-2">
-                  <KeyRound className="w-4 h-4 text-indigo-400" />
-                  Change Password (@{currentUser.username})
+              {/* Password Management (Coaches Only) */}
+              {currentUser.role === 'coach' ? (
+                <form onSubmit={handleChangePassword} className="rounded-xl bg-slate-900/80 border border-slate-800 p-4 space-y-3">
+                  <div className="text-sm font-bold text-white flex items-center gap-2">
+                    <KeyRound className="w-4 h-4 text-indigo-400" />
+                    Change Password (@{currentUser.username})
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    <input
+                      type="password"
+                      placeholder="Current password"
+                      value={pwForm.currentPassword}
+                      onChange={(e) => setPwForm({ ...pwForm, currentPassword: e.target.value })}
+                      className="bg-[#0b0f19] border border-slate-700 rounded-lg px-3 py-2 text-xs text-white"
+                      required
+                    />
+                    <input
+                      type="password"
+                      placeholder="New password"
+                      value={pwForm.newPassword}
+                      onChange={(e) => setPwForm({ ...pwForm, newPassword: e.target.value })}
+                      className="bg-[#0b0f19] border border-slate-700 rounded-lg px-3 py-2 text-xs text-white"
+                      required
+                    />
+                    <input
+                      type="password"
+                      placeholder="Confirm new"
+                      value={pwForm.confirmPassword}
+                      onChange={(e) => setPwForm({ ...pwForm, confirmPassword: e.target.value })}
+                      className="bg-[#0b0f19] border border-slate-700 rounded-lg px-3 py-2 text-xs text-white"
+                      required
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={pwBusy}
+                    className="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-bold text-white"
+                  >
+                    {pwBusy ? 'Updating...' : 'Update Password'}
+                  </button>
+                </form>
+              ) : (
+                <div className="rounded-xl bg-slate-900/80 border border-slate-800 p-4 flex items-center gap-2.5 text-xs text-slate-400">
+                  <KeyRound className="w-4 h-4 text-slate-500 shrink-0" />
+                  Need a password reset? Ask your team Coach to reset your password from the Coach Dashboard.
                 </div>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                  <input
-                    type="password"
-                    placeholder="Current password"
-                    value={pwForm.currentPassword}
-                    onChange={(e) => setPwForm({ ...pwForm, currentPassword: e.target.value })}
-                    className="bg-[#0b0f19] border border-slate-700 rounded-lg px-3 py-2 text-xs text-white"
-                    required
-                  />
-                  <input
-                    type="password"
-                    placeholder="New password"
-                    value={pwForm.newPassword}
-                    onChange={(e) => setPwForm({ ...pwForm, newPassword: e.target.value })}
-                    className="bg-[#0b0f19] border border-slate-700 rounded-lg px-3 py-2 text-xs text-white"
-                    required
-                  />
-                  <input
-                    type="password"
-                    placeholder="Confirm new"
-                    value={pwForm.confirmPassword}
-                    onChange={(e) => setPwForm({ ...pwForm, confirmPassword: e.target.value })}
-                    className="bg-[#0b0f19] border border-slate-700 rounded-lg px-3 py-2 text-xs text-white"
-                    required
-                  />
-                </div>
-                <button
-                  type="submit"
-                  disabled={pwBusy}
-                  className="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-bold text-white"
-                >
-                  {pwBusy ? 'Updating...' : 'Update Password'}
-                </button>
-              </form>
+              )}
 
               {/* Parent Linked Children Multi-Select */}
               {currentUser.role === 'parent' && (
