@@ -228,7 +228,7 @@ function initSchema() {
     CREATE TABLE IF NOT EXISTS game_scores (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       user_id INTEGER NOT NULL,
-      game_type TEXT NOT NULL CHECK(game_type IN ('rush', 'climb', 'clock', 'snake')),
+      game_type TEXT NOT NULL CHECK(game_type IN ('rush', 'climb', 'clock', 'snake', 'jumpword', 'crossref')),
       score INTEGER NOT NULL DEFAULT 0,
       verses_completed INTEGER NOT NULL DEFAULT 0,
       max_streak INTEGER NOT NULL DEFAULT 0,
@@ -438,6 +438,35 @@ function initSchema() {
   db.pragma('foreign_keys = ON');
   migrateExistingUsers();
   migrateTeamsAndParentLinks();
+  migrateGameScoresConstraint();
+}
+
+function migrateGameScoresConstraint(targetDb = db) {
+  const row = targetDb.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'game_scores'").get();
+  if (!row || !row.sql || row.sql.includes("'jumpword'")) return;
+
+  targetDb.pragma('foreign_keys = OFF');
+  try {
+    targetDb.exec(`
+      CREATE TABLE game_scores_new (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL,
+        game_type TEXT NOT NULL CHECK(game_type IN ('rush', 'climb', 'clock', 'snake', 'jumpword', 'crossref')),
+        score INTEGER NOT NULL DEFAULT 0,
+        verses_completed INTEGER NOT NULL DEFAULT 0,
+        max_streak INTEGER NOT NULL DEFAULT 0,
+        accuracy_pct INTEGER NOT NULL DEFAULT 100,
+        played_at TEXT DEFAULT (datetime('now')),
+        FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+      );
+      INSERT INTO game_scores_new (id, user_id, game_type, score, verses_completed, max_streak, accuracy_pct, played_at)
+      SELECT id, user_id, game_type, score, verses_completed, max_streak, accuracy_pct, played_at FROM game_scores;
+      DROP TABLE game_scores;
+      ALTER TABLE game_scores_new RENAME TO game_scores;
+    `);
+  } finally {
+    targetDb.pragma('foreign_keys = ON');
+  }
 }
 
 function migrateTeamsAndParentLinks() {
@@ -1107,5 +1136,6 @@ module.exports = {
   importFullSnapshot,
   writeAtomicBackupJson,
   generateTeamCode,
-  createDefaultTeamChannels
+  createDefaultTeamChannels,
+  migrateGameScoresConstraint
 };

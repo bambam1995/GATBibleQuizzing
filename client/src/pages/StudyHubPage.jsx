@@ -28,6 +28,29 @@ import {
 import { useApp } from '../context/AppContext';
 import { apiFetch, MASTERY_META } from '../utils/api';
 
+function cleanTokenClient(token) {
+  return String(token || '')
+    .replace(/[.,;:!?"()—–-]/g, '')
+    .replace(/^'+|'+$/g, '')
+    .trim()
+    .toLowerCase();
+}
+
+function renderSingleWordHighlight(text, targetLower, badgeClass = 'bg-amber-500/30 text-amber-200 px-1 rounded font-bold') {
+  if (!text || !targetLower) return text;
+  return text.split(/(\s+)/).map((token, idx) => {
+    const clean = cleanTokenClient(token);
+    if (clean === targetLower) {
+      return (
+        <mark key={idx} className={badgeClass}>
+          {token}
+        </mark>
+      );
+    }
+    return <React.Fragment key={idx}>{token}</React.Fragment>;
+  });
+}
+
 function splitIntoNaturalPhrases(text) {
   if (!text) return [];
   // Split first on natural clause punctuation while keeping punctuation attached
@@ -79,6 +102,8 @@ function verifyExactVerse(expectedText, typedText) {
 
 export default function StudyHubPage() {
   const {
+    currentUser,
+    activeDivisions,
     defaultQuizzerId,
     studyFocusVerseId,
     setStudyFocusVerseId,
@@ -87,15 +112,31 @@ export default function StudyHubPage() {
   } = useApp();
 
   const [subTab, setSubTab] = useState('reader'); // 'reader' | 'memorize' | 'quickref'
+  const [divisionScope, setDivisionScope] = useState(() =>
+    currentUser?.role === 'quizzer' && currentUser?.division ? currentUser.division : 'All'
+  );
   const [verses, setVerses] = useState([]);
   const [quickRef, setQuickRef] = useState({ numbers: [], people: [], places: [], lists: [] });
-  const [quickRefFilter, setQuickRefFilter] = useState('numbers');
+  const [concordance, setConcordance] = useState({
+    totalVerses: 0,
+    counts: { oneX: 0, twoX: 0, threeX: 0 },
+    oneX: [],
+    twoX: [],
+    threeX: [],
+    byVerse: {}
+  });
+  const [quickRefFilter, setQuickRefFilter] = useState('oneX');
+  const [concordanceSearch, setConcordanceSearch] = useState('');
+  const [showAllConcordance, setShowAllConcordance] = useState(false);
 
-  // Reader filters
+  // Reader filters & 1x / 2x / 3x toggles
   const [chapterFilter, setChapterFilter] = useState('all');
   const [search, setSearch] = useState('');
   const [showVerseNums, setShowVerseNums] = useState(true);
-  const [highlightUniques, setHighlightUniques] = useState(true);
+  const [show1x, setShow1x] = useState(true);
+  const [show2x, setShow2x] = useState(true);
+  const [show3x, setShow3x] = useState(true);
+  const [xrefWord, setXrefWord] = useState(null);
 
   // Audio / TTS
   const [speakingId, setSpeakingId] = useState(null);
@@ -163,23 +204,61 @@ export default function StudyHubPage() {
   const [cardFlipped, setCardFlipped] = useState(false);
 
   useEffect(() => {
-    Promise.all([apiFetch('/api/verses'), apiFetch('/api/quick-reference')]).then(([v, qr]) => {
-      setVerses(v);
-      setQuickRef(qr);
+    const divParam = encodeURIComponent(divisionScope);
+    Promise.all([
+      apiFetch(`/api/verses?division=${divParam}`),
+      apiFetch(`/api/quick-reference?division=${divParam}`),
+      apiFetch(`/api/concordance?division=${divParam}`)
+    ]).then(([v, qr, conc]) => {
       if (studyFocusVerseId) {
         const idx = v.findIndex((x) => x.id === studyFocusVerseId);
         if (idx >= 0) {
+          setVerses(v);
+          setQuickRef(qr);
+          setConcordance(conc);
           setSelectedIdx(idx);
           setSubTab('memorize');
+          setStudyFocusVerseId(null);
+          return;
+        }
+        if (divisionScope !== 'All') {
+          setDivisionScope('All');
+          return;
         }
         setStudyFocusVerseId(null);
       }
+      setVerses(v);
+      setQuickRef(qr);
+      setConcordance(conc);
+      setSelectedIdx(0);
     });
     return () => {
       if ('speechSynthesis' in window) window.speechSynthesis.cancel();
       clearInterval(partnerTimerRef.current);
     };
-  }, [versesVersion, studyFocusVerseId, setStudyFocusVerseId]);
+  }, [versesVersion, divisionScope, studyFocusVerseId, setStudyFocusVerseId]);
+
+  const wordEntryMap = useMemo(() => {
+    const map = new Map();
+    for (const item of concordance.oneX || []) map.set(item.word, item);
+    for (const item of concordance.twoX || []) map.set(item.word, item);
+    for (const item of concordance.threeX || []) map.set(item.word, item);
+    return map;
+  }, [concordance]);
+
+  const openCrossRef = (wordLower) => {
+    const entry = wordEntryMap.get(wordLower);
+    if (entry) setXrefWord(entry);
+  };
+
+  const jumpToMemorizeVerseId = (verseId) => {
+    const idx = verses.findIndex((x) => x.id === verseId);
+    if (idx >= 0) {
+      setSelectedIdx(idx);
+      setSubTab('memorize');
+      setXrefWord(null);
+    }
+  };
 
   const chapters = useMemo(
     () => [...new Set(verses.map((v) => v.chapter))].sort((a, b) => a - b),
@@ -375,19 +454,43 @@ export default function StudyHubPage() {
   };
 
   const renderHighlightedText = (verse) => {
-    if (!highlightUniques || !verse.unique_words?.length) return verse.text;
-    const uniqueSet = new Set(verse.unique_words.map((w) => w.toLowerCase()));
+    const bucket = concordance.byVerse?.[verse.id];
+    const oneSet = show1x ? new Set(bucket?.oneX || []) : new Set();
+    const twoSet = show2x ? new Set(bucket?.twoX || []) : new Set();
+    const threeSet = show3x ? new Set(bucket?.threeX || []) : new Set();
+
+    if (oneSet.size === 0 && twoSet.size === 0 && threeSet.size === 0) {
+      return verse.text;
+    }
+
     return verse.text.split(/(\s+)/).map((token, idx) => {
-      const clean = token.replace(/[.,;:!?"'()—–-]/g, '').toLowerCase();
-      if (clean && uniqueSet.has(clean)) {
+      const clean = cleanTokenClient(token);
+      if (!clean) return <React.Fragment key={idx}>{token}</React.Fragment>;
+
+      let freq = 0;
+      let style = '';
+      if (oneSet.has(clean)) {
+        freq = 1;
+        style = 'bg-amber-500/25 text-amber-200 border-amber-500/40 hover:bg-amber-500/40';
+      } else if (twoSet.has(clean)) {
+        freq = 2;
+        style = 'bg-sky-500/25 text-sky-200 border-sky-500/40 hover:bg-sky-500/40';
+      } else if (threeSet.has(clean)) {
+        freq = 3;
+        style = 'bg-violet-500/25 text-violet-200 border-violet-500/40 hover:bg-violet-500/40';
+      }
+
+      if (freq > 0) {
         return (
-          <mark
+          <button
             key={idx}
-            className="bg-amber-500/25 text-amber-200 px-1 rounded border border-amber-500/40 font-semibold"
-            title="Unique word (appears once in season material)"
+            type="button"
+            onClick={() => openCrossRef(clean)}
+            className={`inline px-1 rounded border font-semibold transition cursor-pointer ${style}`}
+            title={`${freq}x word in ${divisionScope} material — click for cross-references`}
           >
             {token}
-          </mark>
+          </button>
         );
       }
       return <React.Fragment key={idx}>{token}</React.Fragment>;
@@ -491,7 +594,7 @@ export default function StudyHubPage() {
           {[
             { id: 'reader', label: 'Verse Reader', icon: BookOpen },
             { id: 'memorize', label: '5 Memorization Methods', icon: Layers },
-            { id: 'quickref', label: 'Quick Reference', icon: ListChecks }
+            { id: 'quickref', label: '1x/2x/3x & Quick Ref', icon: ListChecks }
           ].map((t) => {
             const Icon = t.icon;
             return (
@@ -525,16 +628,55 @@ export default function StudyHubPage() {
               <option value={1.35} className="bg-slate-900">1.35x</option>
             </select>
           </label>
-          <button
-            onClick={() => setAudioLoop((v) => !v)}
-            className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border font-semibold ${
-              audioLoop
-                ? 'bg-emerald-500/20 border-emerald-500/40 text-emerald-300'
-                : 'bg-[#111827] border-slate-800 text-slate-400'
-            }`}
-          >
-            <Repeat className="w-3.5 h-3.5" /> Loop
-          </button>
+            <button
+              onClick={() => setAudioLoop((v) => !v)}
+              className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border font-semibold ${
+                audioLoop
+                  ? 'bg-emerald-500/20 border-emerald-500/40 text-emerald-300'
+                  : 'bg-[#111827] border-slate-800 text-slate-400'
+              }`}
+            >
+              <Repeat className="w-3.5 h-3.5" /> Loop
+            </button>
+          </div>
+      </div>
+
+      {/* Division Scope Selector (Accurate 1x/2x/3x & Quick Ref per Division) */}
+      <div className="rounded-2xl bg-[#111827] border border-slate-800 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400 mr-1">
+            Material Scope:
+          </span>
+          {['All', ...(activeDivisions || ['Beginner', 'Junior', 'Intermediate', 'Senior'])].map((div) => (
+            <button
+              key={div}
+              type="button"
+              onClick={() => {
+                setDivisionScope(div);
+                setChapterFilter('all');
+                setShowAllConcordance(false);
+              }}
+              className={`px-2.5 py-1 rounded-lg text-xs font-bold border transition ${
+                divisionScope === div
+                  ? 'bg-indigo-600 text-white border-indigo-500'
+                  : 'bg-[#0b0f19] border-slate-800 text-slate-400 hover:text-white'
+              }`}
+            >
+              {div === 'All' ? 'All Material' : div}
+            </button>
+          ))}
+        </div>
+        <div className="flex flex-wrap items-center gap-2 text-[11px] font-semibold">
+          <span className="text-slate-400">{verses.length} verses</span>
+          <span className="px-2 py-0.5 rounded-md bg-amber-500/15 text-amber-300 border border-amber-500/30">
+            1x: {concordance.counts?.oneX || 0}
+          </span>
+          <span className="px-2 py-0.5 rounded-md bg-sky-500/15 text-sky-300 border border-sky-500/30">
+            2x: {concordance.counts?.twoX || 0}
+          </span>
+          <span className="px-2 py-0.5 rounded-md bg-violet-500/15 text-violet-300 border border-violet-500/30">
+            3x: {concordance.counts?.threeX || 0}
+          </span>
         </div>
       </div>
 
@@ -576,16 +718,41 @@ export default function StudyHubPage() {
               Verse #s
             </button>
 
-            <button
-              onClick={() => setHighlightUniques((v) => !v)}
-              className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-semibold ${
-                highlightUniques
-                  ? 'bg-amber-500/20 border-amber-500/40 text-amber-300'
-                  : 'bg-slate-900 border-slate-700 text-slate-400'
-              }`}
-            >
-              <Sparkles className="w-3.5 h-3.5" /> Unique Words
-            </button>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setShow1x((v) => !v)}
+                className={`inline-flex items-center gap-1 px-2.5 py-2 rounded-xl border text-xs font-bold ${
+                  show1x
+                    ? 'bg-amber-500/20 border-amber-500/40 text-amber-300'
+                    : 'bg-slate-900 border-slate-700 text-slate-500'
+                }`}
+              >
+                <Sparkles className="w-3 h-3" /> 1x
+              </button>
+              <button
+                type="button"
+                onClick={() => setShow2x((v) => !v)}
+                className={`inline-flex items-center gap-1 px-2.5 py-2 rounded-xl border text-xs font-bold ${
+                  show2x
+                    ? 'bg-sky-500/20 border-sky-500/40 text-sky-300'
+                    : 'bg-slate-900 border-slate-700 text-slate-500'
+                }`}
+              >
+                2x
+              </button>
+              <button
+                type="button"
+                onClick={() => setShow3x((v) => !v)}
+                className={`inline-flex items-center gap-1 px-2.5 py-2 rounded-xl border text-xs font-bold ${
+                  show3x
+                    ? 'bg-violet-500/20 border-violet-500/40 text-violet-300'
+                    : 'bg-slate-900 border-slate-700 text-slate-500'
+                }`}
+              >
+                3x
+              </button>
+            </div>
           </div>
 
           <div className="space-y-3">
@@ -632,21 +799,51 @@ export default function StudyHubPage() {
                   <p className="text-sm sm:text-base text-slate-100 leading-relaxed">
                     {renderHighlightedText(v)}
                   </p>
-                  {highlightUniques && v.unique_words?.length > 0 && (
-                    <div className="mt-3 flex flex-wrap items-center gap-1.5">
-                      <span className="text-[10px] uppercase tracking-wider text-slate-500 font-bold mr-1">
-                        Unique:
-                      </span>
-                      {v.unique_words.slice(0, 8).map((uw, i) => (
-                        <span
-                          key={i}
-                          className="px-2 py-0.5 rounded-md bg-amber-500/10 border border-amber-500/25 text-amber-300 text-[11px]"
-                        >
-                          {uw}
-                        </span>
-                      ))}
-                    </div>
-                  )}
+                  {(() => {
+                    const b = concordance.byVerse?.[v.id];
+                    if (!b) return null;
+                    const oneList = show1x ? b.oneX : [];
+                    const twoList = show2x ? b.twoX : [];
+                    const threeList = show3x ? b.threeX : [];
+                    if (!oneList.length && !twoList.length && !threeList.length) return null;
+                    return (
+                      <div className="mt-3 flex flex-wrap items-center gap-1.5">
+                        {oneList.map((w) => (
+                          <button
+                            key={`1-${w}`}
+                            type="button"
+                            onClick={() => openCrossRef(w)}
+                            className="px-2 py-0.5 rounded-md bg-amber-500/15 border border-amber-500/30 text-amber-300 text-[11px] font-semibold hover:bg-amber-500/25"
+                            title="1x unique word"
+                          >
+                            1x: {wordEntryMap.get(w)?.display || w}
+                          </button>
+                        ))}
+                        {twoList.map((w) => (
+                          <button
+                            key={`2-${w}`}
+                            type="button"
+                            onClick={() => openCrossRef(w)}
+                            className="px-2 py-0.5 rounded-md bg-sky-500/15 border border-sky-500/30 text-sky-300 text-[11px] font-semibold hover:bg-sky-500/25"
+                            title="2x cross-reference — tap to view both verses"
+                          >
+                            2x: {wordEntryMap.get(w)?.display || w}
+                          </button>
+                        ))}
+                        {threeList.map((w) => (
+                          <button
+                            key={`3-${w}`}
+                            type="button"
+                            onClick={() => openCrossRef(w)}
+                            className="px-2 py-0.5 rounded-md bg-violet-500/15 border border-violet-500/30 text-violet-300 text-[11px] font-semibold hover:bg-violet-500/25"
+                            title="3x cross-reference — tap to view all 3 occurrences"
+                          >
+                            3x: {wordEntryMap.get(w)?.display || w}
+                          </button>
+                        ))}
+                      </div>
+                    );
+                  })()}
                 </div>
               );
             })}
@@ -723,6 +920,49 @@ export default function StudyHubPage() {
                 {speakingId === currentVerse.id ? 'Stop Audio' : 'Listen'}
               </button>
             </div>
+
+            {/* Quick 1x / 2x / 3x Cross-Ref Strip for Current Verse */}
+            {(() => {
+              const cb = concordance.byVerse?.[currentVerse.id];
+              if (!cb || (!cb.oneX.length && !cb.twoX.length && !cb.threeX.length)) return null;
+              return (
+                <div className="rounded-xl bg-[#0b0f19] border border-slate-800 p-3 flex flex-wrap items-center gap-1.5">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 mr-1">
+                    {divisionScope} Word Refs:
+                  </span>
+                  {cb.oneX.map((w) => (
+                    <button
+                      key={`m1-${w}`}
+                      type="button"
+                      onClick={() => openCrossRef(w)}
+                      className="px-2 py-0.5 rounded-md bg-amber-500/15 border border-amber-500/30 text-amber-300 text-[11px] font-semibold hover:bg-amber-500/25"
+                    >
+                      1x: {wordEntryMap.get(w)?.display || w}
+                    </button>
+                  ))}
+                  {cb.twoX.map((w) => (
+                    <button
+                      key={`m2-${w}`}
+                      type="button"
+                      onClick={() => openCrossRef(w)}
+                      className="px-2 py-0.5 rounded-md bg-sky-500/15 border border-sky-500/30 text-sky-300 text-[11px] font-semibold hover:bg-sky-500/25"
+                    >
+                      2x: {wordEntryMap.get(w)?.display || w}
+                    </button>
+                  ))}
+                  {cb.threeX.map((w) => (
+                    <button
+                      key={`m3-${w}`}
+                      type="button"
+                      onClick={() => openCrossRef(w)}
+                      className="px-2 py-0.5 rounded-md bg-violet-500/15 border border-violet-500/30 text-violet-300 text-[11px] font-semibold hover:bg-violet-500/25"
+                    >
+                      3x: {wordEntryMap.get(w)?.display || w}
+                    </button>
+                  ))}
+                </div>
+              );
+            })()}
 
             {/* METHOD 1: PHRASE-CHAINING (10x–15x REPETITION) */}
             {memMethod === 'phrase-chain' && (
@@ -1502,48 +1742,244 @@ export default function StudyHubPage() {
         </div>
       )}
 
-      {/* TAB 3: QUICK REFERENCE SHEET */}
+      {/* TAB 3: QUICK REFERENCE & 1X / 2X / 3X CONCORDANCE */}
       {subTab === 'quickref' && (
         <div className="space-y-4">
-          <div className="flex flex-wrap gap-2">
-            {[
-              { id: 'numbers', label: `Numbers (${quickRef.numbers.length})` },
-              { id: 'people', label: `People (${quickRef.people.length})` },
-              { id: 'places', label: `Places (${quickRef.places.length})` },
-              { id: 'lists', label: `Lists (${quickRef.lists.length})` }
-            ].map((cat) => (
-              <button
-                key={cat.id}
-                onClick={() => setQuickRefFilter(cat.id)}
-                className={`px-3.5 py-2 rounded-xl text-xs font-bold border ${
-                  quickRefFilter === cat.id
-                    ? 'bg-indigo-600/25 border-indigo-500/50 text-indigo-300'
-                    : 'bg-[#111827] border-slate-800 text-slate-400 hover:text-white'
-                }`}
-              >
-                {cat.label}
-              </button>
-            ))}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap gap-1.5">
+              {[
+                { id: 'oneX', label: `1x Unique (${concordance.counts?.oneX || 0})`, activeCls: 'bg-amber-500/25 border-amber-500/50 text-amber-200' },
+                { id: 'twoX', label: `2x Cross-Ref (${concordance.counts?.twoX || 0})`, activeCls: 'bg-sky-500/25 border-sky-500/50 text-sky-200' },
+                { id: 'threeX', label: `3x Cross-Ref (${concordance.counts?.threeX || 0})`, activeCls: 'bg-violet-500/25 border-violet-500/50 text-violet-200' },
+                { id: 'numbers', label: `Numbers (${quickRef.numbers.length})` },
+                { id: 'people', label: `People (${quickRef.people.length})` },
+                { id: 'places', label: `Places (${quickRef.places.length})` },
+                { id: 'lists', label: `Lists (${quickRef.lists.length})` }
+              ].map((cat) => (
+                <button
+                  key={cat.id}
+                  onClick={() => {
+                    setQuickRefFilter(cat.id);
+                    setShowAllConcordance(false);
+                  }}
+                  className={`px-3 py-2 rounded-xl text-xs font-bold border transition ${
+                    quickRefFilter === cat.id
+                      ? cat.activeCls || 'bg-indigo-600/25 border-indigo-500/50 text-indigo-300'
+                      : 'bg-[#111827] border-slate-800 text-slate-400 hover:text-white'
+                  }`}
+                >
+                  {cat.label}
+                </button>
+              ))}
+            </div>
+
+            {['oneX', 'twoX', 'threeX'].includes(quickRefFilter) && (
+              <div className="relative min-w-[220px] flex-1 sm:max-w-xs">
+                <Search className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-2.5" />
+                <input
+                  type="text"
+                  value={concordanceSearch}
+                  onChange={(e) => setConcordanceSearch(e.target.value)}
+                  placeholder="Filter word or reference (e.g., shield, 23:1)..."
+                  className="w-full bg-[#111827] border border-slate-700 rounded-xl pl-8 pr-3 py-2 text-xs text-white focus:outline-none focus:border-indigo-500"
+                />
+              </div>
+            )}
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-            {(quickRef[quickRefFilter] || []).map((entry, idx) => (
-              <div
-                key={`${entry.verse_id}-${entry.item}-${idx}`}
-                className="rounded-xl bg-[#111827] border border-slate-800 p-4 space-y-1.5"
-              >
-                <div className="flex items-center justify-between">
-                  <span className="text-sm font-extrabold text-amber-300">{entry.item}</span>
-                  <span className="px-2 py-0.5 rounded-md bg-indigo-500/20 text-indigo-300 text-xs font-bold">
-                    {entry.reference}
-                  </span>
+          {['oneX', 'twoX', 'threeX'].includes(quickRefFilter) ? (
+            (() => {
+              const sourceList = concordance[quickRefFilter] || [];
+              const q = concordanceSearch.trim().toLowerCase();
+              const filtered = q
+                ? sourceList.filter(
+                    (e) =>
+                      e.word.includes(q) ||
+                      e.refs.some((r) => r.reference.toLowerCase().includes(q) || r.text.toLowerCase().includes(q))
+                  )
+                : sourceList;
+              const visible = showAllConcordance || q ? filtered : filtered.slice(0, 90);
+              const badgeMeta =
+                quickRefFilter === 'oneX'
+                  ? { label: '1x', cls: 'bg-amber-500/20 text-amber-300 border-amber-500/40', hl: 'bg-amber-500/30 text-amber-200 px-1 rounded font-bold' }
+                  : quickRefFilter === 'twoX'
+                  ? { label: '2x', cls: 'bg-sky-500/20 text-sky-300 border-sky-500/40', hl: 'bg-sky-500/30 text-sky-200 px-1 rounded font-bold' }
+                  : { label: '3x', cls: 'bg-violet-500/20 text-violet-300 border-violet-500/40', hl: 'bg-violet-500/30 text-violet-200 px-1 rounded font-bold' };
+
+              return (
+                <div className="space-y-3">
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    {visible.map((entry) => (
+                      <div
+                        key={`${quickRefFilter}-${entry.word}`}
+                        className="rounded-xl bg-[#111827] border border-slate-800 hover:border-slate-700 p-4 space-y-2.5"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setXrefWord(entry)}
+                            className="text-base font-extrabold text-white hover:text-indigo-300 transition text-left"
+                          >
+                            {entry.display}
+                          </button>
+                          <div className="flex items-center gap-1.5">
+                            <span className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold border ${badgeMeta.cls}`}>
+                              {badgeMeta.label} ({entry.verseCount} {entry.verseCount === 1 ? 'verse' : 'verses'})
+                            </span>
+                          </div>
+                        </div>
+
+                        <div className="space-y-2">
+                          {entry.refs.map((r) => (
+                            <div
+                              key={`${entry.word}-${r.verse_id}`}
+                              className="rounded-lg bg-[#0b0f19] border border-slate-800/90 p-2.5 text-xs space-y-1"
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="font-bold text-indigo-300">
+                                  {r.reference}
+                                  {r.occurrencesInVerse > 1 && (
+                                    <span className="ml-1.5 text-[10px] text-slate-400">
+                                      ({r.occurrencesInVerse}x in verse)
+                                    </span>
+                                  )}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => jumpToMemorizeVerseId(r.verse_id)}
+                                  className="text-[11px] font-semibold text-emerald-400 hover:underline"
+                                >
+                                  Memorize →
+                                </button>
+                              </div>
+                              <p className="text-slate-300 leading-relaxed">
+                                {renderSingleWordHighlight(r.text, entry.word, badgeMeta.hl)}
+                              </p>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+
+                  {filtered.length === 0 && (
+                    <div className="text-xs text-slate-500 p-6 text-center">
+                      No matching {badgeMeta.label} words found in {divisionScope}.
+                    </div>
+                  )}
+
+                  {!showAllConcordance && !q && filtered.length > visible.length && (
+                    <div className="text-center pt-2">
+                      <button
+                        type="button"
+                        onClick={() => setShowAllConcordance(true)}
+                        className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-bold text-slate-200"
+                      >
+                        Show All {filtered.length} Words
+                      </button>
+                    </div>
+                  )}
                 </div>
-                <p className="text-xs text-slate-400 leading-relaxed">{entry.snippet}</p>
+              );
+            })()
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              {(quickRef[quickRefFilter] || []).map((entry, idx) => (
+                <div
+                  key={`${entry.verse_id}-${entry.item}-${idx}`}
+                  className="rounded-xl bg-[#111827] border border-slate-800 p-4 space-y-1.5"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-sm font-extrabold text-amber-300">{entry.item}</span>
+                    <button
+                      type="button"
+                      onClick={() => jumpToMemorizeVerseId(entry.verse_id)}
+                      className="px-2 py-0.5 rounded-md bg-indigo-500/20 hover:bg-indigo-500/30 text-indigo-300 text-xs font-bold"
+                    >
+                      {entry.reference}
+                    </button>
+                  </div>
+                  <p className="text-xs text-slate-400 leading-relaxed">{entry.snippet}</p>
+                </div>
+              ))}
+              {(quickRef[quickRefFilter] || []).length === 0 && (
+                <div className="text-xs text-slate-500 p-6">No entries detected in this category yet.</div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Cross-Reference Drawer / Modal for Any 1x / 2x / 3x Word */}
+      {xrefWord && (
+        <div
+          className="fixed inset-0 bg-black/75 backdrop-blur-sm z-50 flex items-center justify-center p-4"
+          onClick={() => setXrefWord(null)}
+        >
+          <div
+            className="bg-[#111827] border border-slate-700 rounded-2xl w-full max-w-2xl overflow-hidden shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-4 border-b border-slate-800 flex items-center justify-between bg-[#0f172a]">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-lg font-extrabold text-white">“{xrefWord.display}”</span>
+                <span
+                  className={`px-2.5 py-0.5 rounded-full text-xs font-extrabold border ${
+                    xrefWord.count === 1
+                      ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
+                      : xrefWord.count === 2
+                      ? 'bg-sky-500/20 text-sky-300 border-sky-500/40'
+                      : 'bg-violet-500/20 text-violet-300 border-violet-500/40'
+                  }`}
+                >
+                  {xrefWord.count}x {xrefWord.count === 1 ? 'Unique Jump Word' : 'Cross-Reference'}
+                </span>
+                <span className="text-xs text-slate-400">
+                  {divisionScope === 'All' ? 'All Material' : `${divisionScope} Division`} • {concordance.totalVerses} verses
+                </span>
               </div>
-            ))}
-            {(quickRef[quickRefFilter] || []).length === 0 && (
-              <div className="text-xs text-slate-500 p-6">No entries detected in this category yet.</div>
-            )}
+              <button
+                type="button"
+                onClick={() => setXrefWord(null)}
+                className="text-slate-400 hover:text-white"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-3 max-h-[70vh] overflow-y-auto">
+              {xrefWord.refs.map((r) => {
+                const hlCls =
+                  xrefWord.count === 1
+                    ? 'bg-amber-500/30 text-amber-200 px-1 rounded font-bold'
+                    : xrefWord.count === 2
+                    ? 'bg-sky-500/30 text-sky-200 px-1 rounded font-bold'
+                    : 'bg-violet-500/30 text-violet-200 px-1 rounded font-bold';
+                return (
+                  <div
+                    key={r.verse_id}
+                    className="rounded-xl bg-[#0b0f19] border border-slate-800 p-4 space-y-2"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="px-2.5 py-0.5 rounded-lg bg-indigo-500/20 border border-indigo-500/30 text-indigo-300 text-xs font-extrabold">
+                        {r.reference}
+                        {r.occurrencesInVerse > 1 && ` (${r.occurrencesInVerse}x in verse)`}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => jumpToMemorizeVerseId(r.verse_id)}
+                        className="px-3 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-bold text-white"
+                      >
+                        Practice in Memorize
+                      </button>
+                    </div>
+                    <p className="text-sm text-slate-100 leading-relaxed">
+                      {renderSingleWordHighlight(r.text, xrefWord.word, hlCls)}
+                    </p>
+                  </div>
+                );
+              })}
+            </div>
           </div>
         </div>
       )}

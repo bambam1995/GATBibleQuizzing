@@ -1,5 +1,5 @@
-// Computes unique words (words appearing only once across all verses in the season's material)
-// and extracts Quick Reference data (numbers, people, places, lists).
+// Computes unique/rare words (1x, 2x, 3x occurrences across a division's material),
+// cross-reference concordance, and Quick Reference data (numbers, people, places, lists).
 
 const STOP_WORDS = new Set([
   'the', 'and', 'of', 'to', 'in', 'that', 'he', 'was', 'for', 'it', 'with',
@@ -16,24 +16,33 @@ const KNOWN_PEOPLE = [
   'Jesus', 'Christ', 'Peter', 'John', 'Paul', 'Barnabas', 'Stephen', 'Philip',
   'Saul', 'Ananias', 'Sapphira', 'Gamaliel', 'Cornelius', 'James', 'Herod',
   'Silas', 'Timothy', 'Luke', 'Theophilus', 'Matthias', 'Judas', 'Joseph',
-  'David', 'Joel', 'Moses', 'Abraham', 'Isaac', 'Jacob', 'God', 'Lord',
-  'Holy Ghost', 'Spirit', 'Father', 'Son', 'Apostles', 'Pharisees', 'Sadducees'
+  'David', 'Joel', 'Moses', 'Aaron', 'Abraham', 'Isaac', 'Jacob', 'Israel',
+  'God', 'Lord', 'LORD', 'Holy Ghost', 'Spirit', 'Father', 'Son',
+  'Apostles', 'Pharisees', 'Sadducees', 'King', 'Shepherd'
 ];
 
 const KNOWN_PLACES = [
   'Jerusalem', 'Judaea', 'Judea', 'Samaria', 'Galilee', 'Damascus', 'Antioch',
   'Nazareth', 'Bethlehem', 'Egypt', 'Rome', 'Ephesus', 'Corinth', 'Philippi',
   'Caesarea', 'Joppa', 'Gaza', 'Cyprus', 'Tarsus', 'Mount Olivet', 'Olivet',
-  'Temple', 'Heaven', 'Earth', 'Upper Room', 'Solomon\'s Porch', 'Beautiful Gate'
+  'Temple', 'Heaven', 'Earth', 'Upper Room', 'Solomon\'s Porch', 'Beautiful Gate',
+  'Zion', 'Hermon', 'Sanctuary', 'Tabernacle', 'Wilderness', 'Pit', 'Rock'
 ];
 
-const NUMBER_WORDS = /\b(one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirty|forty|fifty|hundred|thousand|three thousand|five thousand|first|second|third|seventh|ninth|twelfth|fortieth|\d+)\b/gi;
+const NUMBER_WORDS = /\b(one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirty|forty|fifty|hundred|thousand|ten thousands|three thousand|five thousand|first|second|third|seventh|ninth|twelfth|fortieth|\d+)\b/gi;
+
+function cleanToken(raw) {
+  return String(raw || '')
+    .replace(/[.,;:!?"()—–-]/g, '')
+    .replace(/^'+|'+$/g, '')
+    .trim();
+}
 
 function tokenize(text) {
-  return (text || '')
-    .replace(/[.,;:!?"'()—–-]/g, ' ')
+  return String(text || '')
+    .replace(/[.,;:!?"()—–-]/g, ' ')
     .split(/\s+/)
-    .map((w) => w.trim())
+    .map((w) => w.replace(/^'+|'+$/g, '').trim())
     .filter(Boolean);
 }
 
@@ -63,6 +72,94 @@ function computeUniqueWordsMap(verses) {
     result.set(v.id, uniques);
   }
   return result;
+}
+
+function buildWordConcordance(verses) {
+  const stats = new Map();
+
+  for (const v of verses) {
+    const ref = v.reference || `${v.book} ${v.chapter}:${v.verse}`;
+    const words = tokenize(v.text);
+    for (const raw of words) {
+      const lower = raw.toLowerCase();
+      if (lower.length < 2) continue;
+
+      let entry = stats.get(lower);
+      if (!entry) {
+        entry = {
+          word: lower,
+          display: raw,
+          count: 0,
+          verseHits: new Map()
+        };
+        stats.set(lower, entry);
+      }
+      entry.count += 1;
+
+      let hit = entry.verseHits.get(v.id);
+      if (!hit) {
+        hit = {
+          verse_id: v.id,
+          reference: ref,
+          book: v.book,
+          chapter: v.chapter,
+          verse: v.verse,
+          text: v.text,
+          occurrencesInVerse: 0
+        };
+        entry.verseHits.set(v.id, hit);
+      }
+      hit.occurrencesInVerse += 1;
+    }
+  }
+
+  const oneX = [];
+  const twoX = [];
+  const threeX = [];
+  const byVerse = {};
+
+  const ensureVerseBucket = (vid) => {
+    if (!byVerse[vid]) byVerse[vid] = { oneX: [], twoX: [], threeX: [] };
+    return byVerse[vid];
+  };
+
+  for (const entry of stats.values()) {
+    if (entry.count < 1 || entry.count > 3) continue;
+    const refs = [...entry.verseHits.values()];
+    const item = {
+      word: entry.word,
+      display: entry.display,
+      count: entry.count,
+      verseCount: refs.length,
+      refs
+    };
+    const bucketKey = entry.count === 1 ? 'oneX' : entry.count === 2 ? 'twoX' : 'threeX';
+    if (entry.count === 1) oneX.push(item);
+    else if (entry.count === 2) twoX.push(item);
+    else threeX.push(item);
+
+    for (const hit of refs) {
+      ensureVerseBucket(hit.verse_id)[bucketKey].push(entry.word);
+    }
+  }
+
+  const byAlpha = (a, b) => a.word.localeCompare(b.word);
+  oneX.sort(byAlpha);
+  twoX.sort(byAlpha);
+  threeX.sort(byAlpha);
+
+  return {
+    totalVerses: verses.length,
+    counts: {
+      oneX: oneX.length,
+      twoX: twoX.length,
+      threeX: threeX.length
+    },
+    oneX,
+    twoX,
+    threeX,
+    byVerse
+  };
 }
 
 function extractQuickReference(verses) {
@@ -114,6 +211,8 @@ function extractQuickReference(verses) {
 
 module.exports = {
   computeUniqueWordsMap,
+  buildWordConcordance,
   extractQuickReference,
+  cleanToken,
   tokenize
 };

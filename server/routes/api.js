@@ -19,7 +19,7 @@ const {
   pullCustomKjvReferences,
   verseMatchesDivision
 } = require('../officialMaterial');
-const { extractQuickReference, tokenize, computeUniqueWordsMap } = require('../uniqueWords');
+const { extractQuickReference, tokenize, computeUniqueWordsMap, buildWordConcordance } = require('../uniqueWords');
 const { getPublicVapidKey, sendPausedSessionNotifications } = require('../push');
 const { hashPassword, verifyPassword, generateSessionToken, sanitizeUser } = require('../auth');
 
@@ -969,9 +969,25 @@ function createApiRouter(io, getNetworkInfo, port) {
     res.json({ ok: true });
   });
 
+  function getVersesForDivision(division) {
+    const all = db.prepare('SELECT * FROM verses ORDER BY book ASC, chapter ASC, verse ASC').all();
+    return !division || division === 'All'
+      ? all
+      : all.filter((v) => verseMatchesDivision(v.division_tag, division));
+  }
+
   router.get('/quick-reference', (req, res) => {
-    const verses = db.prepare('SELECT * FROM verses ORDER BY book, chapter, verse').all();
+    const verses = getVersesForDivision(req.query.division);
     res.json(extractQuickReference(verses));
+  });
+
+  router.get('/concordance', (req, res) => {
+    const division = String(req.query.division || 'All').trim() || 'All';
+    const verses = getVersesForDivision(division);
+    res.json({
+      division,
+      ...buildWordConcordance(verses)
+    });
   });
 
   // =========================================================================
@@ -1193,7 +1209,7 @@ function createApiRouter(io, getNetworkInfo, port) {
       reviewed_verse_ids = []
     } = req.body || {};
 
-    if (!['rush', 'climb', 'clock', 'snake'].includes(game_type)) {
+    if (!['rush', 'climb', 'clock', 'snake', 'jumpword', 'crossref'].includes(game_type)) {
       return res.status(400).json({ error: 'Invalid game_type' });
     }
 
