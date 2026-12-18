@@ -7,10 +7,12 @@ import {
   Star,
   CheckCircle2,
   Gamepad2,
-  Layers
+  Layers,
+  RefreshCw
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { apiFetch } from '../utils/api';
+import { getNeedToReviewVerses, getStudiedVerses } from '../utils/review';
 import VerseRushGame from '../components/games/VerseRushGame';
 import VerseClimbGame from '../components/games/VerseClimbGame';
 import BeatTheClockGame from '../components/games/BeatTheClockGame';
@@ -74,6 +76,9 @@ export default function GamesPage() {
     activeDivisions,
     defaultQuizzerId,
     setSelectedQuizzerId,
+    reviewLaunchPreset,
+    clearReviewLaunchPreset,
+    progressVersion,
     versesVersion,
     addToast
   } = useApp();
@@ -139,7 +144,17 @@ export default function GamesPage() {
 
   useEffect(() => {
     loadAll();
-  }, [loadAll, versesVersion]);
+  }, [loadAll, versesVersion, progressVersion]);
+
+  useEffect(() => {
+    if (reviewLaunchPreset?.target === 'games') {
+      setScope(reviewLaunchPreset.filter === 'studied' ? 'studied' : 'review');
+      clearReviewLaunchPreset();
+    }
+  }, [reviewLaunchPreset, clearReviewLaunchPreset]);
+
+  const needToReviewVerses = useMemo(() => getNeedToReviewVerses(progressRows), [progressRows]);
+  const studiedVerses = useMemo(() => getStudiedVerses(progressRows), [progressRows]);
 
   const chapters = useMemo(
     () => [...new Set(verses.map((v) => v.chapter))].sort((a, b) => a - b),
@@ -151,6 +166,19 @@ export default function GamesPage() {
 
   const scopedVerses = useMemo(() => {
     if (scope === 'all') return verses;
+    if (scope === 'review') {
+      const reviewIds = new Set(needToReviewVerses.map((p) => p.verse_id));
+      const reviewSub = verses.filter((v) => reviewIds.has(v.id));
+      if (reviewSub.length >= 1) return reviewSub;
+      const studiedIds = new Set(studiedVerses.map((p) => p.verse_id));
+      const studiedSub = verses.filter((v) => studiedIds.has(v.id));
+      return studiedSub.length >= 1 ? studiedSub : verses;
+    }
+    if (scope === 'studied') {
+      const studiedIds = new Set(studiedVerses.map((p) => p.verse_id));
+      const studiedSub = verses.filter((v) => studiedIds.has(v.id));
+      return studiedSub.length >= 1 ? studiedSub : verses;
+    }
     if (scope === 'reached') {
       const reachedIds = new Set(progressRows.filter((p) => p.mastery_level >= 2).map((p) => p.verse_id));
       const subset = verses.filter((v) => reachedIds.has(v.id));
@@ -159,7 +187,7 @@ export default function GamesPage() {
     const ch = Number(scope);
     const subset = verses.filter((v) => v.chapter === ch);
     return subset.length >= 1 ? subset : verses;
-  }, [verses, progressRows, scope]);
+  }, [verses, progressRows, needToReviewVerses, studiedVerses, scope]);
 
   const handleFinishGame = async (payload) => {
     try {
@@ -287,6 +315,8 @@ export default function GamesPage() {
             className="bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs font-bold text-white"
           >
             <option value="all">Full {divisionScope === 'All' ? 'Season' : divisionScope} ({verses.length} verses)</option>
+            <option value="review">Need to Review ({needToReviewVerses.length} verses)</option>
+            <option value="studied">All Studied ({studiedVerses.length} verses)</option>
             <option value="reached">Reached Verses L2+ ({summary.reachedVersesCount})</option>
             {chapters.map((c) => (
               <option key={c} value={c}>{chapterPrefix}{c}</option>
@@ -383,6 +413,41 @@ export default function GamesPage() {
       </div>
 
       {/* Review & Achievement Stats Strip */}
+      {(needToReviewVerses.length > 0 || scope === 'review' || scope === 'studied') && (
+        <div className="rounded-2xl bg-[#111827] border border-sky-500/40 p-4 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <RefreshCw className="w-4 h-4 text-sky-400 shrink-0" />
+            <div className="text-xs text-slate-200">
+              {scope === 'review' ? (
+                <>
+                  <strong className="text-sky-300">Need to Review Mode Active:</strong> Games below focus on your {needToReviewVerses.length} studied verse(s) due for review and automatically mark them reviewed today!
+                </>
+              ) : scope === 'studied' ? (
+                <>
+                  <strong className="text-emerald-300">All Studied Mode Active:</strong> Practicing across all {studiedVerses.length} studied verses.
+                </>
+              ) : (
+                <>
+                  You have <strong className="text-sky-300">{needToReviewVerses.length} studied verse(s)</strong> that need review!
+                </>
+              )}
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setScope(scope === 'review' ? 'all' : 'review')}
+            className={`px-3.5 py-2 rounded-xl text-xs font-extrabold transition shrink-0 ${
+              scope === 'review'
+                ? 'bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700'
+                : 'bg-sky-500 hover:bg-sky-400 text-slate-950'
+            }`}
+          >
+            {scope === 'review' ? 'Show Full Division Pool' : `Focus Games on Need to Review (${needToReviewVerses.length})`}
+          </button>
+        </div>
+      )}
+
       <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
         <div className="rounded-2xl bg-[#111827] border border-slate-800 p-4">
           <div className="text-xs font-bold text-emerald-400 flex items-center gap-1.5">

@@ -25,6 +25,7 @@ import {
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { apiFetch, formatRelativeTime } from '../utils/api';
+import { getReviewStatus, isVerseStudied } from '../utils/review';
 
 const LEVEL_CARDS = [
   {
@@ -122,6 +123,8 @@ export default function QuotingSessionPage() {
     setResumeSessionId,
     linkedQuizzers,
     defaultQuizzerId,
+    reviewLaunchPreset,
+    clearReviewLaunchPreset,
     progressVersion,
     versesVersion,
     activeDivisions,
@@ -149,7 +152,7 @@ export default function QuotingSessionPage() {
   const [setLevelsOn, setSetLevelsOn] = useState(true);
   const [showHowLevels, setShowHowLevels] = useState(false);
   const [listenerMode, setListenerMode] = useState('here'); // 'here' | 'remote'
-  const [verseFilter, setVerseFilter] = useState('all'); // 'all' | 'missed'
+  const [verseFilter, setVerseFilter] = useState('all'); // 'all' | 'review' | 'missed' | 'studied'
   const [selectedTournamentId, setSelectedTournamentId] = useState('');
   const [fromVerseId, setFromVerseId] = useState('');
   const [toVerseId, setToVerseId] = useState('');
@@ -235,6 +238,17 @@ export default function QuotingSessionPage() {
     }
   }, [resumeSessionId, openSession, setResumeSessionId]);
 
+  useEffect(() => {
+    if (reviewLaunchPreset?.target === 'quoting') {
+      if (reviewLaunchPreset.quizzerId && currentUser.role !== 'quizzer') {
+        setSelectedQuizzerId(reviewLaunchPreset.quizzerId);
+      }
+      setVerseFilter(reviewLaunchPreset.filter === 'studied' ? 'studied' : 'review');
+      setLevelFilter('all');
+      clearReviewLaunchPreset();
+    }
+  }, [reviewLaunchPreset, clearReviewLaunchPreset, currentUser.role]);
+
   // Real-Time Socket.io Sync when the other device taps
   useEffect(() => {
     if (!socket || !session) return;
@@ -264,6 +278,14 @@ export default function QuotingSessionPage() {
     () => progressVerses.filter((v) => (Number(v.total_errors) || 0) > 0 && Number(v.mastery_level) < 3).length,
     [progressVerses]
   );
+  const reviewTotalCount = useMemo(
+    () => progressVerses.filter((v) => getReviewStatus(v).needsReview).length,
+    [progressVerses]
+  );
+  const studiedTotalCount = useMemo(
+    () => progressVerses.filter(isVerseStudied).length,
+    [progressVerses]
+  );
 
   const rangeVerses = useMemo(() => {
     if (progressVerses.length === 0) return [];
@@ -276,6 +298,12 @@ export default function QuotingSessionPage() {
     const slice = progressVerses.slice(startIdx, endIdx + 1);
     if (verseFilter === 'missed') {
       return slice.filter((v) => (Number(v.total_errors) || 0) > 0 && Number(v.mastery_level) < 3);
+    }
+    if (verseFilter === 'review') {
+      return slice.filter((v) => getReviewStatus(v).needsReview);
+    }
+    if (verseFilter === 'studied') {
+      return slice.filter(isVerseStudied);
     }
     return slice;
   }, [progressVerses, fromVerseId, toVerseId, verseFilter]);
@@ -780,6 +808,17 @@ export default function QuotingSessionPage() {
                 </button>
                 <button
                   type="button"
+                  onClick={() => setVerseFilter('review')}
+                  className={`px-4 py-2 rounded-full text-xs font-bold border transition ${
+                    verseFilter === 'review'
+                      ? 'border-sky-400 text-sky-300 bg-sky-400/10'
+                      : 'border-slate-700 text-slate-300 bg-[#0b0f19] hover:border-slate-500'
+                  }`}
+                >
+                  Need to Review ({reviewTotalCount})
+                </button>
+                <button
+                  type="button"
                   onClick={() => setVerseFilter('missed')}
                   className={`px-4 py-2 rounded-full text-xs font-bold border transition ${
                     verseFilter === 'missed'
@@ -788,6 +827,17 @@ export default function QuotingSessionPage() {
                   }`}
                 >
                   Missed only {missedTotalCount}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setVerseFilter('studied')}
+                  className={`px-4 py-2 rounded-full text-xs font-bold border transition ${
+                    verseFilter === 'studied'
+                      ? 'border-emerald-400 text-emerald-300 bg-emerald-400/10'
+                      : 'border-slate-700 text-slate-300 bg-[#0b0f19] hover:border-slate-500'
+                  }`}
+                >
+                  All studied ({studiedTotalCount})
                 </button>
               </div>
             </div>

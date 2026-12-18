@@ -1,7 +1,8 @@
 import React, { useEffect, useState, useCallback } from 'react';
-import { AlertTriangle, BookOpen, CheckCircle2, Flame, X } from 'lucide-react';
+import { AlertTriangle, BookOpen, CheckCircle2, Flame, Gamepad2, Mic, RotateCcw, X } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { apiFetch, MASTERY_META } from '../utils/api';
+import { getNeedToReviewVerses, getStudiedVerses, REVIEW_BADGE_CLASSES } from '../utils/review';
 
 export default function ProgressPage() {
   const {
@@ -14,6 +15,8 @@ export default function ProgressPage() {
     progressVersion,
     versesVersion,
     openStudyForVerse,
+    launchReviewWithQuoting,
+    launchReviewWithGames,
     addToast
   } = useApp();
 
@@ -67,6 +70,8 @@ export default function ProgressPage() {
 
   const total = rows.length || 1;
   const needsAttention = rows.filter((r) => r.mastery_level <= 2);
+  const studiedVerses = getStudiedVerses(rows);
+  const needToReview = getNeedToReviewVerses(rows);
 
   return (
     <div className="space-y-6">
@@ -199,6 +204,94 @@ export default function ProgressPage() {
             );
           })}
         </div>
+      </div>
+
+      {/* Need to Review Section (Studied Verses Due for Quoting or Games) */}
+      <div className="rounded-2xl bg-[#111827] border border-sky-500/35 p-5 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <div className="flex flex-wrap items-center gap-2">
+              <RotateCcw className="w-4 h-4 text-sky-400" />
+              <h3 className="text-base font-bold text-white">
+                Need to Review ({needToReview.length} due • {studiedVerses.length} studied)
+              </h3>
+            </div>
+            <p className="text-xs text-slate-400 mt-0.5">
+              Previously studied or missed verses ready for a quick refresh by quoting or playing review games.
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              disabled={studiedVerses.length === 0}
+              onClick={() => launchReviewWithQuoting(needToReview.length > 0 ? 'review' : 'studied', selectedQuizzerId)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 disabled:opacity-40 text-slate-950 font-extrabold text-xs"
+            >
+              <Mic className="w-3.5 h-3.5" />
+              {needToReview.length > 0 ? `Quote to Review (${needToReview.length})` : `Quote All Studied (${studiedVerses.length})`}
+            </button>
+            <button
+              type="button"
+              disabled={studiedVerses.length === 0}
+              onClick={() => launchReviewWithGames(needToReview.length > 0 ? 'review' : 'studied', selectedQuizzerId)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-white font-extrabold text-xs"
+            >
+              <Gamepad2 className="w-3.5 h-3.5" />
+              {needToReview.length > 0 ? 'Play Review Games' : 'Play Games on Studied'}
+            </button>
+          </div>
+        </div>
+
+        {studiedVerses.length === 0 ? (
+          <div className="p-4 rounded-xl bg-slate-900/70 border border-slate-800 text-slate-400 text-xs">
+            No verses studied yet — start studying in Study Hub or Quote &amp; Level and reviewed verses will appear here automatically.
+          </div>
+        ) : needToReview.length === 0 ? (
+          <div className="p-4 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 text-xs font-semibold flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 shrink-0" />
+            All {studiedVerses.length} studied verses are fresh right now! You can still quote or play games on all studied verses anytime.
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            {needToReview.map((v) => {
+              const meta = MASTERY_META[v.mastery_level];
+              const badgeCls = REVIEW_BADGE_CLASSES[v.reviewStatus.badge] || REVIEW_BADGE_CLASSES.slate;
+              return (
+                <div
+                  key={v.verse_id}
+                  className="p-3.5 rounded-xl bg-slate-900/90 border border-slate-800 flex flex-col justify-between gap-2.5"
+                >
+                  <div>
+                    <div className="flex flex-wrap items-center justify-between gap-1.5">
+                      <span className="font-bold text-sm text-white">{v.reference}</span>
+                      <div className="flex items-center gap-1.5">
+                        <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${badgeCls}`}>
+                          {v.reviewStatus.reason}
+                        </span>
+                        <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${meta.bg} ${meta.border} ${meta.color}`}>
+                          L{v.mastery_level}
+                        </span>
+                      </div>
+                    </div>
+                    <p className="text-xs text-slate-400 mt-1 line-clamp-2">{v.text}</p>
+                  </div>
+                  <div className="flex items-center justify-between pt-1">
+                    <span className="text-[11px] text-slate-500">
+                      Streak: {v.correct_streak} • {v.total_correct}✓ / {v.total_errors}✗
+                    </span>
+                    <button
+                      onClick={() => openStudyForVerse(v.verse_id)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-bold text-slate-200"
+                    >
+                      <BookOpen className="w-3.5 h-3.5" /> Study
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
       </div>
 
       {/* Needs Attention List (Level 1 or 2) */}

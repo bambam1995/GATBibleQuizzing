@@ -25,6 +25,7 @@ import {
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { apiFetch, formatRelativeTime, MASTERY_META } from '../utils/api';
+import { getNeedToReviewVerses, getStudiedVerses, REVIEW_BADGE_CLASSES } from '../utils/review';
 import MaterialImporterModal from '../components/MaterialImporterModal';
 import DailyMemorizationCard from '../components/DailyMemorizationCard';
 
@@ -41,6 +42,8 @@ export default function DashboardPage() {
     openQuotingSession,
     setActiveTab,
     openStudyForVerse,
+    launchReviewWithQuoting,
+    launchReviewWithGames,
     linkedQuizzers,
     selectedQuizzerId,
     setSelectedQuizzerId,
@@ -322,6 +325,8 @@ export default function DashboardPage() {
   const totalV = progress.length || 1;
   const quizReadyPct = Math.round((counts[4] / totalV) * 100);
   const needsAttention = progress.filter((p) => p.mastery_level <= 2).slice(0, 5);
+  const studiedVerses = getStudiedVerses(progress);
+  const needToReview = getNeedToReviewVerses(progress);
   const nextTourney = tournaments[0];
 
   // Relevant active/paused quoting sessions for Parent (ALL linked kids) or Coach
@@ -985,6 +990,87 @@ export default function DashboardPage() {
                 </div>
               );
             })}
+          </div>
+
+          {/* Need to Review (Studied Verses) Card */}
+          <div className="rounded-2xl bg-[#111827] border border-sky-500/35 p-5 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <RefreshCw className="w-4 h-4 text-sky-400" />
+                  <h3 className="text-base font-bold text-white">Need to Review (Studied Verses)</h3>
+                  <span className="px-2 py-0.5 rounded-full bg-sky-500/20 border border-sky-500/40 text-sky-300 text-[11px] font-bold">
+                    {needToReview.length} due
+                  </span>
+                  <span className="text-xs text-slate-400">
+                    • {studiedVerses.length} studied
+                  </span>
+                </div>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  Refresh previously studied or recently missed verses by quoting them or playing review games.
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  disabled={studiedVerses.length === 0}
+                  onClick={() => launchReviewWithQuoting(needToReview.length > 0 ? 'review' : 'studied', defaultQuizzerId)}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 disabled:opacity-40 text-slate-950 font-extrabold text-xs"
+                >
+                  <Mic className="w-3.5 h-3.5" />
+                  {needToReview.length > 0 ? `Quote to Review (${needToReview.length})` : `Quote All Studied (${studiedVerses.length})`}
+                </button>
+                <button
+                  type="button"
+                  disabled={studiedVerses.length === 0}
+                  onClick={() => launchReviewWithGames(needToReview.length > 0 ? 'review' : 'studied', defaultQuizzerId)}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-white font-extrabold text-xs"
+                >
+                  <Gamepad2 className="w-3.5 h-3.5" />
+                  {needToReview.length > 0 ? 'Play Review Games' : 'Play Games on Studied'}
+                </button>
+              </div>
+            </div>
+
+            {studiedVerses.length === 0 ? (
+              <div className="p-4 rounded-xl bg-slate-900/70 border border-slate-800 text-xs text-slate-400">
+                No verses studied yet — start a study session in Study Hub or Quote &amp; Level and your studied verses will queue here for spaced review.
+              </div>
+            ) : needToReview.length === 0 ? (
+              <div className="p-4 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 text-xs font-semibold flex items-center gap-2">
+                <CheckCircle2 className="w-4 h-4 shrink-0" />
+                All studied verses reviewed &amp; fresh! Keep it sharp with Quote All Studied or Review Games anytime.
+              </div>
+            ) : (
+              <div className="flex flex-wrap gap-2">
+                {needToReview.slice(0, 8).map((v) => {
+                  const badgeCls = REVIEW_BADGE_CLASSES[v.reviewStatus.badge] || REVIEW_BADGE_CLASSES.slate;
+                  return (
+                    <button
+                      key={v.verse_id}
+                      type="button"
+                      onClick={() => openStudyForVerse(v.verse_id)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-900/90 hover:bg-slate-800 border border-slate-800 text-xs transition"
+                    >
+                      <span className="font-extrabold text-white">{v.reference}</span>
+                      <span className={`px-1.5 py-0.5 rounded-md text-[10px] font-bold border ${badgeCls}`}>
+                        {v.reviewStatus.reason}
+                      </span>
+                    </button>
+                  );
+                })}
+                {needToReview.length > 8 && (
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('progress')}
+                    className="px-3 py-1.5 rounded-xl bg-slate-900/60 hover:bg-slate-800 border border-slate-800 text-xs font-bold text-indigo-300"
+                  >
+                    +{needToReview.length - 8} more →
+                  </button>
+                )}
+              </div>
+            )}
           </div>
 
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">

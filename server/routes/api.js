@@ -1260,23 +1260,29 @@ function createApiRouter(io, getNetworkInfo, port) {
   // =========================================================================
   function creditReviewedVerses(quizzerId, verseIds, teamId) {
     if (!quizzerId || !Array.isArray(verseIds) || verseIds.length === 0) return;
-    const uniqueIds = [...new Set(verseIds.map(Number).filter(Boolean))];
-    const sel = db.prepare('SELECT mastery_level, total_correct FROM quizzer_progress WHERE quizzer_id = ? AND verse_id = ?');
-    const upsert = db.prepare(`
-      INSERT INTO quizzer_progress (quizzer_id, verse_id, mastery_level, total_correct, last_quizzed_at, updated_at)
-      VALUES (?, ?, ?, ?, datetime('now'), datetime('now'))
-      ON CONFLICT(quizzer_id, verse_id) DO UPDATE SET
-        mastery_level = excluded.mastery_level,
-        total_correct = excluded.total_correct,
-        last_quizzed_at = datetime('now'),
-        updated_at = datetime('now')
-    `);
-    for (const vid of uniqueIds) {
-      const existing = sel.get(quizzerId, vid);
-      const curLvl = existing ? existing.mastery_level : 1;
-      const nextLvl = curLvl < 2 ? 2 : curLvl;
-      const nextCorrect = (existing ? existing.total_correct : 0) + 1;
-      upsert.run(quizzerId, vid, nextLvl, nextCorrect);
+    const uniqueIds = [...new Set(verseIds.map(Number).filter((id) => Number.isInteger(id) && id > 0))];
+    if (uniqueIds.length === 0) return;
+
+    const CHUNK_SIZE = 50;
+    for (let i = 0; i < uniqueIds.length; i += CHUNK_SIZE) {
+      const chunk = uniqueIds.slice(i, i + CHUNK_SIZE);
+      const placeholders = chunk.map(() => "(?, ?, 2, 1, 1, datetime('now'), datetime('now'))").join(', ');
+      const params = [];
+      for (const vid of chunk) {
+        params.push(quizzerId, vid);
+      }
+      db.prepare(`
+        INSERT INTO quizzer_progress (
+          quizzer_id, verse_id, mastery_level, correct_streak, total_correct, last_quizzed_at, updated_at
+        )
+        VALUES ${placeholders}
+        ON CONFLICT(quizzer_id, verse_id) DO UPDATE SET
+          mastery_level = MAX(quizzer_progress.mastery_level, 2),
+          correct_streak = COALESCE(quizzer_progress.correct_streak, 0) + 1,
+          total_correct = COALESCE(quizzer_progress.total_correct, 0) + 1,
+          last_quizzed_at = datetime('now'),
+          updated_at = datetime('now')
+      `).run(...params);
     }
     io.to(`team:${teamId}`).emit('progress:updated', { quizzer_id: quizzerId });
   }

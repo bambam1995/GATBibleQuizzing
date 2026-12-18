@@ -14,6 +14,7 @@ export function AppProvider({ children }) {
   const [resumeSessionId, setResumeSessionId] = useState(null);
   const [studyFocusVerseId, setStudyFocusVerseId] = useState(null);
   const [selectedQuizzerId, setSelectedQuizzerId] = useState(null);
+  const [reviewLaunchPreset, setReviewLaunchPreset] = useState(null);
 
   const [socketConnected, setSocketConnected] = useState(false);
   const [notifications, setNotifications] = useState([]);
@@ -400,6 +401,22 @@ export function AppProvider({ children }) {
     setActiveTab('study');
   }, []);
 
+  const clearReviewLaunchPreset = useCallback(() => {
+    setReviewLaunchPreset(null);
+  }, []);
+
+  const launchReviewWithQuoting = useCallback((filter = 'review', quizzerId = null) => {
+    if (quizzerId) setSelectedQuizzerId(Number(quizzerId));
+    setReviewLaunchPreset({ target: 'quoting', filter, quizzerId: quizzerId ? Number(quizzerId) : null });
+    setActiveTab('quoting');
+  }, []);
+
+  const launchReviewWithGames = useCallback((filter = 'review', quizzerId = null) => {
+    if (quizzerId) setSelectedQuizzerId(Number(quizzerId));
+    setReviewLaunchPreset({ target: 'games', filter, quizzerId: quizzerId ? Number(quizzerId) : null });
+    setActiveTab('games');
+  }, []);
+
   const clearChannelUnread = useCallback((channelId) => {
     setUnreadChannels((prev) => {
       const next = { ...prev };
@@ -434,6 +451,10 @@ export function AppProvider({ children }) {
         studyFocusVerseId,
         setStudyFocusVerseId,
         openStudyForVerse,
+        reviewLaunchPreset,
+        clearReviewLaunchPreset,
+        launchReviewWithQuoting,
+        launchReviewWithGames,
         socket: socketRef.current,
         socketConnected,
         notifications,
