@@ -25,21 +25,47 @@ import {
   Users,
   Smartphone,
   Share,
-  FileText
+  FileText,
+  Menu,
+  ChevronRight
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { apiFetch, downloadWithAuth, formatRelativeTime, urlBase64ToUint8Array } from '../utils/api';
 
-const NAV_ITEMS = [
-  { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
-  { id: 'progress', label: 'Progress', icon: TrendingUp },
-  { id: 'study', label: 'Study Hub', icon: BookOpen },
-  { id: 'games', label: 'Review Games', icon: Gamepad2 },
-  { id: 'mockquiz', label: 'Mock Quiz', icon: Zap },
-  { id: 'quoting', label: 'Synced Quoting', icon: Mic, roles: ['parent', 'coach'] },
-  { id: 'channels', label: 'Channels', icon: MessageSquare },
-  { id: 'schedule', label: 'Schedule', icon: Calendar },
-  { id: 'rules', label: 'Rule Manual', icon: FileText }
+const NAV_GROUPS = [
+  {
+    title: 'Overview',
+    items: [
+      { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
+      { id: 'progress', label: 'Progress', icon: TrendingUp }
+    ]
+  },
+  {
+    title: 'Study & Quizzing',
+    items: [
+      { id: 'study', label: 'Study Hub', icon: BookOpen },
+      { id: 'games', label: 'Review Games', icon: Gamepad2 },
+      { id: 'mockquiz', label: 'Mock Quiz', icon: Zap }
+    ]
+  },
+  {
+    title: 'Team & Resources',
+    items: [
+      { id: 'quoting', label: 'Synced Quoting', icon: Mic, roles: ['parent', 'coach'] },
+      { id: 'channels', label: 'Channels', icon: MessageSquare },
+      { id: 'schedule', label: 'Schedule', icon: Calendar },
+      { id: 'rules', label: 'Rule Manual', icon: FileText }
+    ]
+  }
+];
+
+const NAV_ITEMS = NAV_GROUPS.flatMap((g) => g.items);
+
+const MOBILE_PRIMARY_TABS = [
+  { id: 'dashboard', label: 'Home', icon: LayoutDashboard },
+  { id: 'study', label: 'Study', icon: BookOpen },
+  { id: 'games', label: 'Games', icon: Gamepad2 },
+  { id: 'channels', label: 'Chat', icon: MessageSquare }
 ];
 
 const ROLE_BADGE = {
@@ -72,6 +98,7 @@ export default function Layout({ children }) {
 
   const [showNotifs, setShowNotifs] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [webhookUrl, setWebhookUrl] = useState(currentUser?.notification_webhook_url || '');
   const [pushBusy, setPushBusy] = useState(false);
   const [savingSettings, setSavingSettings] = useState(false);
@@ -119,6 +146,20 @@ export default function Layout({ children }) {
   const visibleNav = NAV_ITEMS.filter(
     (item) => !item.roles || item.roles.includes(currentUser.role)
   );
+  const visibleGroups = NAV_GROUPS.map((group) => ({
+    ...group,
+    items: group.items.filter((item) => !item.roles || item.roles.includes(currentUser.role))
+  })).filter((g) => g.items.length > 0);
+
+  const activeNavMeta = visibleNav.find((n) => n.id === activeTab) || visibleNav[0];
+  const activeNavGroup = visibleGroups.find((g) => g.items.some((i) => i.id === activeTab));
+  const isOverflowTabActive = !MOBILE_PRIMARY_TABS.some((t) => t.id === activeTab);
+
+  const handleSelectTab = (tabId) => {
+    setActiveTab(tabId);
+    setMobileMenuOpen(false);
+    setShowNotifs(false);
+  };
 
   const openSettingsModal = () => {
     setWebhookUrl(currentUser?.notification_webhook_url || '');
@@ -282,37 +323,44 @@ export default function Layout({ children }) {
           </div>
         </div>
 
-        {/* Navigation Links */}
-        <nav className="flex-1 p-3 space-y-1 overflow-y-auto">
-          {visibleNav.map((item) => {
-            const Icon = item.icon;
-            const active = activeTab === item.id;
-            return (
-              <button
-                key={item.id}
-                onClick={() => setActiveTab(item.id)}
-                className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl text-sm font-medium transition ${
-                  active
-                    ? 'bg-indigo-600/20 text-indigo-300 border border-indigo-500/30'
-                    : 'text-slate-400 hover:text-slate-100 hover:bg-slate-800/70 border border-transparent'
-                }`}
-              >
-                <span className="flex items-center gap-3">
-                  <Icon className="w-4 h-4" />
-                  {item.label}
-                </span>
-                {item.id === 'channels' && totalUnreadChat > 0 && (
-                  <span className="px-1.5 py-0.5 text-[10px] font-bold rounded-full bg-rose-500 text-white">
-                    {totalUnreadChat}
-                  </span>
-                )}
-              </button>
-            );
-          })}
+        {/* Grouped Navigation Links */}
+        <nav className="flex-1 px-3 py-4 space-y-5 overflow-y-auto">
+          {visibleGroups.map((group) => (
+            <div key={group.title} className="space-y-1">
+              <div className="px-3 text-[10px] font-bold uppercase tracking-widest text-slate-500">
+                {group.title}
+              </div>
+              {group.items.map((item) => {
+                const Icon = item.icon;
+                const active = activeTab === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    onClick={() => handleSelectTab(item.id)}
+                    className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-sm font-medium transition ${
+                      active
+                        ? 'bg-indigo-600/20 text-indigo-300 border border-indigo-500/35 shadow-sm'
+                        : 'text-slate-400 hover:text-slate-100 hover:bg-slate-800/70 border border-transparent'
+                    }`}
+                  >
+                    <span className="flex items-center gap-3">
+                      <Icon className="w-4 h-4 shrink-0" />
+                      {item.label}
+                    </span>
+                    {item.id === 'channels' && totalUnreadChat > 0 && (
+                      <span className="px-1.5 py-0.5 text-[10px] font-bold rounded-full bg-rose-500 text-white">
+                        {totalUnreadChat}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          ))}
         </nav>
 
         {/* Authenticated User Footer */}
-        <div className="p-3.5 border-t border-slate-800 bg-[#0b1120] space-y-3">
+        <div className="p-3.5 border-t border-slate-800 bg-[#0b1120] space-y-2.5">
           <div className="flex items-center gap-3">
             <span
               className="w-9 h-9 rounded-full flex items-center justify-center text-xs font-extrabold text-white shrink-0"
@@ -331,16 +379,16 @@ export default function Layout({ children }) {
             </div>
           </div>
 
-          <div className="flex items-center justify-between pt-1 border-t border-slate-800/80">
+          <div className="grid grid-cols-2 gap-2 pt-1.5 border-t border-slate-800/80">
             <button
               onClick={openSettingsModal}
-              className="flex items-center gap-1.5 text-xs text-slate-400 hover:text-white transition"
+              className="flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 text-xs font-semibold text-slate-300 hover:text-white transition"
             >
               <Settings className="w-3.5 h-3.5" /> Settings
             </button>
             <button
               onClick={logout}
-              className="flex items-center gap-1.5 text-xs font-semibold text-slate-400 hover:text-rose-400 transition"
+              className="flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-rose-500/15 border border-slate-800 hover:border-rose-500/30 text-xs font-semibold text-slate-300 hover:text-rose-300 transition"
             >
               <LogOut className="w-3.5 h-3.5" /> Sign Out
             </button>
@@ -350,39 +398,54 @@ export default function Layout({ children }) {
 
       {/* Main Content Area */}
       <div className="flex-1 md:pl-64 flex flex-col min-h-screen pb-20 md:pb-0">
-        {/* Top Bar */}
-        <header className="sticky top-0 z-20 bg-[#0b0f19]/90 backdrop-blur-md border-b border-slate-800/80 px-4 sm:px-6 h-14 flex items-center justify-between">
-          <div className="flex items-center gap-3">
-            <span className="md:hidden w-7 h-7 rounded-lg bg-indigo-600 flex items-center justify-center font-black text-xs text-white">
-              Q
-            </span>
-            <h1 className="text-sm sm:text-base font-bold text-white capitalize">
-              {NAV_ITEMS.find((n) => n.id === activeTab)?.label || 'QuizOut Hub'}
-            </h1>
+        {/* Clean Sticky Top Header */}
+        <header className="sticky top-0 z-20 bg-[#0b0f19]/90 backdrop-blur-md border-b border-slate-800/80 px-3 sm:px-6 h-14 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen(true)}
+              className="md:hidden p-2 -ml-1 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-200 shrink-0"
+              aria-label="Open navigation menu"
+            >
+              <Menu className="w-4 h-4" />
+            </button>
+            {activeNavMeta?.icon && (() => {
+              const ActiveIcon = activeNavMeta.icon;
+              return <ActiveIcon className="w-4 h-4 text-indigo-400 shrink-0 hidden sm:block" />;
+            })()}
+            <div className="flex items-center gap-2 min-w-0">
+              {activeNavGroup && (
+                <span className="hidden lg:inline-flex items-center gap-1 text-xs font-medium text-slate-500">
+                  {activeNavGroup.title}
+                  <ChevronRight className="w-3 h-3" />
+                </span>
+              )}
+              <h1 className="text-sm sm:text-base font-bold text-white truncate">
+                {activeNavMeta?.label || 'QuizOut Hub'}
+              </h1>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
             <span
-              className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-semibold border ${
+              className={`inline-flex items-center gap-1.5 px-2 sm:px-2.5 py-1 rounded-full text-[11px] font-semibold border ${
                 socketConnected
                   ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
                   : 'bg-rose-500/15 text-rose-300 border-rose-500/30'
               }`}
+              title={socketConnected ? 'Synced & Live' : 'Reconnecting'}
             >
               {socketConnected ? (
                 <>
                   <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                  Synced • Live
+                  <span className="hidden sm:inline">Live</span>
                 </>
               ) : (
                 <>
                   <WifiOff className="w-3 h-3" />
-                  Reconnecting
+                  <span className="hidden sm:inline">Offline</span>
                 </>
               )}
-            </span>
-          </div>
-
-          <div className="flex items-center gap-2 sm:gap-3">
-            <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold border capitalize ${ROLE_BADGE[currentUser.role]}`}>
-              {currentUser.name} • {currentUser.role}
             </span>
 
             {/* Notifications Bell */}
@@ -401,69 +464,73 @@ export default function Layout({ children }) {
               </button>
 
               {showNotifs && (
-                <div className="absolute right-0 mt-2 w-80 sm:w-96 rounded-2xl bg-[#111827] border border-slate-700 shadow-2xl overflow-hidden z-50">
-                  <div className="px-4 py-3 border-b border-slate-800 flex items-center justify-between">
-                    <span className="text-xs font-bold uppercase tracking-wider text-slate-300">
-                      Notifications
-                    </span>
-                    {unreadNotifCount > 0 && (
-                      <button
-                        onClick={() => markNotificationsRead()}
-                        className="text-xs text-indigo-400 hover:text-indigo-300"
-                      >
-                        Mark all read
-                      </button>
-                    )}
-                  </div>
-                  <div className="max-h-80 overflow-y-auto divide-y divide-slate-800/80">
-                    {notifications.length === 0 ? (
-                      <div className="p-6 text-center text-xs text-slate-500">
-                        No notifications yet.
-                      </div>
-                    ) : (
-                      notifications.map((n) => (
+                <>
+                  <div className="fixed inset-0 z-40" onClick={() => setShowNotifs(false)} />
+                  <div className="absolute right-0 mt-2 w-80 sm:w-96 rounded-2xl bg-[#111827] border border-slate-700 shadow-2xl overflow-hidden z-50">
+                    <div className="px-4 py-3 border-b border-slate-800 flex items-center justify-between">
+                      <span className="text-xs font-bold uppercase tracking-wider text-slate-300">
+                        Notifications
+                      </span>
+                      {unreadNotifCount > 0 && (
                         <button
-                          key={n.id}
-                          onClick={() => {
-                            markNotificationsRead(n.id);
-                            setShowNotifs(false);
-                            if (n.session_id && ['parent', 'coach'].includes(currentUser.role)) {
-                              openQuotingSession(n.session_id);
-                            }
-                          }}
-                          className={`w-full text-left p-3.5 hover:bg-slate-800/70 transition flex items-start gap-3 ${
-                            !n.is_read ? 'bg-indigo-500/10' : ''
-                          }`}
+                          onClick={() => markNotificationsRead()}
+                          className="text-xs text-indigo-400 hover:text-indigo-300"
                         >
-                          <div className={`mt-0.5 w-2 h-2 rounded-full shrink-0 ${!n.is_read ? 'bg-amber-400' : 'bg-slate-600'}`} />
-                          <div className="flex-1 min-w-0">
-                            <div className="text-xs font-bold text-white">{n.title}</div>
-                            <div className="text-xs text-slate-300 mt-0.5 leading-snug">{n.body}</div>
-                            <div className="text-[10px] text-slate-500 mt-1">
-                              {formatRelativeTime(n.created_at)}
-                            </div>
-                          </div>
+                          Mark all read
                         </button>
-                      ))
-                    )}
+                      )}
+                    </div>
+                    <div className="max-h-80 overflow-y-auto divide-y divide-slate-800/80">
+                      {notifications.length === 0 ? (
+                        <div className="p-6 text-center text-xs text-slate-500">
+                          No notifications yet.
+                        </div>
+                      ) : (
+                        notifications.map((n) => (
+                          <button
+                            key={n.id}
+                            onClick={() => {
+                              markNotificationsRead(n.id);
+                              setShowNotifs(false);
+                              if (n.session_id && ['parent', 'coach'].includes(currentUser.role)) {
+                                openQuotingSession(n.session_id);
+                              }
+                            }}
+                            className={`w-full text-left p-3.5 hover:bg-slate-800/70 transition flex items-start gap-3 ${
+                              !n.is_read ? 'bg-indigo-500/10' : ''
+                            }`}
+                          >
+                            <div className={`mt-0.5 w-2 h-2 rounded-full shrink-0 ${!n.is_read ? 'bg-amber-400' : 'bg-slate-600'}`} />
+                            <div className="flex-1 min-w-0">
+                              <div className="text-xs font-bold text-white">{n.title}</div>
+                              <div className="text-xs text-slate-300 mt-0.5 leading-snug">{n.body}</div>
+                              <div className="text-[10px] text-slate-500 mt-1">
+                                {formatRelativeTime(n.created_at)}
+                              </div>
+                            </div>
+                          </button>
+                        ))
+                      )}
+                    </div>
                   </div>
-                </div>
+                </>
               )}
             </div>
 
             <button
+              type="button"
               onClick={openSettingsModal}
-              className="md:hidden p-2 rounded-xl bg-slate-900 border border-slate-700/80 text-slate-300"
-              aria-label="Settings"
+              className={`hidden sm:inline-flex items-center gap-2 pl-1.5 pr-2.5 py-1 rounded-full text-xs font-semibold border transition hover:brightness-110 ${ROLE_BADGE[currentUser.role]}`}
+              title="Open Account Settings"
             >
-              <Settings className="w-4 h-4" />
-            </button>
-            <button
-              onClick={logout}
-              className="md:hidden p-2 rounded-xl bg-slate-900 border border-slate-700/80 text-slate-300 hover:text-rose-400"
-              aria-label="Sign Out"
-            >
-              <LogOut className="w-4 h-4" />
+              <span
+                className="w-5 h-5 rounded-full flex items-center justify-center text-[10px] font-extrabold text-white"
+                style={{ backgroundColor: currentUser.avatar_color || '#6366f1' }}
+              >
+                {currentUser.name.slice(0, 1).toUpperCase()}
+              </span>
+              <span className="max-w-[120px] truncate">{currentUser.name}</span>
+              <span className="opacity-70 uppercase text-[10px]">{currentUser.role}</span>
             </button>
           </div>
         </header>
@@ -499,30 +566,187 @@ export default function Layout({ children }) {
 
         {/* Page Body */}
         <main className="flex-1 p-4 sm:p-6 max-w-7xl w-full mx-auto">{children}</main>
+
+        {/* Clean Desktop Footer */}
+        <footer className="hidden md:flex items-center justify-between px-6 py-3.5 border-t border-slate-800/70 text-[11px] text-slate-500 max-w-7xl w-full mx-auto">
+          <div>
+            QuizOut Hub • <span className="text-slate-400 font-semibold">{currentUser.team?.name || 'UPCI Bible Quizzing'}</span>
+          </div>
+          <div className="flex items-center gap-4">
+            {['dashboard', 'study', 'channels', 'schedule', 'rules']
+              .filter((id) => visibleNav.some((n) => n.id === id))
+              .map((id) => {
+                const item = visibleNav.find((n) => n.id === id);
+                return (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => handleSelectTab(id)}
+                    className={`hover:text-slate-200 transition ${
+                      activeTab === id ? 'text-indigo-400 font-semibold' : ''
+                    }`}
+                  >
+                    {item.label}
+                  </button>
+                );
+              })}
+            <button
+              type="button"
+              onClick={openSettingsModal}
+              className="hover:text-slate-200 transition"
+            >
+              Settings
+            </button>
+          </div>
+        </footer>
       </div>
 
-      {/* Mobile Bottom Navigation (iPhone safe-area bottom padding) */}
-      <nav className="md:hidden fixed bottom-0 inset-x-0 bg-[#0f172a]/95 backdrop-blur-md border-t border-slate-800 z-30 flex items-center justify-start sm:justify-around overflow-x-auto gap-1 px-2 pt-1.5 pb-[calc(0.375rem+env(safe-area-inset-bottom))]">
-        {visibleNav.map((item) => {
+      {/* Mobile Bottom Footer Bar (5 Clean Primary Items + Menu Drawer) */}
+      <nav className="md:hidden fixed bottom-0 inset-x-0 bg-[#0f172a]/95 backdrop-blur-md border-t border-slate-800 z-30 grid grid-cols-5 px-1 pt-1.5 pb-[calc(0.375rem+env(safe-area-inset-bottom))]">
+        {MOBILE_PRIMARY_TABS.map((item) => {
           const Icon = item.icon;
           const active = activeTab === item.id;
           return (
             <button
               key={item.id}
-              onClick={() => setActiveTab(item.id)}
-              className={`flex flex-col items-center justify-center px-2.5 py-1 rounded-lg text-[10px] font-medium relative shrink-0 ${
-                active ? 'text-indigo-400' : 'text-slate-400'
+              onClick={() => handleSelectTab(item.id)}
+              className={`flex flex-col items-center justify-center py-1 rounded-lg text-[10px] font-semibold relative transition ${
+                active ? 'text-indigo-400' : 'text-slate-400 hover:text-slate-200'
               }`}
             >
               <Icon className="w-4 h-4 mb-0.5" />
-              <span className="truncate max-w-[56px]">{item.label.split(' ')[0]}</span>
+              <span>{item.label}</span>
               {item.id === 'channels' && totalUnreadChat > 0 && (
-                <span className="absolute top-0 right-1 w-2 h-2 rounded-full bg-rose-500" />
+                <span className="absolute top-0.5 right-3 min-w-[14px] h-3.5 px-1 rounded-full bg-rose-500 text-[9px] font-bold text-white flex items-center justify-center">
+                  {totalUnreadChat > 9 ? '9+' : totalUnreadChat}
+                </span>
               )}
             </button>
           );
         })}
+        <button
+          type="button"
+          onClick={() => setMobileMenuOpen(true)}
+          className={`flex flex-col items-center justify-center py-1 rounded-lg text-[10px] font-semibold relative transition ${
+            mobileMenuOpen || isOverflowTabActive
+              ? 'text-indigo-400'
+              : 'text-slate-400 hover:text-slate-200'
+          }`}
+        >
+          <Menu className="w-4 h-4 mb-0.5" />
+          <span>Menu</span>
+          {isOverflowTabActive && (
+            <span className="absolute top-1 right-4 w-1.5 h-1.5 rounded-full bg-indigo-400" />
+          )}
+        </button>
       </nav>
+
+      {/* Mobile Slide-Over Navigation Drawer */}
+      {mobileMenuOpen && (
+        <div className="md:hidden fixed inset-0 z-50 flex">
+          <div
+            className="fixed inset-0 bg-black/75 backdrop-blur-sm"
+            onClick={() => setMobileMenuOpen(false)}
+          />
+          <div className="relative w-72 max-w-[82vw] bg-[#0f172a] border-r border-slate-800 h-full flex flex-col shadow-2xl z-10">
+            <div className="p-4 border-b border-slate-800 flex items-center justify-between">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-8 h-8 rounded-xl bg-indigo-600 flex items-center justify-center font-black text-sm text-white shrink-0">
+                  Q
+                </div>
+                <div className="min-w-0">
+                  <div className="font-extrabold text-sm text-white leading-none">QuizOut Hub</div>
+                  <div className="text-[11px] text-indigo-300/90 font-semibold mt-1 truncate">
+                    {currentUser.team?.name || 'UPCI Bible Quizzing'}
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setMobileMenuOpen(false)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800"
+                aria-label="Close navigation menu"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <nav className="flex-1 px-3 py-4 space-y-5 overflow-y-auto">
+              {visibleGroups.map((group) => (
+                <div key={group.title} className="space-y-1">
+                  <div className="px-3 text-[10px] font-bold uppercase tracking-widest text-slate-500">
+                    {group.title}
+                  </div>
+                  {group.items.map((item) => {
+                    const Icon = item.icon;
+                    const active = activeTab === item.id;
+                    return (
+                      <button
+                        key={item.id}
+                        onClick={() => handleSelectTab(item.id)}
+                        className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-sm font-medium transition ${
+                          active
+                            ? 'bg-indigo-600/20 text-indigo-300 border border-indigo-500/35'
+                            : 'text-slate-300 hover:text-white hover:bg-slate-800/70 border border-transparent'
+                        }`}
+                      >
+                        <span className="flex items-center gap-3">
+                          <Icon className="w-4 h-4 shrink-0" />
+                          {item.label}
+                        </span>
+                        {item.id === 'channels' && totalUnreadChat > 0 && (
+                          <span className="px-1.5 py-0.5 text-[10px] font-bold rounded-full bg-rose-500 text-white">
+                            {totalUnreadChat}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              ))}
+            </nav>
+
+            <div className="p-4 border-t border-slate-800 bg-[#0b1120] space-y-3">
+              <div className="flex items-center gap-2.5">
+                <span
+                  className="w-8 h-8 rounded-full flex items-center justify-center text-xs font-extrabold text-white shrink-0"
+                  style={{ backgroundColor: currentUser.avatar_color || '#6366f1' }}
+                >
+                  {currentUser.name.slice(0, 2).toUpperCase()}
+                </span>
+                <div className="min-w-0 flex-1">
+                  <div className="text-xs font-bold text-white truncate">{currentUser.name}</div>
+                  <div className="text-[10px] text-slate-400 uppercase font-semibold">
+                    @{currentUser.username} • {currentUser.role}
+                  </div>
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileMenuOpen(false);
+                    openSettingsModal();
+                  }}
+                  className="flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-xs font-bold text-slate-200"
+                >
+                  <Settings className="w-3.5 h-3.5" /> Settings
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileMenuOpen(false);
+                    logout();
+                  }}
+                  className="flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-xs font-bold text-rose-300"
+                >
+                  <LogOut className="w-3.5 h-3.5" /> Sign Out
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Settings, Password Change, Parent Push/Webhook & Coach Backup Modal */}
       {showSettings && (
