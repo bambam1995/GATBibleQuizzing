@@ -21,7 +21,9 @@ import {
   Smartphone,
   SkipForward,
   SlidersHorizontal,
-  Trash2
+  Trash2,
+  TrendingUp,
+  Gamepad2
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { apiFetch, formatRelativeTime } from '../utils/api';
@@ -125,6 +127,9 @@ export default function QuotingSessionPage() {
     defaultQuizzerId,
     reviewLaunchPreset,
     clearReviewLaunchPreset,
+    launchReviewWithGames,
+    setActiveTab,
+    setSelectedQuizzerId: setAppSelectedQuizzerId,
     progressVersion,
     versesVersion,
     activeDivisions,
@@ -527,6 +532,34 @@ export default function QuotingSessionPage() {
 
   const handleResume = () => {
     openSession(session.id, true);
+  };
+
+  const handleExitToSetup = () => {
+    setSession(null);
+    window.history.replaceState({}, '', '/');
+    refreshSessions();
+  };
+
+  const handleFinishSession = async () => {
+    if (!session || syncing) return;
+    const gradedCount = Object.keys(session.results || {}).length;
+    if (
+      gradedCount < session.total_verses &&
+      !window.confirm(
+        `Finish this session now? ${gradedCount} of ${session.total_verses} verses have been graded and saved to ${session.quizzer_name}'s mastery progress.`
+      )
+    ) {
+      return;
+    }
+    await syncPatch(
+      { status: 'completed' },
+      {
+        type: 'success',
+        title: session.set_levels ? 'Leveling Saved & Finished!' : 'Quoting Session Finished!',
+        body: `${gradedCount} of ${session.total_verses} verses recorded for ${session.quizzer_name}.`
+      }
+    );
+    refreshSessions();
   };
 
   const handleDeleteSession = async (sessionId) => {
@@ -1066,33 +1099,55 @@ export default function QuotingSessionPage() {
                   </span>
                 )}
 
-                <button
-                  type="button"
-                  onClick={() => syncPatch({ set_levels: !session.set_levels })}
-                  className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-[11px] font-bold transition ${
-                    session.set_levels
-                      ? 'bg-violet-500/20 border-violet-500/50 text-violet-200'
-                      : 'bg-slate-900 border-slate-700 text-slate-300 hover:text-white'
-                  }`}
-                >
-                  <SlidersHorizontal className="w-3 h-3" />
-                  {session.set_levels ? 'Leveling ON' : 'Got It / Missed'}
-                </button>
-
-                {session.status === 'active' ? (
+                {session.status === 'completed' ? (
                   <button
-                    onClick={handlePause}
-                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-[11px]"
+                    type="button"
+                    onClick={handleExitToSetup}
+                    className="inline-flex items-center gap-1 px-3.5 py-1.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 font-extrabold text-[11px]"
                   >
-                    <Pause className="w-3 h-3 fill-current" /> Pause
+                    <Check className="w-3.5 h-3.5" /> Done
                   </button>
                 ) : (
-                  <button
-                    onClick={handleResume}
-                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold text-[11px]"
-                  >
-                    <Play className="w-3 h-3 fill-current" /> Resume
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => syncPatch({ set_levels: !session.set_levels })}
+                      className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-[11px] font-bold transition ${
+                        session.set_levels
+                          ? 'bg-violet-500/20 border-violet-500/50 text-violet-200'
+                          : 'bg-slate-900 border-slate-700 text-slate-300 hover:text-white'
+                      }`}
+                    >
+                      <SlidersHorizontal className="w-3 h-3" />
+                      {session.set_levels ? 'Leveling ON' : 'Got It / Missed'}
+                    </button>
+
+                    {session.status === 'active' ? (
+                      <button
+                        onClick={handlePause}
+                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-[11px]"
+                      >
+                        <Pause className="w-3 h-3 fill-current" /> Pause
+                      </button>
+                    ) : (
+                      <button
+                        onClick={handleResume}
+                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold text-[11px]"
+                      >
+                        <Play className="w-3 h-3 fill-current" /> Resume
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      disabled={syncing}
+                      onClick={handleFinishSession}
+                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-white font-extrabold text-[11px]"
+                      title="Finish session and view summary"
+                    >
+                      <CheckCircle2 className="w-3.5 h-3.5" /> Finish
+                    </button>
+                  </>
                 )}
               </div>
             </div>
@@ -1114,39 +1169,117 @@ export default function QuotingSessionPage() {
             </div>
           </div>
 
-          {/* Session Complete Summary Banner */}
-          {session.status === 'completed' && (
-            <div className="rounded-2xl bg-emerald-950/30 border border-emerald-500/40 p-5 space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2 text-emerald-300 font-extrabold text-base">
-                  <CheckCircle2 className="w-5 h-5" /> Quoting Session Complete!
+          {/* Session Complete Summary View */}
+          {session.status === 'completed' && (() => {
+            const gradedCount = Object.keys(session.results || {}).length;
+            const gradedPct = Math.round((gradedCount / Math.max(1, session.total_verses)) * 100);
+            const hasLevelCounts = sessionTally.l1 + sessionTally.l2 + sessionTally.l3 + sessionTally.l4 > 0;
+            return (
+              <div className="rounded-2xl bg-[#111827] border border-emerald-500/45 p-6 space-y-5 shadow-xl">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div>
+                    <div className="flex items-center gap-2 text-emerald-300 font-extrabold text-xl">
+                      <CheckCircle2 className="w-6 h-6 shrink-0" />
+                      {session.set_levels ? 'Leveling Complete!' : 'Quoting Session Complete!'}
+                    </div>
+                    <p className="text-xs text-slate-400 mt-1">
+                      {gradedCount} of {session.total_verses} verses graded ({gradedPct}%) and saved to <strong className="text-white">{session.quizzer_name}</strong>&apos;s progress.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleExitToSetup}
+                    className="px-4 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-black shrink-0"
+                  >
+                    Done / New Session
+                  </button>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSession(null);
-                    window.history.replaceState({}, '', '/');
-                    refreshSessions();
-                  }}
-                  className="px-4 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-extrabold"
-                >
-                  Start Another Session
-                </button>
-              </div>
-              <div className="flex flex-wrap gap-2 text-xs">
-                {sessionTally.l1 > 0 && <span className="px-2.5 py-1 rounded-lg bg-slate-800 text-slate-200 font-bold">L1: {sessionTally.l1}</span>}
-                {sessionTally.l2 > 0 && <span className="px-2.5 py-1 rounded-lg bg-sky-500/20 text-sky-200 font-bold">L2: {sessionTally.l2}</span>}
-                {sessionTally.l3 > 0 && <span className="px-2.5 py-1 rounded-lg bg-violet-500/20 text-violet-200 font-bold">L3: {sessionTally.l3}</span>}
-                {sessionTally.l4 > 0 && <span className="px-2.5 py-1 rounded-lg bg-amber-500/20 text-amber-200 font-bold">L4: {sessionTally.l4}</span>}
-                {sessionTally.got_it > 0 && <span className="px-2.5 py-1 rounded-lg bg-emerald-500/20 text-emerald-200 font-bold">Got it: {sessionTally.got_it}</span>}
-                {sessionTally.missed > 0 && <span className="px-2.5 py-1 rounded-lg bg-rose-500/20 text-rose-200 font-bold">Missed: {sessionTally.missed}</span>}
-                {sessionTally.skipped > 0 && <span className="px-2.5 py-1 rounded-lg bg-slate-800/80 text-slate-400 font-bold">Skipped: {sessionTally.skipped}</span>}
-              </div>
-            </div>
-          )}
 
-          {/* Hero Reference Card */}
-          {currentVerse && (() => {
+                {hasLevelCounts && (
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                    {LEVEL_CARDS.map((card) => {
+                      const val = sessionTally[`l${card.level}`] || 0;
+                      return (
+                        <div
+                          key={card.level}
+                          className={`rounded-xl border p-3.5 ${card.borderClass}`}
+                        >
+                          <div className={`text-xs font-black ${card.badgeClass}`}>{card.short}</div>
+                          <div className="text-2xl font-black text-white mt-1">{val}</div>
+                          <div className="text-[11px] text-slate-400 truncate">{card.title}</div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {(sessionTally.got_it > 0 || sessionTally.missed > 0 || sessionTally.skipped > 0) && (
+                  <div className="flex flex-wrap gap-2 text-xs">
+                    {sessionTally.got_it > 0 && (
+                      <span className="px-3 py-1 rounded-lg bg-emerald-500/20 text-emerald-200 border border-emerald-500/40 font-bold">
+                        Got it: {sessionTally.got_it}
+                      </span>
+                    )}
+                    {sessionTally.missed > 0 && (
+                      <span className="px-3 py-1 rounded-lg bg-rose-500/20 text-rose-200 border border-rose-500/40 font-bold">
+                        Missed: {sessionTally.missed}
+                      </span>
+                    )}
+                    {sessionTally.skipped > 0 && (
+                      <span className="px-3 py-1 rounded-lg bg-slate-800/80 text-slate-300 border border-slate-700 font-bold">
+                        Skipped: {sessionTally.skipped}
+                      </span>
+                    )}
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (session.quizzer_id) setAppSelectedQuizzerId(session.quizzer_id);
+                      setActiveTab('progress');
+                    }}
+                    className="py-3 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-xs font-extrabold text-white flex items-center justify-center gap-2"
+                  >
+                    <TrendingUp className="w-4 h-4 text-emerald-400" /> View Progress Heatmap
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => launchReviewWithGames('review', session.quizzer_id)}
+                    className="py-3 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-xs font-extrabold text-white flex items-center justify-center gap-2"
+                  >
+                    <Gamepad2 className="w-4 h-4" /> Play Review Games
+                  </button>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-800 text-xs">
+                  {session.can_undo ? (
+                    <button
+                      type="button"
+                      disabled={syncing}
+                      onClick={handlePutItBack}
+                      className="inline-flex items-center gap-1.5 text-slate-400 hover:text-white font-semibold"
+                    >
+                      <Undo2 className="w-3.5 h-3.5" /> Undo Last Verse
+                    </button>
+                  ) : (
+                    <span />
+                  )}
+                  <button
+                    type="button"
+                    onClick={handleResume}
+                    className="inline-flex items-center gap-1.5 text-slate-400 hover:text-amber-300 font-semibold"
+                  >
+                    <Play className="w-3.5 h-3.5" /> Re-open Session
+                  </button>
+                </div>
+              </div>
+            );
+          })()}
+
+          {/* Hero Reference Card (hidden once session is completed) */}
+          {session.status !== 'completed' && currentVerse && (() => {
             const unrated = isVerseUnrated(currentVerse);
             const activeLevelCard = LEVEL_CARDS.find((c) => c.level === Number(currentVerse.mastery_level || 1));
             const existingGradeBadge = formatGradeBadge(session.results?.[currentVerse.id]);
