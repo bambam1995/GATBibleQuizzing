@@ -151,7 +151,7 @@ async function sendPausedSessionNotifications({ io, session, quizzer, actingUser
   }
 }
 
-async function sendChatChannelNotifications({ io, channel, message, teamId }) {
+async function sendChatChannelNotifications({ io, channel, message, teamId, mentions = null }) {
   let allowedRoles = [];
   try {
     allowedRoles = JSON.parse(channel.allowed_roles_json || '[]');
@@ -171,10 +171,13 @@ async function sendChatChannelNotifications({ io, channel, message, teamId }) {
   );
 
   for (const recipient of recipients) {
+    const isMentioned = Boolean(mentions?.roles?.includes(recipient.role));
     if (io) {
       io.to(`user:${recipient.id}`).emit('chat:notify', {
         channel_id: channel.id,
         channel_name: channel.name,
+        mentioned: isMentioned,
+        mention_labels: mentions?.labels || [],
         message
       });
     }
@@ -182,10 +185,13 @@ async function sendChatChannelNotifications({ io, channel, message, teamId }) {
     if (vapidConfigured && recipient.push_subscription_json) {
       try {
         const subscription = JSON.parse(recipient.push_subscription_json);
+        const pushTitle = isMentioned
+          ? `Mentioned in ${channel.name} — ${message.sender_name}`
+          : `${channel.name} — ${message.sender_name}`;
         await webpush.sendNotification(
           subscription,
           JSON.stringify({
-            title: `${channel.name} — ${message.sender_name}`,
+            title: pushTitle,
             body: String(message.content || '').slice(0, 140),
             url: '/',
             channelId: channel.id

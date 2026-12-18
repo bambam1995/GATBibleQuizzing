@@ -473,6 +473,19 @@ function initSchema() {
       FOREIGN KEY (channel_id) REFERENCES channels(id) ON DELETE CASCADE
     );
 
+    CREATE TABLE IF NOT EXISTS message_reactions (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      message_id INTEGER NOT NULL,
+      user_id INTEGER NOT NULL,
+      user_name TEXT NOT NULL,
+      emoji TEXT NOT NULL,
+      created_at TEXT DEFAULT (datetime('now')),
+      UNIQUE(message_id, user_id, emoji),
+      FOREIGN KEY (message_id) REFERENCES messages(id) ON DELETE CASCADE,
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS idx_message_reactions_msg ON message_reactions(message_id);
+
     CREATE TABLE IF NOT EXISTS tournaments (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       team_id INTEGER NOT NULL DEFAULT 1,
@@ -942,6 +955,7 @@ function seedDatabase(forceReset = false) {
       DELETE FROM match_events;
       DELETE FROM matches;
       DELETE FROM quoting_sessions;
+      DELETE FROM message_reactions;
       DELETE FROM messages;
       DELETE FROM channels;
       DELETE FROM tournaments;
@@ -1319,7 +1333,7 @@ function exportFullSnapshot() {
   const tables = [
     'teams', 'rule_manual_files', 'users', 'parent_quizzer_links', 'verses', 'quizzer_progress', 'daily_assignments', 'verse_context_notes', 'division_presets',
     'matches', 'match_events', 'quoting_sessions', 'channels', 'channel_notification_prefs',
-    'messages', 'tournaments', 'weekly_goals', 'notifications',
+    'messages', 'message_reactions', 'tournaments', 'weekly_goals', 'notifications',
     'game_scores', 'verse_climb_progress'
   ];
   const snapshot = {
@@ -1352,7 +1366,7 @@ function importFullSnapshot(snapshot) {
 
   const order = [
     'division_presets', 'teams', 'rule_manual_files', 'users', 'parent_quizzer_links', 'verses', 'quizzer_progress', 'daily_assignments', 'verse_context_notes',
-    'channels', 'channel_notification_prefs', 'messages', 'tournaments', 'weekly_goals',
+    'channels', 'channel_notification_prefs', 'messages', 'message_reactions', 'tournaments', 'weekly_goals',
     'matches', 'match_events', 'quoting_sessions', 'notifications',
     'game_scores', 'verse_climb_progress'
   ];

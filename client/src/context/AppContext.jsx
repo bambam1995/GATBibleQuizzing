@@ -272,13 +272,16 @@ export function AppProvider({ children }) {
     socket.on('chat:notify', (payload) => {
       if (activeTabRef.current === 'channels') return;
       if (mutedChannelIdsRef.current.has(payload?.channel_id)) return;
+      const isMentioned = Boolean(payload?.mentioned);
       addToast({
-        type: 'info',
-        title: `${payload.channel_name} • ${payload.message?.sender_name || 'Message'}`,
+        type: isMentioned ? 'warning' : 'info',
+        title: isMentioned
+          ? `${payload.message?.sender_name || 'Someone'} mentioned you in ${payload.channel_name}`
+          : `${payload.channel_name} • ${payload.message?.sender_name || 'Message'}`,
         body: String(payload.message?.content || '').slice(0, 110),
         actionLabel: 'Open Chat',
         onAction: () => setActiveTab('channels'),
-        duration: 6000
+        duration: isMentioned ? 8000 : 6000
       });
     });
 

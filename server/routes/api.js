@@ -2834,6 +2834,90 @@ function createApiRouter(io, getNetworkInfo, port) {
     res.json({ ok: true });
   });
 
+  function extractMentionedRoles(content, allowedRoles = ['coach', 'parent', 'quizzer']) {
+    const text = String(content || '');
+    const regex = /(?:^|[\s(])@(coaches|coach|parents|parent|quizzers|quizzer|everyone|all)\b/gi;
+    const roleSet = new Set();
+    const labelSet = new Set();
+    let mentionsEveryone = false;
+
+    let match;
+    while ((match = regex.exec(text)) !== null) {
+      const token = match[1].toLowerCase();
+      if (token === 'coach' || token === 'coaches') {
+        if (allowedRoles.includes('coach')) {
+          roleSet.add('coach');
+          labelSet.add('@coaches');
+        }
+      } else if (token === 'parent' || token === 'parents') {
+        if (allowedRoles.includes('parent')) {
+          roleSet.add('parent');
+          labelSet.add('@parents');
+        }
+      } else if (token === 'quizzer' || token === 'quizzers') {
+        if (allowedRoles.includes('quizzer')) {
+          roleSet.add('quizzer');
+          labelSet.add('@quizzers');
+        }
+      } else if (token === 'everyone' || token === 'all') {
+        mentionsEveryone = true;
+        labelSet.add('@everyone');
+        for (const r of allowedRoles) roleSet.add(r);
+      }
+    }
+
+    return {
+      roles: Array.from(roleSet),
+      labels: Array.from(labelSet),
+      mentionsEveryone
+    };
+  }
+
+  function hydrateMessagesWithReactions(rows) {
+    if (!rows || rows.length === 0) return [];
+    const messageIds = rows.map((r) => r.id);
+    const reactionRows = [];
+    const CHUNK = 200;
+    for (let i = 0; i < messageIds.length; i += CHUNK) {
+      const slice = messageIds.slice(i, i + CHUNK);
+      const placeholders = slice.map(() => '?').join(',');
+      const part = db
+        .prepare(
+          `SELECT message_id, user_id, user_name, emoji
+           FROM message_reactions
+           WHERE message_id IN (${placeholders})
+           ORDER BY id ASC`
+        )
+        .all(...slice);
+      reactionRows.push(...part);
+    }
+
+    const byMessage = new Map();
+    for (const r of reactionRows) {
+      let emojiMap = byMessage.get(r.message_id);
+      if (!emojiMap) {
+        emojiMap = new Map();
+        byMessage.set(r.message_id, emojiMap);
+      }
+      let bucket = emojiMap.get(r.emoji);
+      if (!bucket) {
+        bucket = { emoji: r.emoji, count: 0, user_ids: [], user_names: [] };
+        emojiMap.set(r.emoji, bucket);
+      }
+      bucket.count += 1;
+      bucket.user_ids.push(r.user_id);
+      bucket.user_names.push(r.user_name);
+    }
+
+    return rows.map((m) => {
+      const emojiMap = byMessage.get(m.id);
+      return {
+        ...m,
+        reactions: emojiMap ? Array.from(emojiMap.values()) : []
+      };
+    });
+  }
+
   router.get('/channels/:id/messages', (req, res) => {
     const channel = db.prepare('SELECT * FROM channels WHERE id = ? AND team_id = ?').get(req.params.id, req.user.team_id);
     if (!channel) return res.status(404).json({ error: 'Channel not found' });
@@ -2844,7 +2928,7 @@ function createApiRouter(io, getNetworkInfo, port) {
     const rows = db.prepare(
       'SELECT * FROM messages WHERE channel_id = ? ORDER BY created_at ASC, id ASC'
     ).all(channel.id);
-    res.json(rows);
+    res.json(hydrateMessagesWithReactions(rows));
   });
 
   router.post('/channels/:id/messages', (req, res) => {
@@ -2859,21 +2943,30 @@ function createApiRouter(io, getNetworkInfo, port) {
     const { content, is_pinned = 0 } = req.body;
     if (!content || !content.trim()) return res.status(400).json({ error: 'Message content is required' });
 
+    const cleanContent = content.trim();
+    const mentions = extractMentionedRoles(cleanContent, allowed);
     const pinVal = req.user.role === 'coach' && is_pinned ? 1 : 0;
     const id = db.prepare(`
       INSERT INTO messages (channel_id, sender_id, sender_name, sender_role, content, is_pinned)
       VALUES (?, ?, ?, ?, ?, ?)
-    `).run(channelId, req.user.id, req.user.name, req.user.role, content.trim(), pinVal).lastInsertRowid;
+    `).run(channelId, req.user.id, req.user.name, req.user.role, cleanContent, pinVal).lastInsertRowid;
 
     const msg = db.prepare('SELECT * FROM messages WHERE id = ?').get(id);
-    io.to(`team:${req.user.team_id}`).emit('chat:message', msg);
+    const hydrated = {
+      ...msg,
+      reactions: [],
+      mentioned_roles: mentions.roles,
+      mentions_everyone: mentions.mentionsEveryone
+    };
+    io.to(`team:${req.user.team_id}`).emit('chat:message', hydrated);
     sendChatChannelNotifications({
       io,
       channel,
-      message: msg,
-      teamId: req.user.team_id
+      message: hydrated,
+      teamId: req.user.team_id,
+      mentions
     }).catch((err) => console.warn('⚠️ Chat notification error:', err.message));
-    res.status(201).json(msg);
+    res.status(201).json(hydrated);
   });
 
   router.patch('/messages/:id/pin', requireRole('coach'), (req, res) => {
@@ -2887,8 +2980,51 @@ function createApiRouter(io, getNetworkInfo, port) {
     const nextPinned = msg.is_pinned ? 0 : 1;
     db.prepare('UPDATE messages SET is_pinned = ? WHERE id = ?').run(nextPinned, msg.id);
     const updated = db.prepare('SELECT * FROM messages WHERE id = ?').get(msg.id);
-    io.to(`team:${req.user.team_id}`).emit('chat:updated', updated);
-    res.json(updated);
+    const hydrated = hydrateMessagesWithReactions([updated])[0];
+    io.to(`team:${req.user.team_id}`).emit('chat:updated', hydrated);
+    res.json(hydrated);
+  });
+
+  router.post('/messages/:id/reactions', (req, res) => {
+    const msg = db.prepare(`
+      SELECT m.*, c.team_id, c.allowed_roles_json
+      FROM messages m
+      JOIN channels c ON c.id = m.channel_id
+      WHERE m.id = ? AND c.team_id = ?
+    `).get(req.params.id, req.user.team_id);
+    if (!msg) return res.status(404).json({ error: 'Message not found' });
+
+    const allowed = JSON.parse(msg.allowed_roles_json || '[]');
+    if (!allowed.includes(req.user.role)) {
+      return res.status(403).json({ error: 'You do not have access to this channel.' });
+    }
+
+    const emoji = String(req.body?.emoji || '').trim();
+    if (!emoji || emoji.length > 16 || /^[a-zA-Z0-9\s]+$/.test(emoji)) {
+      return res.status(400).json({ error: 'Valid emoji reaction is required' });
+    }
+
+    const existing = db.prepare(`
+      SELECT id FROM message_reactions
+      WHERE message_id = ? AND user_id = ? AND emoji = ?
+    `).get(msg.id, req.user.id, emoji);
+
+    let action;
+    if (existing) {
+      db.prepare('DELETE FROM message_reactions WHERE id = ?').run(existing.id);
+      action = 'removed';
+    } else {
+      db.prepare(`
+        INSERT INTO message_reactions (message_id, user_id, user_name, emoji)
+        VALUES (?, ?, ?, ?)
+      `).run(msg.id, req.user.id, req.user.name, emoji);
+      action = 'added';
+    }
+
+    const raw = db.prepare('SELECT * FROM messages WHERE id = ?').get(msg.id);
+    const hydrated = hydrateMessagesWithReactions([raw])[0];
+    io.to(`team:${req.user.team_id}`).emit('chat:updated', hydrated);
+    res.json({ action, message: hydrated });
   });
 
   router.delete('/messages/:id', requireRole('coach'), (req, res) => {

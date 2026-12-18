@@ -1,7 +1,138 @@
-import React, { useEffect, useState, useRef, useCallback } from 'react';
-import { Hash, Pin, Send, Trash2, Shield, Plus, Pencil, X, Users, Bell, BellOff } from 'lucide-react';
+import React, { useEffect, useState, useRef, useCallback, useMemo } from 'react';
+import {
+  Hash,
+  Pin,
+  Send,
+  Trash2,
+  Shield,
+  Plus,
+  Pencil,
+  X,
+  Users,
+  Bell,
+  BellOff,
+  Smile,
+  SmilePlus,
+  AtSign
+} from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { apiFetch, formatRelativeTime } from '../utils/api';
+
+const QUICK_REACTIONS = ['👍', '❤️', '🙌', '🙏', '🔥', '😂', '🎉', '👏'];
+
+const EMOJI_CATEGORIES = [
+  {
+    id: 'encouragement',
+    label: 'Encourage',
+    emojis: ['👍', '❤️', '🙌', '🙏', '🔥', '🎉', '👏', '💯', '⭐', '🏆', '💪', '🤝', '✨', '🫡']
+  },
+  {
+    id: 'faces',
+    label: 'Faces',
+    emojis: ['😊', '😂', '🥹', '😍', '🤩', '😅', '😮', '😢', '🤔', '😎', '🥳', '😌', '😭', '😇']
+  },
+  {
+    id: 'quiz',
+    label: 'Quiz & Team',
+    emojis: ['📖', '⛪', '🕊️', '⚡', '🎯', '✅', '⏰', '📅', '🚗', '🍕', '🥤', '🍪', '🏠', '📣']
+  }
+];
+
+const ROLE_MENTIONS = [
+  {
+    token: '@coaches',
+    role: 'coach',
+    label: 'Coaches',
+    desc: 'Tag all coaches in this channel',
+    chipClass: 'bg-indigo-500/20 text-indigo-300 border-indigo-500/40'
+  },
+  {
+    token: '@parents',
+    role: 'parent',
+    label: 'Parents',
+    desc: 'Tag all parents in this channel',
+    chipClass: 'bg-amber-500/20 text-amber-300 border-amber-500/40'
+  },
+  {
+    token: '@quizzers',
+    role: 'quizzer',
+    label: 'Quizzers',
+    desc: 'Tag all quizzers in this channel',
+    chipClass: 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
+  },
+  {
+    token: '@everyone',
+    role: 'everyone',
+    label: 'Everyone',
+    desc: 'Tag everyone in this channel',
+    chipClass: 'bg-fuchsia-500/20 text-fuchsia-300 border-fuchsia-500/40'
+  }
+];
+
+const MENTION_TOKEN_CLASS = {
+  coach: 'bg-indigo-500/20 text-indigo-200 border-indigo-500/45',
+  coaches: 'bg-indigo-500/20 text-indigo-200 border-indigo-500/45',
+  parent: 'bg-amber-500/20 text-amber-200 border-amber-500/45',
+  parents: 'bg-amber-500/20 text-amber-200 border-amber-500/45',
+  quizzer: 'bg-emerald-500/20 text-emerald-200 border-emerald-500/45',
+  quizzers: 'bg-emerald-500/20 text-emerald-200 border-emerald-500/45',
+  everyone: 'bg-fuchsia-500/20 text-fuchsia-200 border-fuchsia-500/45',
+  all: 'bg-fuchsia-500/20 text-fuchsia-200 border-fuchsia-500/45'
+};
+
+function renderMessageContent(text) {
+  const source = String(text || '');
+  const regex = /(^|[\s(])(@(?:coaches|coach|parents|parent|quizzers|quizzer|everyone|all))\b/gi;
+  const parts = [];
+  let lastIndex = 0;
+  let match;
+  let keyIdx = 0;
+
+  while ((match = regex.exec(source)) !== null) {
+    const prefix = match[1] || '';
+    const token = match[2];
+    const matchStart = match.index;
+    const tokenStart = matchStart + prefix.length;
+
+    if (tokenStart > lastIndex) {
+      parts.push(source.slice(lastIndex, tokenStart));
+    }
+
+    const key = token.slice(1).toLowerCase();
+    const chipClass = MENTION_TOKEN_CLASS[key] || MENTION_TOKEN_CLASS.everyone;
+    parts.push(
+      <span
+        key={`m-${keyIdx++}`}
+        className={`inline-flex items-center px-1.5 py-0.2 rounded-md border text-xs font-bold mx-0.5 ${chipClass}`}
+      >
+        {token}
+      </span>
+    );
+    lastIndex = tokenStart + token.length;
+  }
+
+  if (lastIndex < source.length) {
+    parts.push(source.slice(lastIndex));
+  }
+  return parts.length > 0 ? parts : source;
+}
+
+function isMessageMentioningMe(content, userRole, allowedRoles = []) {
+  if (!userRole || (allowedRoles.length > 0 && !allowedRoles.includes(userRole))) {
+    return false;
+  }
+  const source = String(content || '');
+  const regex = /(?:^|[\s(])@(coaches|coach|parents|parent|quizzers|quizzer|everyone|all)\b/gi;
+  let match;
+  while ((match = regex.exec(source)) !== null) {
+    const token = match[1].toLowerCase();
+    if (token === 'everyone' || token === 'all') return true;
+    if (userRole === 'coach' && (token === 'coach' || token === 'coaches')) return true;
+    if (userRole === 'parent' && (token === 'parent' || token === 'parents')) return true;
+    if (userRole === 'quizzer' && (token === 'quizzer' || token === 'quizzers')) return true;
+  }
+  return false;
+}
 
 const ROLE_BADGE = {
   coach: 'bg-indigo-500/25 text-indigo-300 border-indigo-500/40',
@@ -37,6 +168,18 @@ export default function ChannelsPage() {
   const [messages, setMessages] = useState([]);
   const [draft, setDraft] = useState('');
   const bottomRef = useRef(null);
+  const composerRef = useRef(null);
+  const composerContainerRef = useRef(null);
+  const messageAreaRef = useRef(null);
+
+  // Emoji picker, reaction picker & @ mention state
+  const [showComposerEmojis, setShowComposerEmojis] = useState(false);
+  const [emojiCategoryIdx, setEmojiCategoryIdx] = useState(0);
+  const [reactionPickerMsgId, setReactionPickerMsgId] = useState(null);
+  const [expandedReactionPicker, setExpandedReactionPicker] = useState(false);
+  const [reactionEmojiCatIdx, setReactionEmojiCatIdx] = useState(0);
+  const [mentionQuery, setMentionQuery] = useState(null); // null | { start, end, query }
+  const [mentionActiveIdx, setMentionActiveIdx] = useState(0);
 
   // Create / Edit Channel Modal State (Coach Only)
   const [channelModal, setChannelModal] = useState(null); // null | { mode: 'create' | 'edit', id?: number, name: string, description: string, allowed_roles: string[] }
@@ -59,12 +202,49 @@ export default function ChannelsPage() {
 
   useEffect(() => {
     if (!activeChannelId) return;
+    setShowComposerEmojis(false);
+    setReactionPickerMsgId(null);
+    setExpandedReactionPicker(false);
+    setMentionQuery(null);
     clearChannelUnread(activeChannelId);
     apiFetch(`/api/channels/${activeChannelId}/messages`).then((msgs) => {
       setMessages(msgs);
       setTimeout(() => bottomRef.current?.scrollIntoView({ behavior: 'smooth' }), 80);
     });
   }, [activeChannelId, clearChannelUnread]);
+
+  useEffect(() => {
+    const onDocPointerDown = (e) => {
+      if (
+        composerContainerRef.current &&
+        !composerContainerRef.current.contains(e.target)
+      ) {
+        setShowComposerEmojis(false);
+        setMentionQuery(null);
+      }
+      if (
+        messageAreaRef.current &&
+        !e.target.closest('[data-reaction-popover]')
+      ) {
+        setReactionPickerMsgId(null);
+        setExpandedReactionPicker(false);
+      }
+    };
+    const onDocKeyDown = (e) => {
+      if (e.key === 'Escape') {
+        setShowComposerEmojis(false);
+        setReactionPickerMsgId(null);
+        setExpandedReactionPicker(false);
+        setMentionQuery(null);
+      }
+    };
+    document.addEventListener('mousedown', onDocPointerDown);
+    document.addEventListener('keydown', onDocKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onDocPointerDown);
+      document.removeEventListener('keydown', onDocKeyDown);
+    };
+  }, []);
 
   useEffect(() => {
     if (!socket) return;
@@ -100,11 +280,125 @@ export default function ChannelsPage() {
     };
   }, [socket, activeChannelId, loadChannels]);
 
+  const activeChannel = channels.find((c) => c.id === activeChannelId);
+  const pinnedMessages = messages.filter((m) => m.is_pinned);
+
+  const availableMentions = useMemo(() => {
+    const allowed = activeChannel?.allowed_roles?.length
+      ? activeChannel.allowed_roles
+      : ['coach', 'parent', 'quizzer'];
+    const items = ROLE_MENTIONS.filter((m) => m.role !== 'everyone' && allowed.includes(m.role));
+    if (allowed.length > 1) {
+      const everyoneItem = ROLE_MENTIONS.find((m) => m.role === 'everyone');
+      if (everyoneItem) items.push(everyoneItem);
+    }
+    return items;
+  }, [activeChannel]);
+
+  const filteredMentions = useMemo(() => {
+    if (!mentionQuery) return [];
+    const q = mentionQuery.query.toLowerCase();
+    return availableMentions.filter(
+      (m) =>
+        !q ||
+        m.token.toLowerCase().includes(`@${q}`) ||
+        m.label.toLowerCase().includes(q)
+    );
+  }, [mentionQuery, availableMentions]);
+
+  const detectMentionAtCursor = (value, cursorPos) => {
+    const pos = typeof cursorPos === 'number' ? cursorPos : value.length;
+    const before = value.slice(0, pos);
+    const match = before.match(/(?:^|[\s(])@([a-z]*)$/i);
+    if (!match) {
+      setMentionQuery(null);
+      return;
+    }
+    const query = match[1] || '';
+    const atStart = pos - query.length - 1;
+    setMentionQuery({ start: atStart, end: pos, query });
+    setMentionActiveIdx(0);
+  };
+
+  const insertMentionToken = (token) => {
+    const el = composerRef.current;
+    const text = draft;
+    let nextValue;
+    let nextCursor;
+
+    if (mentionQuery) {
+      const before = text.slice(0, mentionQuery.start);
+      const after = text.slice(mentionQuery.end);
+      const spacer = after.startsWith(' ') ? '' : ' ';
+      nextValue = `${before}${token}${spacer}${after}`;
+      nextCursor = before.length + token.length + 1;
+    } else {
+      const pos = el && typeof el.selectionStart === 'number' ? el.selectionStart : text.length;
+      const before = text.slice(0, pos);
+      const after = text.slice(pos);
+      const needsLead = before.length > 0 && !/[\s(]$/.test(before) ? ' ' : '';
+      const spacer = after.startsWith(' ') ? '' : ' ';
+      nextValue = `${before}${needsLead}${token}${spacer}${after}`;
+      nextCursor = before.length + needsLead.length + token.length + 1;
+    }
+
+    setDraft(nextValue);
+    setMentionQuery(null);
+    setMentionActiveIdx(0);
+    setTimeout(() => {
+      if (composerRef.current) {
+        composerRef.current.focus();
+        composerRef.current.setSelectionRange(nextCursor, nextCursor);
+      }
+    }, 0);
+  };
+
+  const insertEmojiIntoDraft = (emoji) => {
+    const el = composerRef.current;
+    const pos = el && typeof el.selectionStart === 'number' ? el.selectionStart : draft.length;
+    const endPos = el && typeof el.selectionEnd === 'number' ? el.selectionEnd : pos;
+    const nextValue = `${draft.slice(0, pos)}${emoji}${draft.slice(endPos)}`;
+    const nextCursor = pos + emoji.length;
+    setDraft(nextValue);
+    setTimeout(() => {
+      if (composerRef.current) {
+        composerRef.current.focus();
+        composerRef.current.setSelectionRange(nextCursor, nextCursor);
+      }
+    }, 0);
+  };
+
+  const handleTriggerMentionButton = () => {
+    setShowComposerEmojis(false);
+    if (mentionQuery) {
+      setMentionQuery(null);
+      return;
+    }
+    const el = composerRef.current;
+    const pos = el && typeof el.selectionStart === 'number' ? el.selectionStart : draft.length;
+    const before = draft.slice(0, pos);
+    const after = draft.slice(pos);
+    const needsLead = before.length > 0 && !/[\s(]$/.test(before) ? ' ' : '';
+    const nextValue = `${before}${needsLead}@${after}`;
+    const nextCursor = before.length + needsLead.length + 1;
+    setDraft(nextValue);
+    setMentionQuery({ start: nextCursor - 1, end: nextCursor, query: '' });
+    setMentionActiveIdx(0);
+    setTimeout(() => {
+      if (composerRef.current) {
+        composerRef.current.focus();
+        composerRef.current.setSelectionRange(nextCursor, nextCursor);
+      }
+    }, 0);
+  };
+
   const handleSend = async (e) => {
     e.preventDefault();
     if (!draft.trim() || !activeChannelId) return;
     const content = draft.trim();
     setDraft('');
+    setShowComposerEmojis(false);
+    setMentionQuery(null);
     await apiFetch(`/api/channels/${activeChannelId}/messages`, {
       method: 'POST',
       body: JSON.stringify({
@@ -122,6 +416,22 @@ export default function ChannelsPage() {
 
   const handleDelete = async (id) => {
     await apiFetch(`/api/messages/${id}`, { method: 'DELETE' });
+  };
+
+  const handleToggleReaction = async (messageId, emoji) => {
+    setReactionPickerMsgId(null);
+    setExpandedReactionPicker(false);
+    try {
+      const res = await apiFetch(`/api/messages/${messageId}/reactions`, {
+        method: 'POST',
+        body: JSON.stringify({ emoji })
+      });
+      if (res?.message) {
+        setMessages((prev) => prev.map((m) => (m.id === res.message.id ? res.message : m)));
+      }
+    } catch (err) {
+      addToast({ type: 'error', title: 'Reaction Failed', body: err.message });
+    }
   };
 
   const openCreateModal = () => {
@@ -235,9 +545,6 @@ export default function ChannelsPage() {
       addToast({ type: 'error', title: 'Update Failed', body: err.message });
     }
   };
-
-  const activeChannel = channels.find((c) => c.id === activeChannelId);
-  const pinnedMessages = messages.filter((m) => m.is_pinned);
 
   return (
     <div className="grid grid-cols-1 md:grid-cols-4 gap-4 h-[calc(100vh-9.5rem)] md:h-[calc(100vh-6.5rem)]">
@@ -388,7 +695,7 @@ export default function ChannelsPage() {
                 <Pin className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
                 <div>
                   <span className="font-bold mr-1.5">{pm.sender_name}:</span>
-                  <span>{pm.content}</span>
+                  <span>{renderMessageContent(pm.content)}</span>
                 </div>
               </div>
             ))}
@@ -396,86 +703,356 @@ export default function ChannelsPage() {
         )}
 
         {/* Messages Scroll Area */}
-        <div className="flex-1 overflow-y-auto p-4 space-y-3">
+        <div ref={messageAreaRef} className="flex-1 overflow-y-auto p-4 space-y-3">
           {messages.length === 0 ? (
             <div className="text-center text-xs text-slate-500 py-10">
               No messages in this channel yet. Say hello!
             </div>
           ) : (
-            messages.map((m) => (
-              <div
-                key={m.id}
-                className={`group rounded-xl p-3 border transition ${
-                  m.is_pinned
-                    ? 'bg-amber-500/10 border-amber-500/30'
-                    : 'bg-slate-900/70 border-slate-800/80 hover:border-slate-700'
-                }`}
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <span className="text-xs font-extrabold text-white">{m.sender_name}</span>
-                    <span
-                      className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase border ${
-                        ROLE_BADGE[m.sender_role] || ROLE_BADGE.quizzer
-                      }`}
-                    >
-                      {m.sender_role}
-                    </span>
-                    <span className="text-[10px] text-slate-500">
-                      {formatRelativeTime(m.created_at)}
-                    </span>
-                    {m.is_pinned ? (
-                      <span className="text-[10px] text-amber-400 font-bold flex items-center gap-0.5">
-                        <Pin className="w-3 h-3" /> Pinned
+            messages.map((m) => {
+              const mentionsMe = isMessageMentioningMe(
+                m.content,
+                currentUser.role,
+                activeChannel?.allowed_roles
+              );
+              const reactions = m.reactions || [];
+              const pickerOpen = reactionPickerMsgId === m.id;
+
+              return (
+                <div
+                  key={m.id}
+                  className={`group relative rounded-xl p-3 border transition ${
+                    m.is_pinned
+                      ? 'bg-amber-500/10 border-amber-500/30'
+                      : mentionsMe
+                      ? 'bg-indigo-500/[0.08] border-indigo-500/35'
+                      : 'bg-slate-900/70 border-slate-800/80 hover:border-slate-700'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="text-xs font-extrabold text-white">{m.sender_name}</span>
+                      <span
+                        className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase border ${
+                          ROLE_BADGE[m.sender_role] || ROLE_BADGE.quizzer
+                        }`}
+                      >
+                        {m.sender_role}
                       </span>
-                    ) : null}
+                      <span className="text-[10px] text-slate-500">
+                        {formatRelativeTime(m.created_at)}
+                      </span>
+                      {m.is_pinned ? (
+                        <span className="text-[10px] text-amber-400 font-bold flex items-center gap-0.5">
+                          <Pin className="w-3 h-3" /> Pinned
+                        </span>
+                      ) : null}
+                      {mentionsMe && (
+                        <span className="text-[10px] text-indigo-300 bg-indigo-500/20 border border-indigo-500/35 px-1.5 py-0.5 rounded-full font-bold">
+                          @Mentioned
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="flex items-center gap-1 opacity-90 sm:opacity-0 sm:group-hover:opacity-100 focus-within:opacity-100 transition">
+                      <div className="relative" data-reaction-popover>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setReactionPickerMsgId((prev) => (prev === m.id ? null : m.id));
+                            setExpandedReactionPicker(false);
+                          }}
+                          className={`p-1 rounded-lg hover:bg-slate-800 transition ${
+                            pickerOpen ? 'bg-slate-800 text-indigo-300' : 'text-slate-400 hover:text-indigo-300'
+                          }`}
+                          title="Add reaction"
+                        >
+                          <SmilePlus className="w-3.5 h-3.5" />
+                        </button>
+
+                        {pickerOpen && (
+                          <div
+                            data-reaction-popover
+                            className="absolute right-0 top-7 z-30 bg-[#0f172a] border border-slate-700 rounded-xl shadow-2xl p-1.5 min-w-[235px]"
+                          >
+                            <div className="flex items-center gap-1">
+                              {QUICK_REACTIONS.map((emoji) => (
+                                <button
+                                  key={emoji}
+                                  type="button"
+                                  onClick={() => handleToggleReaction(m.id, emoji)}
+                                  className="w-7 h-7 rounded-lg hover:bg-slate-800 flex items-center justify-center text-base transition active:scale-90"
+                                >
+                                  {emoji}
+                                </button>
+                              ))}
+                              <button
+                                type="button"
+                                onClick={() => setExpandedReactionPicker((v) => !v)}
+                                className="w-7 h-7 rounded-lg bg-slate-800/80 hover:bg-slate-700 text-slate-300 flex items-center justify-center text-xs font-bold"
+                                title="More emojis"
+                              >
+                                <Plus className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+
+                            {expandedReactionPicker && (
+                              <div className="mt-2 pt-2 border-t border-slate-800 w-64">
+                                <div className="flex items-center gap-1 mb-1.5">
+                                  {EMOJI_CATEGORIES.map((cat, idx) => (
+                                    <button
+                                      key={cat.id}
+                                      type="button"
+                                      onClick={() => setReactionEmojiCatIdx(idx)}
+                                      className={`px-2 py-0.5 rounded-md text-[10px] font-bold transition ${
+                                        reactionEmojiCatIdx === idx
+                                          ? 'bg-indigo-600 text-white'
+                                          : 'text-slate-400 hover:bg-slate-800'
+                                      }`}
+                                    >
+                                      {cat.label}
+                                    </button>
+                                  ))}
+                                </div>
+                                <div className="grid grid-cols-7 gap-1">
+                                  {EMOJI_CATEGORIES[reactionEmojiCatIdx].emojis.map((emoji) => (
+                                    <button
+                                      key={emoji}
+                                      type="button"
+                                      onClick={() => handleToggleReaction(m.id, emoji)}
+                                      className="h-7 rounded-lg hover:bg-slate-800 flex items-center justify-center text-base transition active:scale-90"
+                                    >
+                                      {emoji}
+                                    </button>
+                                  ))}
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </div>
+
+                      {currentUser.role === 'coach' && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => handlePin(m.id)}
+                            className="p-1 rounded-lg hover:bg-slate-800 text-slate-400 hover:text-amber-300"
+                            title={m.is_pinned ? 'Unpin' : 'Pin announcement'}
+                          >
+                            <Pin className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDelete(m.id)}
+                            className="p-1 rounded-lg hover:bg-slate-800 text-slate-400 hover:text-rose-400"
+                            title="Delete message"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </>
+                      )}
+                    </div>
                   </div>
 
-                  {currentUser.role === 'coach' && (
-                    <div className="flex items-center gap-1 opacity-80 sm:opacity-0 sm:group-hover:opacity-100 transition">
+                  <p className="text-sm text-slate-200 mt-1.5 whitespace-pre-wrap leading-relaxed">
+                    {renderMessageContent(m.content)}
+                  </p>
+
+                  {reactions.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1.5 mt-2">
+                      {reactions.map((r) => {
+                        const iReacted = r.user_ids.includes(currentUser.id);
+                        return (
+                          <button
+                            key={r.emoji}
+                            type="button"
+                            onClick={() => handleToggleReaction(m.id, r.emoji)}
+                            title={r.user_names.join(', ')}
+                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-bold border transition active:scale-95 ${
+                              iReacted
+                                ? 'bg-indigo-600/25 border-indigo-500/60 text-indigo-200'
+                                : 'bg-slate-800/80 border-slate-700 text-slate-300 hover:border-slate-600'
+                            }`}
+                          >
+                            <span>{r.emoji}</span>
+                            <span className="text-[11px]">{r.count}</span>
+                          </button>
+                        );
+                      })}
                       <button
-                        onClick={() => handlePin(m.id)}
-                        className="p-1 rounded-lg hover:bg-slate-800 text-slate-400 hover:text-amber-300"
-                        title={m.is_pinned ? 'Unpin' : 'Pin announcement'}
+                        type="button"
+                        data-reaction-popover
+                        onClick={() => {
+                          setReactionPickerMsgId((prev) => (prev === m.id ? null : m.id));
+                          setExpandedReactionPicker(false);
+                        }}
+                        className="inline-flex items-center justify-center w-6 h-6 rounded-full bg-slate-800/60 hover:bg-slate-800 border border-slate-700/80 text-slate-400 hover:text-slate-200 transition"
+                        title="Add reaction"
                       >
-                        <Pin className="w-3.5 h-3.5" />
-                      </button>
-                      <button
-                        onClick={() => handleDelete(m.id)}
-                        className="p-1 rounded-lg hover:bg-slate-800 text-slate-400 hover:text-rose-400"
-                        title="Delete message"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
+                        <SmilePlus className="w-3 h-3" />
                       </button>
                     </div>
                   )}
                 </div>
-                <p className="text-sm text-slate-200 mt-1.5 whitespace-pre-wrap leading-relaxed">
-                  {m.content}
-                </p>
-              </div>
-            ))
+              );
+            })
           )}
           <div ref={bottomRef} />
         </div>
 
         {/* Composer */}
-        <form onSubmit={handleSend} className="p-3 border-t border-slate-800 bg-[#0f172a] flex gap-2">
-          <input
-            type="text"
-            value={draft}
-            onChange={(e) => setDraft(e.target.value)}
-            placeholder={`Message ${activeChannel?.name || 'channel'}...`}
-            className="flex-1 bg-[#0b0f19] border border-slate-700 rounded-xl px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-indigo-500"
-          />
-          <button
-            type="submit"
-            disabled={!draft.trim()}
-            className="px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-white font-bold text-xs inline-flex items-center gap-1.5"
-          >
-            <Send className="w-4 h-4" /> Send
-          </button>
-        </form>
+        <div ref={composerContainerRef} className="relative border-t border-slate-800 bg-[#0f172a]">
+          {/* @ Role Mention Autocomplete Popover */}
+          {mentionQuery && filteredMentions.length > 0 && (
+            <div className="absolute left-3 right-3 sm:right-auto sm:w-80 bottom-full mb-2 z-30 bg-[#111827] border border-slate-700 rounded-2xl shadow-2xl overflow-hidden">
+              <div className="px-3 py-1.5 border-b border-slate-800 text-[10px] font-bold uppercase tracking-wider text-slate-400 flex items-center justify-between">
+                <span>Tag a Role</span>
+                <span className="text-slate-500">Tap or Enter</span>
+              </div>
+              <div className="p-1.5 space-y-0.5">
+                {filteredMentions.map((item, idx) => (
+                  <button
+                    key={item.token}
+                    type="button"
+                    onClick={() => insertMentionToken(item.token)}
+                    className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl text-left transition ${
+                      idx === mentionActiveIdx
+                        ? 'bg-indigo-600/25 border border-indigo-500/40'
+                        : 'hover:bg-slate-800/80 border border-transparent'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2">
+                      <span
+                        className={`px-2 py-0.5 rounded-md text-xs font-bold border ${item.chipClass}`}
+                      >
+                        {item.token}
+                      </span>
+                      <span className="text-xs font-semibold text-white">{item.label}</span>
+                    </div>
+                    <span className="text-[11px] text-slate-400 truncate">{item.desc}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* Composer Emoji Picker Popover */}
+          {showComposerEmojis && (
+            <div className="absolute left-3 bottom-full mb-2 z-30 bg-[#111827] border border-slate-700 rounded-2xl shadow-2xl p-3 w-72 sm:w-80">
+              <div className="flex items-center justify-between gap-1 mb-2 pb-2 border-b border-slate-800">
+                <div className="flex items-center gap-1">
+                  {EMOJI_CATEGORIES.map((cat, idx) => (
+                    <button
+                      key={cat.id}
+                      type="button"
+                      onClick={() => setEmojiCategoryIdx(idx)}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition ${
+                        emojiCategoryIdx === idx
+                          ? 'bg-indigo-600 text-white'
+                          : 'text-slate-400 hover:bg-slate-800 hover:text-white'
+                      }`}
+                    >
+                      {cat.label}
+                    </button>
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowComposerEmojis(false)}
+                  className="text-slate-400 hover:text-white p-1"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+              <div className="grid grid-cols-7 gap-1">
+                {EMOJI_CATEGORIES[emojiCategoryIdx].emojis.map((emoji) => (
+                  <button
+                    key={emoji}
+                    type="button"
+                    onClick={() => insertEmojiIntoDraft(emoji)}
+                    className="h-9 rounded-lg hover:bg-slate-800 flex items-center justify-center text-xl transition active:scale-90"
+                  >
+                    {emoji}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          <form onSubmit={handleSend} className="p-3 flex items-center gap-1.5 sm:gap-2">
+            <button
+              type="button"
+              onClick={handleTriggerMentionButton}
+              className={`p-2.5 rounded-xl border transition shrink-0 ${
+                mentionQuery
+                  ? 'bg-indigo-600/25 border-indigo-500/50 text-indigo-300'
+                  : 'bg-[#0b0f19] border-slate-700 text-slate-400 hover:text-white hover:border-slate-600'
+              }`}
+              title="Mention @coaches, @parents, @quizzers"
+            >
+              <AtSign className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setMentionQuery(null);
+                setShowComposerEmojis((v) => !v);
+              }}
+              className={`p-2.5 rounded-xl border transition shrink-0 ${
+                showComposerEmojis
+                  ? 'bg-indigo-600/25 border-indigo-500/50 text-indigo-300'
+                  : 'bg-[#0b0f19] border-slate-700 text-slate-400 hover:text-white hover:border-slate-600'
+              }`}
+              title="Insert emoji"
+            >
+              <Smile className="w-4 h-4" />
+            </button>
+            <input
+              ref={composerRef}
+              type="text"
+              value={draft}
+              onChange={(e) => {
+                setDraft(e.target.value);
+                detectMentionAtCursor(e.target.value, e.target.selectionStart);
+              }}
+              onClick={(e) => detectMentionAtCursor(e.target.value, e.target.selectionStart)}
+              onKeyUp={(e) => {
+                if (!['ArrowDown', 'ArrowUp', 'Enter', 'Tab', 'Escape'].includes(e.key)) {
+                  detectMentionAtCursor(e.target.value, e.target.selectionStart);
+                }
+              }}
+              onKeyDown={(e) => {
+                if (mentionQuery && filteredMentions.length > 0) {
+                  if (e.key === 'ArrowDown') {
+                    e.preventDefault();
+                    setMentionActiveIdx((i) => (i + 1) % filteredMentions.length);
+                    return;
+                  }
+                  if (e.key === 'ArrowUp') {
+                    e.preventDefault();
+                    setMentionActiveIdx((i) => (i - 1 + filteredMentions.length) % filteredMentions.length);
+                    return;
+                  }
+                  if (e.key === 'Enter' || e.key === 'Tab') {
+                    e.preventDefault();
+                    insertMentionToken(filteredMentions[mentionActiveIdx]?.token || filteredMentions[0].token);
+                    return;
+                  }
+                }
+              }}
+              placeholder={`Message ${activeChannel?.name || 'channel'}... (type @ to tag roles)`}
+              className="flex-1 min-w-0 bg-[#0b0f19] border border-slate-700 rounded-xl px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-indigo-500"
+            />
+            <button
+              type="submit"
+              disabled={!draft.trim()}
+              className="px-3.5 sm:px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-white font-bold text-xs inline-flex items-center gap-1.5 shrink-0"
+            >
+              <Send className="w-4 h-4" /> <span className="hidden sm:inline">Send</span>
+            </button>
+          </form>
+        </div>
       </div>
 
       {/* Create / Edit Channel Modal (Coach Only) */}
