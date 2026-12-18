@@ -37,6 +37,7 @@ export default function DashboardPage() {
     refreshMe,
     refreshUsers,
     activeSessions,
+    refreshSessions,
     openQuotingSession,
     setActiveTab,
     openStudyForVerse,
@@ -482,13 +483,31 @@ export default function DashboardPage() {
                   </div>
                 </div>
 
-                <button
-                  onClick={() => openQuotingSession(sess.id)}
-                  className="inline-flex items-center justify-center gap-2 px-5 py-3 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-sm shadow-lg shadow-amber-500/20 shrink-0 transition"
-                >
-                  <Play className="w-4 h-4 fill-current" />
-                  Resume Session
-                </button>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    onClick={() => openQuotingSession(sess.id)}
+                    className="inline-flex items-center justify-center gap-2 px-5 py-3 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-sm shadow-lg shadow-amber-500/20 shrink-0 transition"
+                  >
+                    <Play className="w-4 h-4 fill-current" />
+                    Resume Session
+                  </button>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      try {
+                        await apiFetch(`/api/quoting-sessions/${sess.id}`, { method: 'DELETE' });
+                        refreshSessions();
+                        addToast({ type: 'info', title: 'Session Removed' });
+                      } catch (err) {
+                        addToast({ type: 'error', title: 'Delete Failed', body: err.message });
+                      }
+                    }}
+                    className="p-3 rounded-xl bg-slate-900 hover:bg-rose-500/20 border border-slate-700 hover:border-rose-500/40 text-slate-400 hover:text-rose-300 transition"
+                    title="Delete session"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                </div>
               </div>
             );
           })}

@@ -20,7 +20,8 @@ import {
   Users,
   Smartphone,
   SkipForward,
-  SlidersHorizontal
+  SlidersHorizontal,
+  Trash2
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { apiFetch, formatRelativeTime } from '../utils/api';
@@ -141,7 +142,6 @@ export default function QuotingSessionPage() {
     if (currentUser.role === 'quizzer') return currentUser.id;
     return defaultQuizzerId || '';
   });
-  const [divisionScope, setDivisionScope] = useState('auto');
   const [progressVerses, setProgressVerses] = useState([]);
   const [loadingVerses, setLoadingVerses] = useState(false);
   const [tournaments, setTournaments] = useState([]);
@@ -181,7 +181,7 @@ export default function QuotingSessionPage() {
       .catch(() => setTournaments([]));
   }, []);
 
-  // Load quizzer progress & verses filtered by division scope
+  // Load quizzer progress & verses strictly scoped to the selected quizzer's division
   useEffect(() => {
     const qid = Number(selectedQuizzerId);
     if (!qid) {
@@ -189,7 +189,7 @@ export default function QuotingSessionPage() {
       return;
     }
     setLoadingVerses(true);
-    apiFetch(`/api/progress/${qid}?division=${encodeURIComponent(divisionScope)}`)
+    apiFetch(`/api/progress/${qid}`)
       .then((rows) => {
         const list = Array.isArray(rows) ? rows : [];
         setProgressVerses(list);
@@ -204,7 +204,7 @@ export default function QuotingSessionPage() {
       })
       .catch(() => setProgressVerses([]))
       .finally(() => setLoadingVerses(false));
-  }, [selectedQuizzerId, divisionScope, progressVersion, versesVersion]);
+  }, [selectedQuizzerId, progressVersion, versesVersion]);
 
   const selectedQuizzerObj = quizzers.find((q) => q.id === Number(selectedQuizzerId)) || currentUser;
 
@@ -501,6 +501,16 @@ export default function QuotingSessionPage() {
     openSession(session.id, true);
   };
 
+  const handleDeleteSession = async (sessionId) => {
+    try {
+      await apiFetch(`/api/quoting-sessions/${sessionId}`, { method: 'DELETE' });
+      refreshSessions();
+      addToast({ type: 'info', title: 'Session Removed', body: 'Cleared from active quoting sessions.' });
+    } catch (err) {
+      addToast({ type: 'error', title: 'Delete Failed', body: err.message });
+    }
+  };
+
   const handleCopyJoinCode = async () => {
     if (!session?.join_code) return;
     try {
@@ -601,12 +611,22 @@ export default function QuotingSessionPage() {
                       </div>
                     </div>
 
-                    <button
-                      onClick={() => openSession(s.id, true)}
-                      className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-extrabold text-xs shrink-0"
-                    >
-                      <Play className="w-3.5 h-3.5 fill-current" /> Resume
-                    </button>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        onClick={() => openSession(s.id, true)}
+                        className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-extrabold text-xs shrink-0"
+                      >
+                        <Play className="w-3.5 h-3.5 fill-current" /> Resume
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteSession(s.id)}
+                        className="p-2 rounded-xl bg-slate-900 hover:bg-rose-500/20 border border-slate-700 hover:border-rose-500/40 text-slate-400 hover:text-rose-300 transition"
+                        title="Delete old session"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
                   </div>
                 ))}
               </div>
@@ -676,10 +696,10 @@ export default function QuotingSessionPage() {
               )}
             </div>
 
-            {/* Quizzer & Division Scope (Parents & Coaches choose child; Quizzers choose material scope) */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+            {/* Quizzer & Division Material Lock Badge */}
+            <div className="flex flex-wrap items-end justify-between gap-3 text-xs">
               {currentUser.role !== 'quizzer' && (
-                <label className="block">
+                <label className="block flex-1 min-w-[200px]">
                   <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
                     Quizzer
                   </span>
@@ -698,26 +718,11 @@ export default function QuotingSessionPage() {
                 </label>
               )}
 
-              <label className={currentUser.role === 'quizzer' ? 'sm:col-span-2 block' : 'block'}>
-                <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
-                  Division Material
-                </span>
-                <select
-                  value={divisionScope}
-                  onChange={(e) => setDivisionScope(e.target.value)}
-                  className="mt-1.5 w-full bg-[#0b0f19] border border-slate-700 rounded-xl px-3 py-2.5 text-white font-semibold"
-                >
-                  <option value="auto">
-                    {selectedQuizzerObj?.division || 'Quizzer'} Division Material (Default)
-                  </option>
-                  <option value="All">All Season Material</option>
-                  {(activeDivisions || ['Beginner', 'Junior', 'Intermediate', 'Experienced']).map((d) => (
-                    <option key={d} value={d}>
-                      {d} Division Only
-                    </option>
-                  ))}
-                </select>
-              </label>
+              <div className="inline-flex items-center gap-2 px-3.5 py-2.5 rounded-xl bg-indigo-500/15 border border-indigo-500/35 text-indigo-200 font-bold">
+                <span>{selectedQuizzerObj?.division || 'Division'} Material</span>
+                <span className="text-indigo-400">•</span>
+                <span>{progressVerses.length} verses</span>
+              </div>
             </div>
 
             {/* WHO'S LISTENING? */}

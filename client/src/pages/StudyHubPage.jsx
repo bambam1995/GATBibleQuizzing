@@ -108,6 +108,7 @@ export default function StudyHubPage() {
   const {
     currentUser,
     activeDivisions,
+    linkedQuizzers,
     defaultQuizzerId,
     studyFocusVerseId,
     setStudyFocusVerseId,
@@ -115,10 +116,25 @@ export default function StudyHubPage() {
     addToast
   } = useApp();
 
-  const [subTab, setSubTab] = useState('reader'); // 'reader' | 'memorize' | 'quickref'
-  const [divisionScope, setDivisionScope] = useState(() =>
-    currentUser?.role === 'quizzer' && currentUser?.division ? currentUser.division : 'All'
+  const activeChildObj = useMemo(
+    () => (linkedQuizzers || []).find((q) => q.id === defaultQuizzerId) || null,
+    [linkedQuizzers, defaultQuizzerId]
   );
+
+  const [subTab, setSubTab] = useState('reader'); // 'reader' | 'memorize' | 'quickref'
+  const [divisionScope, setDivisionScope] = useState(() => {
+    if (currentUser?.role === 'quizzer' && currentUser?.division) return currentUser.division;
+    if (currentUser?.role === 'parent' && activeChildObj?.division) return activeChildObj.division;
+    return 'All';
+  });
+
+  useEffect(() => {
+    if (currentUser?.role === 'quizzer' && currentUser?.division) {
+      setDivisionScope(currentUser.division);
+    } else if (currentUser?.role === 'parent' && activeChildObj?.division) {
+      setDivisionScope(activeChildObj.division);
+    }
+  }, [currentUser?.role, currentUser?.division, activeChildObj?.division]);
   const [verses, setVerses] = useState([]);
   const [quickRef, setQuickRef] = useState({
     numbers: [],
@@ -248,7 +264,7 @@ export default function StudyHubPage() {
           setStudyFocusVerseId(null);
           return;
         }
-        if (divisionScope !== 'All') {
+        if (currentUser?.role === 'coach' && divisionScope !== 'All') {
           setDivisionScope('All');
           return;
         }
@@ -686,30 +702,36 @@ export default function StudyHubPage() {
           </div>
       </div>
 
-      {/* Division Scope Selector (Accurate 1x/2x/3x & Quick Ref per Division) */}
+      {/* Division Scope Selector (Coaches can switch divisions; Quizzers/Parents see their division only) */}
       <div className="rounded-2xl bg-[#111827] border border-slate-800 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-1.5">
           <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400 mr-1">
             Material Scope:
           </span>
-          {['All', ...(activeDivisions || ['Beginner', 'Junior', 'Intermediate', 'Experienced'])].map((div) => (
-            <button
-              key={div}
-              type="button"
-              onClick={() => {
-                setDivisionScope(div);
-                setChapterFilter('all');
-                setShowAllConcordance(false);
-              }}
-              className={`px-2.5 py-1 rounded-lg text-xs font-bold border transition ${
-                divisionScope === div
-                  ? 'bg-indigo-600 text-white border-indigo-500'
-                  : 'bg-[#0b0f19] border-slate-800 text-slate-400 hover:text-white'
-              }`}
-            >
-              {div === 'All' ? 'All Material' : div}
-            </button>
-          ))}
+          {currentUser?.role === 'coach' ? (
+            ['All', ...(activeDivisions || ['Beginner', 'Junior', 'Intermediate', 'Experienced'])].map((div) => (
+              <button
+                key={div}
+                type="button"
+                onClick={() => {
+                  setDivisionScope(div);
+                  setChapterFilter('all');
+                  setShowAllConcordance(false);
+                }}
+                className={`px-2.5 py-1 rounded-lg text-xs font-bold border transition ${
+                  divisionScope === div
+                    ? 'bg-indigo-600 text-white border-indigo-500'
+                    : 'bg-[#0b0f19] border-slate-800 text-slate-400 hover:text-white'
+                }`}
+              >
+                {div === 'All' ? 'All Material' : div}
+              </button>
+            ))
+          ) : (
+            <span className="px-2.5 py-1 rounded-lg bg-indigo-500/20 border border-indigo-500/40 text-indigo-200 text-xs font-bold">
+              {divisionScope === 'All' ? 'All Material' : `${divisionScope} Division Material`}
+            </span>
+          )}
         </div>
         <div className="flex flex-wrap items-center gap-2 text-[11px] font-semibold">
           <span className="text-slate-400">{verses.length} verses</span>

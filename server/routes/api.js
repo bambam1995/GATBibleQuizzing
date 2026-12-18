@@ -1123,7 +1123,10 @@ function createApiRouter(io, getNetworkInfo, port) {
     }
 
     const rawDivParam = req.query.division ? String(req.query.division).trim() : '';
-    const effectiveDiv = rawDivParam.toLowerCase() === 'auto' ? (targetQuizzer.division || '') : rawDivParam;
+    const effectiveDiv =
+      req.user.role === 'coach' && rawDivParam && rawDivParam.toLowerCase() !== 'auto'
+        ? rawDivParam
+        : (targetQuizzer.division || '');
 
     let rows = db.prepare(`
       SELECT
@@ -1216,7 +1219,7 @@ function createApiRouter(io, getNetworkInfo, port) {
     const quizzers = db.prepare(
       "SELECT id, name, username, division, avatar_color FROM users WHERE team_id = ? AND role = 'quizzer' ORDER BY name"
     ).all(req.user.team_id);
-    const verses = db.prepare('SELECT id, book, chapter, verse FROM verses ORDER BY book, chapter, verse').all();
+    const verses = db.prepare('SELECT id, book, chapter, verse, division_tag FROM verses ORDER BY book, chapter, verse').all();
     const progressRows = db.prepare('SELECT * FROM quizzer_progress').all();
     const progMap = new Map();
     for (const p of progressRows) {
@@ -1224,9 +1227,11 @@ function createApiRouter(io, getNetworkInfo, port) {
     }
 
     const matrix = quizzers.map((q) => {
+      const divVerses = verses.filter((v) => verseMatchesDivision(v.division_tag, q.division));
+      const qVerses = divVerses.length > 0 ? divVerses : verses;
       const counts = { 1: 0, 2: 0, 3: 0, 4: 0 };
       const byChapter = {};
-      for (const v of verses) {
+      for (const v of qVerses) {
         const p = progMap.get(`${q.id}:${v.id}`);
         const lvl = p ? p.mastery_level : 1;
         counts[lvl]++;
@@ -1236,12 +1241,12 @@ function createApiRouter(io, getNetworkInfo, port) {
         byChapter[chKey].sum += lvl;
         if (lvl === 4) byChapter[chKey].level4++;
       }
-      const total = verses.length || 1;
+      const total = qVerses.length || 1;
       const readinessPct = Math.round(((counts[3] * 0.7 + counts[4]) / total) * 100);
       return {
         ...q,
         counts,
-        totalVerses: verses.length,
+        totalVerses: qVerses.length,
         readinessPct,
         byChapter
       };
@@ -2308,7 +2313,7 @@ function createApiRouter(io, getNetworkInfo, port) {
       : Number(quizzer_id);
     if (!targetQuizzerId) return res.status(400).json({ error: 'quizzer_id is required' });
 
-    const qRow = db.prepare("SELECT id, team_id FROM users WHERE id = ? AND role = 'quizzer'").get(targetQuizzerId);
+    const qRow = db.prepare("SELECT id, team_id, division FROM users WHERE id = ? AND role = 'quizzer'").get(targetQuizzerId);
     if (!qRow || qRow.team_id !== req.user.team_id) {
       return res.status(403).json({ error: 'Quizzer does not belong to your team.' });
     }
@@ -2319,28 +2324,36 @@ function createApiRouter(io, getNetworkInfo, port) {
       return res.status(403).json({ error: 'You are not linked to that quizzer.' });
     }
 
+    const allVerseRows = db.prepare('SELECT id, chapter, division_tag FROM verses ORDER BY book, chapter, verse').all();
+    const divFiltered = allVerseRows.filter((v) => verseMatchesDivision(v.division_tag, qRow.division));
+    const allowedVerses = divFiltered.length > 0 ? divFiltered : allVerseRows;
+    const allowedIds = new Set(allowedVerses.map((v) => v.id));
+
     let queue = [];
     if (Array.isArray(verse_ids) && verse_ids.length > 0) {
       const requested = verse_ids.map(Number).filter((id) => Number.isInteger(id) && id > 0);
-      if (requested.length > 0) {
-        const uniqueIds = [...new Set(requested)];
-        const validSet = new Set();
-        const CHUNK = 400;
-        for (let i = 0; i < uniqueIds.length; i += CHUNK) {
-          const slice = uniqueIds.slice(i, i + CHUNK);
-          const rows = db.prepare(`SELECT id FROM verses WHERE id IN (${slice.map(() => '?').join(',')})`).all(...slice);
-          for (const r of rows) validSet.add(r.id);
-        }
-        queue = requested.filter((id) => validSet.has(id));
-      }
+      queue = requested.filter((id) => allowedIds.has(id));
     } else if (chapter && chapter !== 'all') {
-      queue = db.prepare('SELECT id FROM verses WHERE chapter = ? ORDER BY book, chapter, verse').all(Number(chapter)).map((v) => v.id);
+      queue = allowedVerses.filter((v) => v.chapter === Number(chapter)).map((v) => v.id);
     } else {
-      queue = db.prepare('SELECT id FROM verses ORDER BY book, chapter, verse').all().map((v) => v.id);
+      queue = allowedVerses.map((v) => v.id);
     }
 
     if (queue.length === 0) {
-      return res.status(400).json({ error: 'No verses found for the selected scope.' });
+      return res.status(400).json({ error: 'No verses found for this quizzer\'s division and scope.' });
+    }
+
+    // Auto-close any older active/paused sessions for this quizzer so duplicates do not pile up
+    const oldActive = db.prepare(
+      "SELECT id FROM quoting_sessions WHERE team_id = ? AND quizzer_id = ? AND status IN ('active', 'paused')"
+    ).all(req.user.team_id, targetQuizzerId);
+    if (oldActive.length > 0) {
+      db.prepare(
+        "UPDATE quoting_sessions SET status = 'completed', updated_at = datetime('now') WHERE team_id = ? AND quizzer_id = ? AND status IN ('active', 'paused')"
+      ).run(req.user.team_id, targetQuizzerId);
+      for (const old of oldActive) {
+        db.prepare('UPDATE notifications SET is_read = 1 WHERE session_id = ?').run(old.id);
+      }
     }
 
     const joinCode = generateSessionJoinCode(req.user.team_id);
