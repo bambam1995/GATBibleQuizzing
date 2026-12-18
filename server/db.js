@@ -527,6 +527,16 @@ function initSchema() {
       FOREIGN KEY (quizzer_id) REFERENCES users(id) ON DELETE CASCADE,
       FOREIGN KEY (verse_id) REFERENCES verses(id) ON DELETE CASCADE
     );
+
+    CREATE TABLE IF NOT EXISTS channel_notification_prefs (
+      user_id INTEGER NOT NULL,
+      channel_id INTEGER NOT NULL,
+      notify_enabled INTEGER NOT NULL DEFAULT 1,
+      updated_at TEXT DEFAULT (datetime('now')),
+      PRIMARY KEY (user_id, channel_id),
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+      FOREIGN KEY (channel_id) REFERENCES channels(id) ON DELETE CASCADE
+    );
   `);
   if (!IS_CLOUD_SYNC) {
     try {
@@ -537,6 +547,52 @@ function initSchema() {
   migrateExistingUsers();
   migrateTeamsAndParentLinks();
   migrateGameScoresConstraint();
+  migrateDivisionPresetsToJuniorSenior();
+}
+
+function migrateDivisionPresetsToJuniorSenior(targetDb = db) {
+  try {
+    const flagRow = targetDb.prepare("SELECT value FROM app_config WHERE key = 'upci_presets_v2'").get();
+    if (flagRow && flagRow.value === '1') return;
+  } catch (_) {}
+
+  targetDb.exec("DELETE FROM division_presets WHERE id NOT IN ('junior', 'senior')");
+
+  const upsert = targetDb.prepare(`
+    INSERT INTO division_presets (
+      id, name, question_count, points_correct, points_error, team_error_threshold,
+      foul_penalty, foul_threshold, quiz_out_correct, error_out_errors,
+      third_quizzer_bonus, fourth_quizzer_bonus, fifth_quizzer_bonus,
+      answer_timer_sec, jump_timer_sec, timeouts_per_team, timeout_duration_sec
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(id) DO UPDATE SET
+      name = excluded.name,
+      question_count = excluded.question_count,
+      points_correct = excluded.points_correct,
+      points_error = excluded.points_error,
+      team_error_threshold = excluded.team_error_threshold,
+      foul_penalty = excluded.foul_penalty,
+      foul_threshold = excluded.foul_threshold,
+      quiz_out_correct = excluded.quiz_out_correct,
+      error_out_errors = excluded.error_out_errors,
+      third_quizzer_bonus = excluded.third_quizzer_bonus,
+      fourth_quizzer_bonus = excluded.fourth_quizzer_bonus,
+      fifth_quizzer_bonus = excluded.fifth_quizzer_bonus,
+      answer_timer_sec = excluded.answer_timer_sec,
+      jump_timer_sec = excluded.jump_timer_sec,
+      timeouts_per_team = excluded.timeouts_per_team,
+      timeout_duration_sec = excluded.timeout_duration_sec
+  `);
+
+  // Official UPCI Junior (JBQ) & Senior (SBQ) Division Presets
+  upsert.run('junior', 'Junior (UPCI)', 20, 20, -10, 3, -5, 2, 4, 3, 10, 10, 10, 30, 5, 2, 60);
+  upsert.run('senior', 'Senior (UPCI)', 20, 20, -10, 2, -5, 1, 8, 5, 10, 10, 10, 30, 5, 3, 30);
+
+  targetDb.prepare(`
+    INSERT INTO app_config (key, value, updated_at)
+    VALUES ('upci_presets_v2', '1', datetime('now'))
+    ON CONFLICT(key) DO UPDATE SET value = '1', updated_at = datetime('now')
+  `).run();
 }
 
 function migrateGameScoresConstraint(targetDb = db) {
@@ -717,6 +773,7 @@ function seedDatabase(forceReset = false) {
   if (forceReset) {
     db.exec(`
       DELETE FROM auth_sessions;
+      DELETE FROM channel_notification_prefs;
       DELETE FROM daily_assignments;
       DELETE FROM parent_quizzer_links;
       DELETE FROM verse_context_notes;
@@ -750,19 +807,18 @@ function seedDatabase(forceReset = false) {
     VALUES (1, 'GAT Bible Quizzing', 'GAT-2026', 'COACH-2026', ?)
   `).run(JSON.stringify(['Beginner', 'Junior', 'Intermediate', 'Senior']));
 
-  // 1. Seed Division Presets (UPCI-style customizable defaults)
+  // 1. Seed Official UPCI Division Presets (Junior & Senior only)
   const insertPreset = db.prepare(`
-    INSERT INTO division_presets (
+    INSERT OR REPLACE INTO division_presets (
       id, name, question_count, points_correct, points_error, team_error_threshold,
       foul_penalty, foul_threshold, quiz_out_correct, error_out_errors,
       third_quizzer_bonus, fourth_quizzer_bonus, fifth_quizzer_bonus,
       answer_timer_sec, jump_timer_sec, timeouts_per_team, timeout_duration_sec
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
-  insertPreset.run('beginner', 'Beginner', 15, 20, -10, 4, -5, 3, 4, 3, 10, 10, 10, 30, 5, 2, 60);
-  insertPreset.run('junior', 'Junior', 15, 20, -10, 3, -5, 2, 4, 3, 10, 10, 10, 30, 5, 2, 60);
-  insertPreset.run('intermediate', 'Intermediate', 20, 20, -10, 3, -5, 2, 4, 3, 10, 10, 10, 30, 5, 2, 60);
-  insertPreset.run('senior', 'Senior', 20, 20, -10, 2, -5, 2, 4, 3, 10, 10, 10, 30, 5, 2, 60);
+  insertPreset.run('junior', 'Junior (UPCI)', 20, 20, -10, 3, -5, 2, 4, 3, 10, 10, 10, 30, 5, 2, 60);
+  insertPreset.run('senior', 'Senior (UPCI)', 20, 20, -10, 2, -5, 1, 8, 5, 10, 10, 10, 30, 5, 3, 30);
+  setAppConfig('upci_presets_v2', '1');
 
   // 2. Seed Users (1 Coach, 2 Quizzers, 2 Parents linked to BOTH kids on Team 1)
   const insertUser = db.prepare(
@@ -1101,7 +1157,7 @@ function seedDatabase(forceReset = false) {
 function exportFullSnapshot() {
   const tables = [
     'teams', 'users', 'parent_quizzer_links', 'verses', 'quizzer_progress', 'daily_assignments', 'verse_context_notes', 'division_presets',
-    'matches', 'match_events', 'quoting_sessions', 'channels',
+    'matches', 'match_events', 'quoting_sessions', 'channels', 'channel_notification_prefs',
     'messages', 'tournaments', 'weekly_goals', 'notifications',
     'game_scores', 'verse_climb_progress'
   ];
@@ -1135,7 +1191,7 @@ function importFullSnapshot(snapshot) {
 
   const order = [
     'division_presets', 'teams', 'users', 'parent_quizzer_links', 'verses', 'quizzer_progress', 'daily_assignments', 'verse_context_notes',
-    'channels', 'messages', 'tournaments', 'weekly_goals',
+    'channels', 'channel_notification_prefs', 'messages', 'tournaments', 'weekly_goals',
     'matches', 'match_events', 'quoting_sessions', 'notifications',
     'game_scores', 'verse_climb_progress'
   ];
@@ -1236,6 +1292,7 @@ module.exports = {
   generateTeamCode,
   createDefaultTeamChannels,
   migrateGameScoresConstraint,
+  migrateDivisionPresetsToJuniorSenior,
   isDeadStreamError,
   reconnectCloudDb
 };

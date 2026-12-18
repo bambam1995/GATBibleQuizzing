@@ -167,22 +167,33 @@ function extractQuickReference(verses) {
   const people = [];
   const places = [];
   const lists = [];
+  const questions = [];
+  const quotes = [];
+  const exclamations = [];
 
   for (const v of verses) {
     const ref = `${v.book} ${v.chapter}:${v.verse}`;
     const text = v.text || '';
+    const baseMeta = {
+      reference: ref,
+      book: v.book,
+      chapter: v.chapter,
+      verse: v.verse,
+      verse_id: v.id,
+      snippet: text
+    };
 
     // Numbers
     const numMatches = [...new Set((text.match(NUMBER_WORDS) || []).map((m) => m.trim()))];
     for (const num of numMatches) {
-      numbers.push({ item: num, reference: ref, verse_id: v.id, snippet: text });
+      numbers.push({ item: num, ...baseMeta });
     }
 
     // People
     for (const person of KNOWN_PEOPLE) {
       const rx = new RegExp(`\\b${person.replace(/'/g, "\\'")}\\b`, 'g');
       if (rx.test(text)) {
-        people.push({ item: person, reference: ref, verse_id: v.id, snippet: text });
+        people.push({ item: person, ...baseMeta });
       }
     }
 
@@ -190,7 +201,7 @@ function extractQuickReference(verses) {
     for (const place of KNOWN_PLACES) {
       const rx = new RegExp(`\\b${place.replace(/'/g, "\\'")}\\b`, 'gi');
       if (rx.test(text)) {
-        places.push({ item: place, reference: ref, verse_id: v.id, snippet: text });
+        places.push({ item: place, ...baseMeta });
       }
     }
 
@@ -199,20 +210,99 @@ function extractQuickReference(verses) {
     if (commaCount >= 2 && /\band\b/i.test(text)) {
       lists.push({
         item: `List (${commaCount + 1} clauses)`,
-        reference: ref,
-        verse_id: v.id,
-        snippet: text
+        ...baseMeta
       });
+    }
+
+    // Senior Chart Work: Questions (?)
+    if (text.includes('?')) {
+      const qClauses = (text.match(/[^.!?;]*\?/g) || []).map((s) => s.trim()).filter(Boolean);
+      const label = qClauses.length > 0 ? qClauses.join(' / ') : 'Question (?)';
+      questions.push({ item: label, ...baseMeta });
+    }
+
+    // Senior Chart Work: Direct Quotes / Speech cues
+    const speechMatches = text.match(/\b(said|say|saith|speak|speaketh|spake|cried|answered|called|saying)\b/gi);
+    if (speechMatches && speechMatches.length > 0) {
+      const cues = [...new Set(speechMatches.map((m) => m.toLowerCase()))];
+      quotes.push({ item: `Direct Speech: "${cues.join(', ')}"`, ...baseMeta });
+    }
+
+    // Senior Chart Work: Exclamations (!) & Selah
+    const hasBang = text.includes('!');
+    const hasSelah = /\bSelah\b/i.test(text);
+    if (hasBang || hasSelah) {
+      const label = hasBang && hasSelah ? 'Exclamation (!) & Selah' : hasSelah ? 'Selah' : 'Exclamation (!)';
+      exclamations.push({ item: label, ...baseMeta });
     }
   }
 
-  return { numbers, people, places, lists };
+  return { numbers, people, places, lists, questions, quotes, exclamations };
+}
+
+function buildUniqueBeginnings(verses) {
+  const prepared = verses.map((v) => {
+    const rawWords = String(v.text || '').trim().split(/\s+/).filter(Boolean);
+    const normWords = rawWords.map((w) => cleanToken(w).toLowerCase()).map((w, idx) => w || `_${idx}`);
+    return { v, rawWords, normWords };
+  });
+
+  // Dynamically determine shortest unique prefix length k for every verse
+  const maxWords = prepared.reduce((max, item) => Math.max(max, item.normWords.length), 0);
+  const resolvedLen = new Array(prepared.length).fill(0);
+  let unresolved = prepared.map((_, idx) => idx);
+
+  for (let k = 1; k <= maxWords && unresolved.length > 0; k++) {
+    const counts = new Map();
+    for (const idx of unresolved) {
+      const len = Math.min(k, prepared[idx].normWords.length);
+      const key = prepared[idx].normWords.slice(0, len).join(' ');
+      counts.set(key, (counts.get(key) || 0) + 1);
+    }
+    const nextUnresolved = [];
+    for (const idx of unresolved) {
+      const len = Math.min(k, prepared[idx].normWords.length);
+      const key = prepared[idx].normWords.slice(0, len).join(' ');
+      if (counts.get(key) === 1 || k >= prepared[idx].normWords.length) {
+        resolvedLen[idx] = len;
+      } else {
+        nextUnresolved.push(idx);
+      }
+    }
+    unresolved = nextUnresolved;
+  }
+
+  const items = prepared.map((entry, idx) => {
+    const { v, rawWords, normWords } = entry;
+    const uniqueLen = Math.max(1, resolvedLen[idx] || rawWords.length);
+    const sortKey = normWords.join(' ');
+    const firstChar = normWords[0] ? normWords[0][0].toUpperCase() : '#';
+    const firstLetter = /^[A-Z]$/.test(firstChar) ? firstChar : '#';
+
+    return {
+      verse_id: v.id,
+      reference: v.reference || `${v.book} ${v.chapter}:${v.verse}`,
+      book: v.book,
+      chapter: v.chapter,
+      verse: v.verse,
+      uniqueBeginning: rawWords.slice(0, uniqueLen).join(' '),
+      wordCount: uniqueLen,
+      remainderText: rawWords.slice(uniqueLen).join(' '),
+      fullText: v.text,
+      firstLetter,
+      sortKey
+    };
+  });
+
+  items.sort((a, b) => a.sortKey.localeCompare(b.sortKey) || a.chapter - b.chapter || a.verse - b.verse);
+  return items;
 }
 
 module.exports = {
   computeUniqueWordsMap,
   buildWordConcordance,
   extractQuickReference,
+  buildUniqueBeginnings,
   cleanToken,
   tokenize
 };

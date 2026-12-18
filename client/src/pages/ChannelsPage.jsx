@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useRef, useCallback } from 'react';
-import { Hash, Pin, Send, Trash2, Shield, Plus, Pencil, X, Users } from 'lucide-react';
+import { Hash, Pin, Send, Trash2, Shield, Plus, Pencil, X, Users, Bell, BellOff } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { apiFetch, formatRelativeTime } from '../utils/api';
 
@@ -23,8 +23,16 @@ const AUDIENCE_PRESETS = [
 ];
 
 export default function ChannelsPage() {
-  const { currentUser, socket, unreadChannels, clearChannelUnread, addToast } = useApp();
-  const [channels, setChannels] = useState([]);
+  const {
+    currentUser,
+    socket,
+    channels,
+    refreshChannels,
+    toggleChannelNotification,
+    unreadChannels,
+    clearChannelUnread,
+    addToast
+  } = useApp();
   const [activeChannelId, setActiveChannelId] = useState(null);
   const [messages, setMessages] = useState([]);
   const [draft, setDraft] = useState('');
@@ -36,16 +44,18 @@ export default function ChannelsPage() {
   const [channelError, setChannelError] = useState('');
 
   const loadChannels = useCallback(async () => {
-    const list = await apiFetch(`/api/channels?role=${currentUser.role}`);
-    setChannels(list);
-    if (list.length > 0 && !list.some((c) => c.id === activeChannelId)) {
-      setActiveChannelId(list[0].id);
-    }
-  }, [currentUser.role, activeChannelId]);
+    await refreshChannels();
+  }, [refreshChannels]);
 
   useEffect(() => {
     loadChannels();
   }, [loadChannels]);
+
+  useEffect(() => {
+    if (channels.length > 0 && !channels.some((c) => c.id === activeChannelId)) {
+      setActiveChannelId(channels[0].id);
+    }
+  }, [channels, activeChannelId]);
 
   useEffect(() => {
     if (!activeChannelId) return;
@@ -209,6 +219,23 @@ export default function ChannelsPage() {
     }
   };
 
+  const handleToggleNotif = async (ch) => {
+    const nextEnabled = ch.notify_enabled === false;
+    try {
+      await toggleChannelNotification(ch.id, nextEnabled);
+      addToast({
+        type: 'info',
+        title: `${ch.name} Alerts ${nextEnabled ? 'On' : 'Muted'}`,
+        body: nextEnabled
+          ? 'You will receive alerts and unread badges for new messages here.'
+          : 'Muted — you can still read this channel anytime without notifications.',
+        duration: 3000
+      });
+    } catch (err) {
+      addToast({ type: 'error', title: 'Update Failed', body: err.message });
+    }
+  };
+
   const activeChannel = channels.find((c) => c.id === activeChannelId);
   const pinnedMessages = messages.filter((m) => m.is_pinned);
 
@@ -259,11 +286,16 @@ export default function ChannelsPage() {
                 <Hash className="w-3.5 h-3.5 shrink-0" />
                 {ch.name.replace(/^#/, '')}
               </span>
-              {unread > 0 && (
-                <span className="px-1.5 py-0.5 rounded-full bg-rose-500 text-white text-[10px]">
-                  {unread}
-                </span>
-              )}
+              <span className="flex items-center gap-1 shrink-0">
+                {ch.notify_enabled === false && (
+                  <BellOff className="w-3 h-3 text-slate-500" title="Notifications muted" />
+                )}
+                {unread > 0 && (
+                  <span className="px-1.5 py-0.5 rounded-full bg-rose-500 text-white text-[10px]">
+                    {unread}
+                  </span>
+                )}
+              </span>
             </button>
           );
         })}
@@ -293,31 +325,58 @@ export default function ChannelsPage() {
                 <div className="text-[11px] text-slate-400 mt-0.5">{activeChannel.description}</div>
               )}
             </div>
-            {currentUser.role === 'coach' && (
-              <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => openEditModal(activeChannel)}
-                  className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700"
-                  title="Edit channel & audience"
-                >
-                  <Pencil className="w-3.5 h-3.5" />
-                </button>
-                {channels.length > 1 && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => handleToggleNotif(activeChannel)}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-bold border transition ${
+                  activeChannel.notify_enabled !== false
+                    ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300 hover:bg-emerald-500/25'
+                    : 'bg-slate-800 border-slate-700 text-slate-400 hover:text-white'
+                }`}
+                title={
+                  activeChannel.notify_enabled !== false
+                    ? 'Click to mute notifications for this channel'
+                    : 'Click to turn on notifications for this channel'
+                }
+              >
+                {activeChannel.notify_enabled !== false ? (
+                  <>
+                    <Bell className="w-3.5 h-3.5" /> Alerts On
+                  </>
+                ) : (
+                  <>
+                    <BellOff className="w-3.5 h-3.5" /> Muted
+                  </>
+                )}
+              </button>
+
+              {currentUser.role === 'coach' && (
+                <>
                   <button
                     type="button"
-                    onClick={() => handleDeleteChannel(activeChannel)}
-                    className="p-1.5 rounded-lg bg-slate-800 hover:bg-rose-500/20 text-slate-300 hover:text-rose-300 border border-slate-700"
-                    title="Delete channel"
+                    onClick={() => openEditModal(activeChannel)}
+                    className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700"
+                    title="Edit channel & audience"
                   >
-                    <Trash2 className="w-3.5 h-3.5" />
+                    <Pencil className="w-3.5 h-3.5" />
                   </button>
-                )}
-                <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-1 rounded-lg bg-indigo-500/15 text-indigo-300 border border-indigo-500/30">
-                  <Shield className="w-3 h-3" /> Moderator
-                </span>
-              </div>
-            )}
+                  {channels.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteChannel(activeChannel)}
+                      className="p-1.5 rounded-lg bg-slate-800 hover:bg-rose-500/20 text-slate-300 hover:text-rose-300 border border-slate-700"
+                      title="Delete channel"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                  <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-1 rounded-lg bg-indigo-500/15 text-indigo-300 border border-indigo-500/30">
+                    <Shield className="w-3 h-3" /> Moderator
+                  </span>
+                </>
+              )}
+            </div>
           </div>
         )}
 

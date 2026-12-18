@@ -9,6 +9,7 @@ import {
   Calendar,
   Mic,
   Bell,
+  BellOff,
   Settings,
   Download,
   Upload,
@@ -62,6 +63,8 @@ export default function Layout({ children }) {
     toasts,
     addToast,
     dismissToast,
+    channels,
+    toggleChannelNotification,
     totalUnreadChat
   } = useApp();
 
@@ -648,6 +651,57 @@ export default function Layout({ children }) {
                   >
                     {savingLinks ? 'Saving...' : 'Save Linked Children'}
                   </button>
+                </div>
+              )}
+
+              {/* Per-Channel Chat Notification Controls (All Roles, especially Parents) */}
+              {channels.length > 0 && (
+                <div className="rounded-xl bg-slate-900/80 border border-slate-800 p-4 space-y-3">
+                  <div>
+                    <div className="text-sm font-bold text-white flex items-center gap-2">
+                      <Bell className="w-4 h-4 text-sky-400" />
+                      Chat Channel Notifications
+                    </div>
+                    <p className="text-xs text-slate-400 mt-0.5">
+                      Choose which team chat channels send you message alerts & unread badges.
+                    </p>
+                  </div>
+                  <div className="space-y-1.5 max-h-48 overflow-y-auto">
+                    {channels.map((ch) => {
+                      const enabled = ch.notify_enabled !== false;
+                      return (
+                        <div
+                          key={ch.id}
+                          className="flex items-center justify-between gap-3 px-3 py-2 rounded-lg bg-[#0b0f19] border border-slate-800"
+                        >
+                          <div className="min-w-0">
+                            <div className="text-xs font-bold text-white truncate">{ch.name}</div>
+                            {ch.description && (
+                              <div className="text-[11px] text-slate-400 truncate">{ch.description}</div>
+                            )}
+                          </div>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              try {
+                                await toggleChannelNotification(ch.id, !enabled);
+                              } catch (err) {
+                                addToast({ type: 'error', title: 'Update Failed', body: err.message });
+                              }
+                            }}
+                            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold border shrink-0 transition ${
+                              enabled
+                                ? 'bg-emerald-500/20 border-emerald-500/40 text-emerald-300'
+                                : 'bg-slate-800 border-slate-700 text-slate-400 hover:text-white'
+                            }`}
+                          >
+                            {enabled ? <Bell className="w-3 h-3" /> : <BellOff className="w-3 h-3" />}
+                            {enabled ? 'Alerts On' : 'Muted'}
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
                 </div>
               )}
 

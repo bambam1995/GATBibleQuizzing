@@ -284,7 +284,6 @@ export default function DashboardPage() {
       : [];
 
   const activeChildObj = linkedQuizzers.find((q) => q.id === selectedQuizzerId) || linkedQuizzers[0] || null;
-  const filteredPresets = presets.filter((p) => activeDivisions.includes(p.name));
 
   return (
     <div className="space-y-6">
@@ -689,15 +688,20 @@ export default function DashboardPage() {
               </form>
             </div>
 
-            {/* Division Rule Presets Manager */}
+            {/* Official UPCI Quiz Rule Presets Manager (Junior & Senior) */}
             <div className="rounded-2xl bg-[#111827] border border-slate-800 p-5 space-y-4">
-              <div className="flex items-center gap-2">
-                <Sliders className="w-4 h-4 text-sky-400" />
-                <h3 className="text-base font-bold text-white">Division Rule Presets</h3>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Sliders className="w-4 h-4 text-sky-400" />
+                  <h3 className="text-base font-bold text-white">UPCI Quiz Rule Presets (Junior & Senior)</h3>
+                </div>
+                <span className="text-[11px] text-slate-400">
+                  Beginner & Junior → Junior (UPCI) • Intermediate & Senior → Senior (UPCI)
+                </span>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                {(filteredPresets.length > 0 ? filteredPresets : presets).map((p) => (
+                {presets.map((p) => (
                   <div key={p.id} className="rounded-xl bg-slate-900/90 border border-slate-800 p-3.5 space-y-2">
                     <div className="flex items-center justify-between">
                       <span className="font-bold text-sm text-white">{p.name}</span>
@@ -709,9 +713,9 @@ export default function DashboardPage() {
                       </button>
                     </div>
                     <div className="text-[11px] text-slate-400 space-y-0.5">
-                      <div>{p.question_count} Questions • +{p.points_correct} / {p.points_error} pts</div>
-                      <div>Error Penalty after {p.team_error_threshold} • Foul ({p.foul_penalty}) at {p.foul_threshold}</div>
-                      <div>Quiz-Out: {p.quiz_out_correct} • Error-Out: {p.error_out_errors}</div>
+                      <div>{p.question_count} Questions • 10/20/30pt tiers (+{p.points_correct} / {p.points_error})</div>
+                      <div>Error Penalty @{p.team_error_threshold} • Foul ({p.foul_penalty}) @{p.foul_threshold}</div>
+                      <div>Quiz-Out: {p.quiz_out_correct} • Error-Out: {p.error_out_errors} • TO: {p.timeouts_per_team}×{p.timeout_duration_sec}s</div>
                     </div>
                   </div>
                 ))}

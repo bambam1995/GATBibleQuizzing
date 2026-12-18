@@ -151,8 +151,56 @@ async function sendPausedSessionNotifications({ io, session, quizzer, actingUser
   }
 }
 
+async function sendChatChannelNotifications({ io, channel, message, teamId }) {
+  let allowedRoles = [];
+  try {
+    allowedRoles = JSON.parse(channel.allowed_roles_json || '[]');
+  } catch (_) {}
+
+  const users = db.prepare(`
+    SELECT u.id, u.name, u.role, u.push_subscription_json,
+           COALESCE(p.notify_enabled, 1) AS notify_enabled
+    FROM users u
+    LEFT JOIN channel_notification_prefs p
+      ON p.user_id = u.id AND p.channel_id = ?
+    WHERE u.team_id = ? AND u.id != ?
+  `).all(channel.id, teamId || channel.team_id || 1, message.sender_id || -1);
+
+  const recipients = users.filter(
+    (u) => allowedRoles.includes(u.role) && Number(u.notify_enabled) !== 0
+  );
+
+  for (const recipient of recipients) {
+    if (io) {
+      io.to(`user:${recipient.id}`).emit('chat:notify', {
+        channel_id: channel.id,
+        channel_name: channel.name,
+        message
+      });
+    }
+
+    if (vapidConfigured && recipient.push_subscription_json) {
+      try {
+        const subscription = JSON.parse(recipient.push_subscription_json);
+        await webpush.sendNotification(
+          subscription,
+          JSON.stringify({
+            title: `${channel.name} — ${message.sender_name}`,
+            body: String(message.content || '').slice(0, 140),
+            url: '/',
+            channelId: channel.id
+          })
+        );
+      } catch (err) {
+        console.warn(`⚠️ Chat Web Push failed for user ${recipient.name}:`, err.message);
+      }
+    }
+  }
+}
+
 module.exports = {
   initWebPush,
   getPublicVapidKey,
-  sendPausedSessionNotifications
+  sendPausedSessionNotifications,
+  sendChatChannelNotifications
 };

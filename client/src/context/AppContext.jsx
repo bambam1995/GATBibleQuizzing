@@ -19,6 +19,7 @@ export function AppProvider({ children }) {
   const [notifications, setNotifications] = useState([]);
   const [activeSessions, setActiveSessions] = useState([]);
   const [toasts, setToasts] = useState([]);
+  const [channels, setChannels] = useState([]);
   const [unreadChannels, setUnreadChannels] = useState({});
   const [progressVersion, setProgressVersion] = useState(0);
   const [versesVersion, setVersesVersion] = useState(0);
@@ -29,6 +30,8 @@ export function AppProvider({ children }) {
 
   const activeTabRef = useRef(activeTab);
   activeTabRef.current = activeTab;
+
+  const mutedChannelIdsRef = useRef(new Set());
 
   const addToast = useCallback((toast) => {
     const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
@@ -88,6 +91,47 @@ export function AppProvider({ children }) {
     } catch {}
   }, []);
 
+  const refreshChannels = useCallback(async () => {
+    if (!getAuthToken()) {
+      setChannels([]);
+      mutedChannelIdsRef.current = new Set();
+      return [];
+    }
+    try {
+      const list = await apiFetch('/api/channels');
+      setChannels(list);
+      mutedChannelIdsRef.current = new Set(
+        list.filter((c) => c.notify_enabled === false).map((c) => c.id)
+      );
+      return list;
+    } catch {
+      return [];
+    }
+  }, []);
+
+  const toggleChannelNotification = useCallback(async (channelId, nextEnabled) => {
+    setChannels((prev) => {
+      const updated = prev.map((c) =>
+        c.id === channelId ? { ...c, notify_enabled: Boolean(nextEnabled) } : c
+      );
+      mutedChannelIdsRef.current = new Set(
+        updated.filter((c) => c.notify_enabled === false).map((c) => c.id)
+      );
+      return updated;
+    });
+
+    try {
+      const res = await apiFetch(`/api/channels/${channelId}/notifications`, {
+        method: 'PATCH',
+        body: JSON.stringify({ notify_enabled: Boolean(nextEnabled) })
+      });
+      return res;
+    } catch (err) {
+      await refreshChannels();
+      throw err;
+    }
+  }, [refreshChannels]);
+
   // Parse deep link `/parent/quote?resume=<id>` on initial load
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
@@ -128,6 +172,8 @@ export function AppProvider({ children }) {
       setUsers([]);
       setNotifications([]);
       setActiveSessions([]);
+      setChannels([]);
+      mutedChannelIdsRef.current = new Set();
       setSelectedQuizzerId(null);
     };
     window.addEventListener('quizout:unauthorized', onUnauthorized);
@@ -192,18 +238,29 @@ export function AppProvider({ children }) {
     socket.on('team:updated', () => {
       refreshMe();
       refreshUsers();
+      refreshChannels();
+    });
+
+    socket.on('channels:updated', () => {
+      refreshChannels();
     });
 
     socket.on('data:reloaded', () => {
       refreshMe();
       refreshUsers();
       refreshSessions();
+      refreshChannels();
       setProgressVersion((v) => v + 1);
       setVersesVersion((v) => v + 1);
     });
 
     socket.on('chat:message', (msg) => {
-      if (currentUserRef.current && msg.sender_id !== currentUserRef.current.id && activeTabRef.current !== 'channels') {
+      if (
+        currentUserRef.current &&
+        msg.sender_id !== currentUserRef.current.id &&
+        activeTabRef.current !== 'channels' &&
+        !mutedChannelIdsRef.current.has(msg.channel_id)
+      ) {
         setUnreadChannels((prev) => ({
           ...prev,
           [msg.channel_id]: (prev[msg.channel_id] || 0) + 1
@@ -211,17 +268,31 @@ export function AppProvider({ children }) {
       }
     });
 
+    socket.on('chat:notify', (payload) => {
+      if (activeTabRef.current === 'channels') return;
+      if (mutedChannelIdsRef.current.has(payload?.channel_id)) return;
+      addToast({
+        type: 'info',
+        title: `${payload.channel_name} • ${payload.message?.sender_name || 'Message'}`,
+        body: String(payload.message?.content || '').slice(0, 110),
+        actionLabel: 'Open Chat',
+        onAction: () => setActiveTab('channels'),
+        duration: 6000
+      });
+    });
+
     return () => {
       socket.disconnect();
     };
-  }, [authToken, currentUser?.id, addToast, refreshSessions, refreshUsers, refreshMe]);
+  }, [authToken, currentUser?.id, addToast, refreshSessions, refreshUsers, refreshMe, refreshChannels]);
 
-  // Load scoped users, notifications, and sessions after sign-in
+  // Load scoped users, notifications, channels, and sessions after sign-in
   useEffect(() => {
     if (!currentUser) return;
     refreshUsers();
     refreshNotifications(currentUser.id);
     refreshSessions();
+    refreshChannels();
 
     if (resumeSessionId && ['parent', 'coach'].includes(currentUser.role)) {
       setActiveTab('quoting');
@@ -373,6 +444,9 @@ export function AppProvider({ children }) {
         toasts,
         addToast,
         dismissToast,
+        channels,
+        refreshChannels,
+        toggleChannelNotification,
         unreadChannels,
         totalUnreadChat,
         clearChannelUnread,
