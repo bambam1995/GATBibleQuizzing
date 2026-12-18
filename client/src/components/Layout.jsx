@@ -24,7 +24,8 @@ import {
   KeyRound,
   Users,
   Smartphone,
-  Share
+  Share,
+  FileText
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { apiFetch, downloadWithAuth, formatRelativeTime, urlBase64ToUint8Array } from '../utils/api';
@@ -37,7 +38,8 @@ const NAV_ITEMS = [
   { id: 'mockquiz', label: 'Mock Quiz', icon: Zap },
   { id: 'quoting', label: 'Synced Quoting', icon: Mic, roles: ['parent', 'coach'] },
   { id: 'channels', label: 'Channels', icon: MessageSquare },
-  { id: 'schedule', label: 'Schedule', icon: Calendar }
+  { id: 'schedule', label: 'Schedule', icon: Calendar },
+  { id: 'rules', label: 'Rule Manual', icon: FileText }
 ];
 
 const ROLE_BADGE = {
@@ -500,15 +502,15 @@ export default function Layout({ children }) {
       </div>
 
       {/* Mobile Bottom Navigation (iPhone safe-area bottom padding) */}
-      <nav className="md:hidden fixed bottom-0 inset-x-0 bg-[#0f172a]/95 backdrop-blur-md border-t border-slate-800 z-30 flex items-center justify-around px-1 pt-1.5 pb-[calc(0.375rem+env(safe-area-inset-bottom))]">
-        {visibleNav.slice(0, 6).map((item) => {
+      <nav className="md:hidden fixed bottom-0 inset-x-0 bg-[#0f172a]/95 backdrop-blur-md border-t border-slate-800 z-30 flex items-center justify-start sm:justify-around overflow-x-auto gap-1 px-2 pt-1.5 pb-[calc(0.375rem+env(safe-area-inset-bottom))]">
+        {visibleNav.map((item) => {
           const Icon = item.icon;
           const active = activeTab === item.id;
           return (
             <button
               key={item.id}
               onClick={() => setActiveTab(item.id)}
-              className={`flex flex-col items-center justify-center px-2 py-1 rounded-lg text-[10px] font-medium relative ${
+              className={`flex flex-col items-center justify-center px-2.5 py-1 rounded-lg text-[10px] font-medium relative shrink-0 ${
                 active ? 'text-indigo-400' : 'text-slate-400'
               }`}
             >

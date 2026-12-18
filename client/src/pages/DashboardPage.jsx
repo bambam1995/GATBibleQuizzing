@@ -999,163 +999,16 @@ export default function DashboardPage() {
               </div>
             </div>
           </div>
-
-          {/* Team Accounts & Passwords Manager (Coach Only) */}
-          <div className="rounded-2xl bg-[#111827] border border-slate-800 p-5 space-y-4">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <Users className="w-4 h-4 text-indigo-400" />
-                <h3 className="text-base font-bold text-white">Team Accounts & Passwords</h3>
-              </div>
-              <span className="text-xs text-slate-400">{users.length} accounts</span>
-            </div>
-
-            <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse text-xs">
-                <thead>
-                  <tr className="border-b border-slate-800 text-[11px] uppercase tracking-wider text-slate-400">
-                    <th className="py-2 pr-3">Name</th>
-                    <th className="py-2 px-3">Username</th>
-                    <th className="py-2 px-3">Role</th>
-                    <th className="py-2 px-3">Division / Linked</th>
-                    <th className="py-2 pl-3 text-right">Actions</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-800/70">
-                  {users.map((u) => (
-                    <tr key={u.id} className="hover:bg-slate-800/40">
-                      <td className="py-2.5 pr-3 font-bold text-white">{u.name}</td>
-                      <td className="py-2.5 px-3 font-mono text-slate-300">@{u.username}</td>
-                      <td className="py-2.5 px-3 capitalize text-slate-300">{u.role}</td>
-                      <td className="py-2.5 px-3 text-slate-400">
-                        {u.role === 'parent' ? `Parent of ${u.linked_quizzer_name || '—'}` : u.division}
-                      </td>
-                      <td className="py-2.5 pl-3 text-right space-x-2">
-                        <button
-                          onClick={() => {
-                            setResetPwUser(u);
-                            setResetPwValue('');
-                          }}
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold"
-                        >
-                          <KeyRound className="w-3 h-3" /> Reset PW
-                        </button>
-                        {u.id !== currentUser.id && (
-                          <button
-                            onClick={() => handleDeleteUser(u)}
-                            className="p-1.5 rounded-lg bg-slate-800 hover:bg-rose-500/20 text-slate-400 hover:text-rose-400"
-                            title="Delete user"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        )}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-
-            <form onSubmit={handleCreateUser} className="pt-3 border-t border-slate-800 space-y-3 text-xs">
-              <div className="grid grid-cols-1 sm:grid-cols-5 gap-2">
-                <input
-                  type="text"
-                  placeholder="Full Name"
-                  value={newUserForm.name}
-                  onChange={(e) => setNewUserForm({ ...newUserForm, name: e.target.value })}
-                  className="bg-[#0b0f19] border border-slate-700 rounded-lg px-3 py-2 text-white"
-                  required
-                />
-                <input
-                  type="text"
-                  placeholder="Username"
-                  value={newUserForm.username}
-                  onChange={(e) => setNewUserForm({ ...newUserForm, username: e.target.value })}
-                  className="bg-[#0b0f19] border border-slate-700 rounded-lg px-3 py-2 text-white"
-                  required
-                />
-                <input
-                  type="password"
-                  placeholder="Password (min 4)"
-                  value={newUserForm.password}
-                  onChange={(e) => setNewUserForm({ ...newUserForm, password: e.target.value })}
-                  className="bg-[#0b0f19] border border-slate-700 rounded-lg px-3 py-2 text-white"
-                  required
-                />
-                <select
-                  value={newUserForm.role}
-                  onChange={(e) => setNewUserForm({ ...newUserForm, role: e.target.value })}
-                  className="bg-[#0b0f19] border border-slate-700 rounded-lg px-3 py-2 text-white"
-                >
-                  <option value="quizzer">Quizzer</option>
-                  <option value="parent">Parent</option>
-                  <option value="coach">Coach</option>
-                </select>
-                {newUserForm.role !== 'parent' ? (
-                  <select
-                    value={newUserForm.division}
-                    onChange={(e) => setNewUserForm({ ...newUserForm, division: e.target.value })}
-                    className="bg-[#0b0f19] border border-slate-700 rounded-lg px-3 py-2 text-white"
-                  >
-                    {activeDivisions.map((d) => (
-                      <option key={d} value={d}>{d}</option>
-                    ))}
-                  </select>
-                ) : (
-                  <button
-                    type="submit"
-                    className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold"
-                  >
-                    <UserPlus className="w-3.5 h-3.5" /> Add Parent
-                  </button>
-                )}
-              </div>
-
-              {newUserForm.role === 'parent' ? (
-                <div className="flex flex-wrap items-center gap-2 bg-[#0b0f19] border border-slate-800 rounded-xl p-2.5">
-                  <span className="text-slate-400 font-semibold mr-1">Link Quizzers:</span>
-                  {users.filter((x) => x.role === 'quizzer').map((q) => {
-                    const checked = newUserForm.linked_quizzer_ids.includes(q.id);
-                    return (
-                      <label key={q.id} className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-700 cursor-pointer text-white">
-                        <input
-                          type="checkbox"
-                          checked={checked}
-                          onChange={() =>
-                            setNewUserForm((prev) => ({
-                              ...prev,
-                              linked_quizzer_ids: checked
-                                ? prev.linked_quizzer_ids.filter((id) => id !== q.id)
-                                : [...prev.linked_quizzer_ids, q.id]
-                            }))
-                          }
-                          className="rounded border-slate-600 text-indigo-500 bg-slate-900"
-                        />
-                        {q.name}
-                      </label>
-                    );
-                  })}
-                </div>
-              ) : (
-                <button
-                  type="submit"
-                  className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold"
-                >
-                  <UserPlus className="w-3.5 h-3.5" /> Add User
-                </button>
-              )}
-            </form>
-          </div>
         </>
       )}
 
-      {/* Material Importer Modal */}
-      {showImporter && (
+      {/* Material Importer Modal (Coach Only) */}
+      {currentUser.role === 'coach' && showImporter && (
         <MaterialImporterModal onClose={() => setShowImporter(false)} onImported={loadData} />
       )}
 
-      {/* Edit Division Preset Modal */}
-      {editingPreset && (
+      {/* Edit Division Preset Modal (Coach Only) */}
+      {currentUser.role === 'coach' && editingPreset && (
         <div className="fixed inset-0 bg-black/75 backdrop-blur-sm z-50 flex items-center justify-center p-4">
           <form
             onSubmit={handleSavePreset}
@@ -1208,7 +1061,7 @@ export default function DashboardPage() {
       )}
 
       {/* Reset User Password Modal (Coach Only) */}
-      {resetPwUser && (
+      {currentUser.role === 'coach' && resetPwUser && (
         <div className="fixed inset-0 bg-black/75 backdrop-blur-sm z-50 flex items-center justify-center p-4">
           <form
             onSubmit={handleResetUserPassword}

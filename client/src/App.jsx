@@ -10,6 +10,7 @@ import MockQuizPage from './pages/MockQuizPage';
 import QuotingSessionPage from './pages/QuotingSessionPage';
 import ChannelsPage from './pages/ChannelsPage';
 import SchedulePage from './pages/SchedulePage';
+import RuleManualPage from './pages/RuleManualPage';
 
 function AppShell() {
   const { currentUser, authLoading, activeTab } = useApp();
@@ -36,6 +37,7 @@ function AppShell() {
       {activeTab === 'quoting' && <QuotingSessionPage />}
       {activeTab === 'channels' && <ChannelsPage />}
       {activeTab === 'schedule' && <SchedulePage />}
+      {activeTab === 'rules' && <RuleManualPage />}
     </Layout>
   );
 }

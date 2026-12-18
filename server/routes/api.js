@@ -20,6 +20,7 @@ const {
   verseMatchesDivision
 } = require('../officialMaterial');
 const { extractQuickReference, tokenize, computeUniqueWordsMap, buildWordConcordance, buildUniqueBeginnings } = require('../uniqueWords');
+const { getRuleManualData, generateRuleManualPdfBuffer, generateRuleManualDocxBuffer } = require('../ruleManual');
 const { getPublicVapidKey, sendPausedSessionNotifications, sendChatChannelNotifications } = require('../push');
 const { hashPassword, verifyPassword, generateSessionToken, sanitizeUser } = require('../auth');
 
@@ -1327,6 +1328,61 @@ function createApiRouter(io, getNetworkInfo, port) {
       req.params.id
     );
     res.json(db.prepare('SELECT * FROM division_presets WHERE id = ?').get(req.params.id));
+  });
+
+  function buildTeamRuleManual(req, divisionParam) {
+    const presets = db
+      .prepare("SELECT * FROM division_presets ORDER BY CASE id WHEN 'junior' THEN 1 WHEN 'senior' THEN 2 ELSE 3 END")
+      .all();
+    const team = db.prepare('SELECT name FROM teams WHERE id = ?').get(req.user.team_id);
+    let activeSeason = null;
+    try {
+      const rawSeason = getAppConfig('active_season');
+      if (rawSeason) activeSeason = JSON.parse(rawSeason);
+    } catch (_) {}
+    const coachNotes = getAppConfig(`rule_notes_team_${req.user.team_id}`) || '';
+    return getRuleManualData({
+      division: divisionParam || req.user.division || 'junior',
+      presets,
+      teamName: team?.name || 'UPCI Quiz Team',
+      activeSeason,
+      coachNotes
+    });
+  }
+
+  router.get('/rule-manual', (req, res) => {
+    const manual = buildTeamRuleManual(req, req.query.division || req.user.division || 'junior');
+    res.json(manual);
+  });
+
+  router.put('/rule-manual/notes', requireRole('coach'), async (req, res) => {
+    const notes = String(req.body?.notes || '').trim();
+    setAppConfig(`rule_notes_team_${req.user.team_id}`, notes);
+    await syncCloudDb();
+    res.json({ ok: true, notes });
+  });
+
+  router.get('/rule-manual/download', async (req, res) => {
+    try {
+      const division = req.query.division || req.user.division || 'junior';
+      const format = String(req.query.format || 'pdf').toLowerCase() === 'docx' ? 'docx' : 'pdf';
+      const manual = buildTeamRuleManual(req, division);
+      const filename = `UPCI_Rule_Manual_${manual.divisionKey}_${manual.generatedDate}.${format}`;
+
+      if (format === 'docx') {
+        const buffer = await generateRuleManualDocxBuffer(manual);
+        res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
+        res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+        return res.send(buffer);
+      }
+
+      const buffer = await generateRuleManualPdfBuffer(manual);
+      res.setHeader('Content-Type', 'application/pdf');
+      res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+      return res.send(buffer);
+    } catch (err) {
+      return res.status(500).json({ error: `Failed to generate rule manual: ${err.message}` });
+    }
   });
 
   function hydrateMatch(matchRow) {
