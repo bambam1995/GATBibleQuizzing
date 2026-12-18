@@ -2015,12 +2015,105 @@ function createApiRouter(io, getNetworkInfo, port) {
   // =========================================================================
   // COMMUNICATION CHANNELS & MESSAGES (Strictly Scoped to req.user.team_id)
   // =========================================================================
+  function normalizeAllowedRoles(rawRoles) {
+    const valid = ['coach', 'parent', 'quizzer'];
+    const list = Array.isArray(rawRoles) ? rawRoles : [];
+    const filtered = list.map((r) => String(r).trim().toLowerCase()).filter((r) => valid.includes(r));
+    return [...new Set(['coach', ...filtered])];
+  }
+
+  function hydrateChannel(row) {
+    return {
+      ...row,
+      allowed_roles: JSON.parse(row.allowed_roles_json || '[]')
+    };
+  }
+
   router.get('/channels', (req, res) => {
-    const channels = db.prepare('SELECT * FROM channels WHERE team_id = ? ORDER BY id ASC').all(req.user.team_id).map((c) => ({
-      ...c,
-      allowed_roles: JSON.parse(c.allowed_roles_json || '[]')
-    }));
+    const channels = db
+      .prepare('SELECT * FROM channels WHERE team_id = ? ORDER BY id ASC')
+      .all(req.user.team_id)
+      .map(hydrateChannel);
     res.json(channels.filter((c) => c.allowed_roles.includes(req.user.role)));
+  });
+
+  router.post('/channels', requireRole('coach'), (req, res) => {
+    const { name, description = '', allowed_roles = ['coach', 'parent', 'quizzer'] } = req.body || {};
+    const rawName = String(name || '').trim();
+    if (!rawName) {
+      return res.status(400).json({ error: 'Channel name is required.' });
+    }
+
+    const displayName = rawName.startsWith('#') ? rawName : `#${rawName}`;
+    const baseSlug =
+      rawName
+        .toLowerCase()
+        .replace(/^#/, '')
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-|-$/g, '') || 'channel';
+    let slug = `t${req.user.team_id}-${baseSlug}`;
+    if (db.prepare('SELECT id FROM channels WHERE slug = ?').get(slug)) {
+      slug = `${slug}-${Date.now().toString().slice(-4)}`;
+    }
+
+    const roles = normalizeAllowedRoles(allowed_roles);
+    const id = db
+      .prepare(
+        'INSERT INTO channels (team_id, slug, name, description, allowed_roles_json) VALUES (?, ?, ?, ?, ?)'
+      )
+      .run(req.user.team_id, slug, displayName, String(description || '').trim(), JSON.stringify(roles))
+      .lastInsertRowid;
+
+    const created = hydrateChannel(db.prepare('SELECT * FROM channels WHERE id = ?').get(id));
+    io.to(`team:${req.user.team_id}`).emit('channels:updated');
+    res.status(201).json(created);
+  });
+
+  router.patch('/channels/:id', requireRole('coach'), (req, res) => {
+    const existing = db
+      .prepare('SELECT * FROM channels WHERE id = ? AND team_id = ?')
+      .get(req.params.id, req.user.team_id);
+    if (!existing) return res.status(404).json({ error: 'Channel not found' });
+
+    const { name, description, allowed_roles } = req.body || {};
+    const nextName =
+      name !== undefined && String(name).trim()
+        ? String(name).trim().startsWith('#')
+          ? String(name).trim()
+          : `#${String(name).trim()}`
+        : existing.name;
+    const nextDesc = description !== undefined ? String(description).trim() : existing.description;
+    const nextRoles =
+      allowed_roles !== undefined
+        ? normalizeAllowedRoles(allowed_roles)
+        : JSON.parse(existing.allowed_roles_json || '["coach"]');
+
+    db.prepare('UPDATE channels SET name = ?, description = ?, allowed_roles_json = ? WHERE id = ?').run(
+      nextName,
+      nextDesc,
+      JSON.stringify(nextRoles),
+      existing.id
+    );
+
+    const updated = hydrateChannel(db.prepare('SELECT * FROM channels WHERE id = ?').get(existing.id));
+    io.to(`team:${req.user.team_id}`).emit('channels:updated');
+    res.json(updated);
+  });
+
+  router.delete('/channels/:id', requireRole('coach'), (req, res) => {
+    const existing = db
+      .prepare('SELECT * FROM channels WHERE id = ? AND team_id = ?')
+      .get(req.params.id, req.user.team_id);
+    if (!existing) return res.status(404).json({ error: 'Channel not found' });
+
+    const count = db.prepare('SELECT COUNT(*) AS c FROM channels WHERE team_id = ?').get(req.user.team_id).c;
+    if (count <= 1) {
+      return res.status(400).json({ error: 'Cannot delete the last remaining team channel.' });
+    }
+
+    db.prepare('DELETE FROM channels WHERE id = ?').run(existing.id);
+    io.to(`team:${req.user.team_id}`).emit('channels:updated');
+    res.json({ ok: true });
   });
 
   router.get('/channels/:id/messages', (req, res) => {
