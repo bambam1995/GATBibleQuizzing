@@ -947,23 +947,27 @@ function createApiRouter(io, getNetworkInfo, port) {
 
   function importVersesBatch(incoming, replaceExisting = false) {
     writeAtomicBackupJson();
-    const valid = [];
+    const dedupedMap = new Map();
     for (const v of incoming) {
       if (!v.book || !v.chapter || !v.verse || !v.text) continue;
-      valid.push({
+      const entry = {
         book: String(v.book).trim(),
         chapter: Number(v.chapter),
         verse: Number(v.verse),
         text: String(v.text).trim(),
         division_tag: v.division_tag ? String(v.division_tag).trim() : 'All'
-      });
+      };
+      dedupedMap.set(`${entry.book}|${entry.chapter}|${entry.verse}`, entry);
     }
+    const valid = Array.from(dedupedMap.values());
     if (valid.length === 0) return 0;
 
     let uniqueMap = null;
     if (replaceExisting) {
+      // Compute unique words across the incoming season and upsert IN PLACE so existing
+      // verses.id values stay unchanged and ON DELETE CASCADE never wipes quizzer_progress,
+      // daily_assignments, or verse_context_notes.
       uniqueMap = computeUniqueWordsMap(valid.map((v, idx) => ({ id: idx, text: v.text })));
-      db.exec('DELETE FROM verses');
     }
 
     const CHUNK_SIZE = 50;
@@ -986,7 +990,22 @@ function createApiRouter(io, getNetworkInfo, port) {
       `).run(...params);
     }
 
-    if (!replaceExisting) {
+    if (replaceExisting) {
+      // Delete only stale verses that are NOT in the newly loaded season
+      const existingVerses = db.prepare('SELECT id, book, chapter, verse FROM verses').all();
+      const staleIds = [];
+      for (const row of existingVerses) {
+        if (!dedupedMap.has(`${row.book}|${row.chapter}|${row.verse}`)) {
+          staleIds.push(row.id);
+        }
+      }
+      const DEL_CHUNK = 200;
+      for (let i = 0; i < staleIds.length; i += DEL_CHUNK) {
+        const slice = staleIds.slice(i, i + DEL_CHUNK);
+        const delPlaceholders = slice.map(() => '?').join(',');
+        db.prepare(`DELETE FROM verses WHERE id IN (${delPlaceholders})`).run(...slice);
+      }
+    } else {
       recalculateUniqueWords();
     }
 
