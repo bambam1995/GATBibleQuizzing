@@ -471,7 +471,7 @@ export default function GamesPage() {
         </div>
       </div>
 
-      {/* 6 Division-Scoped QuizOut Games */}
+      {/* 6 Division-Scoped Sword Drills Games */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         {GAME_CARDS.map((g) => {
           const best = summary.bestByGame?.[g.id];

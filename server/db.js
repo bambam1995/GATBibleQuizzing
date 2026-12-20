@@ -895,7 +895,7 @@ function createDefaultTeamChannels(teamId, coachId, coachName, teamName) {
     coachId,
     coachName,
     'coach',
-    `Welcome to ${teamName} on QuizOut Hub! Share your Team Join Code with parents and quizzers so everyone can link up.`
+    `Welcome to ${teamName} on Sword Drills! Share your Team Join Code with parents and quizzers so everyone can link up.`
   );
 }
 
@@ -1230,7 +1230,7 @@ function seedDatabase(forceReset = false) {
   );
   insertMsg.run(
     chGeneral, coachId, 'Coach Wes', 'coach',
-    'Welcome to QuizOut Hub! Remember: District Extravaganza covers Acts Chapters 1–4. Let\'s aim for Level 4 on every Chapter 1–2 verse by Friday!',
+    'Welcome to Sword Drills! Remember: District Extravaganza covers Acts Chapters 1–4. Let\'s aim for Level 4 on every Chapter 1–2 verse by Friday!',
     1, '-3 hours'
   );
   insertMsg.run(

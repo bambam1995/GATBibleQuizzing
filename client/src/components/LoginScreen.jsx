@@ -165,7 +165,7 @@ export default function LoginScreen() {
             UPCI Bible Quizzing Team Hub
           </div>
           <h1 className="text-3xl sm:text-4xl font-extrabold tracking-tight text-white">
-            QuizOut <span className="text-indigo-400">Hub</span>
+            Sword <span className="text-indigo-400">Drills</span>
           </h1>
           <p className="text-slate-400 mt-1 text-sm">
             Sign in, join your church team with a code, or set up a new church team as Coach.

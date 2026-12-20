@@ -1,4 +1,4 @@
-// Lightweight Web Audio API synthesizer for QuizOut Hub review games
+// Lightweight Web Audio API synthesizer for Sword Drills review games
 
 let audioCtx = null;
 

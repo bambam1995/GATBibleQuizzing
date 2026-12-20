@@ -485,7 +485,7 @@ function createApiRouter(io, getNetworkInfo, port) {
     const snapshot = exportFullSnapshot();
     const dateStr = new Date().toISOString().slice(0, 10);
     res.setHeader('Content-Type', 'application/json');
-    res.setHeader('Content-Disposition', `attachment; filename="quizout_hub_backup_${dateStr}.json"`);
+    res.setHeader('Content-Disposition', `attachment; filename="sword_drills_backup_${dateStr}.json"`);
     res.send(JSON.stringify(snapshot, null, 2));
   });
 

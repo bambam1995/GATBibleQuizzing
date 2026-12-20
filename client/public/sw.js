@@ -1,5 +1,5 @@
-// QuizOut Hub Service Worker — Offline Shell + Apple/Android Web Push Lock-Screen Alerts
-const CACHE_NAME = 'quizout-hub-v1';
+// Sword Drills Service Worker — Offline Shell + Apple/Android Web Push Lock-Screen Alerts
+const CACHE_NAME = 'sword-drills-v1';
 
 self.addEventListener('install', (event) => {
   self.skipWaiting();
@@ -35,7 +35,7 @@ self.addEventListener('fetch', (event) => {
 });
 
 self.addEventListener('push', (event) => {
-  let data = { title: 'QuizOut Hub', body: 'A quoting session was paused.', url: '/parent/quote' };
+  let data = { title: 'Sword Drills', body: 'A quoting session was paused.', url: '/parent/quote' };
   try {
     if (event.data) {
       data = { ...data, ...event.data.json() };
@@ -49,7 +49,7 @@ self.addEventListener('push', (event) => {
       body: data.body,
       icon: '/icon-192.png',
       badge: '/icon-192.png',
-      tag: data.sessionId ? `quoting-session-${data.sessionId}` : 'quizout-hub',
+      tag: data.sessionId ? `quoting-session-${data.sessionId}` : 'sword-drills',
       renotify: true,
       data: { url: data.url || '/parent/quote' }
     })

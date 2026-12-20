@@ -1,7 +1,7 @@
 {
   "name": "quizout-hub",
   "version": "1.0.0",
-  "description": "QuizOut Hub — Self-hostable UPCI Bible Quizzing Team App",
+  "description": "Sword Drills — Self-hostable UPCI Bible Quizzing Team App",
   "main": "server.js",
   "scripts": {
     "start": "node server.js",

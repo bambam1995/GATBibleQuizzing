@@ -66,7 +66,7 @@ app.use(express.json({ limit: '20mb' }));
 app.get('/api/health', (req, res) => {
   res.json({
     status: 'ok',
-    app: 'QuizOut Hub',
+    app: 'Sword Drills',
     port: PORT,
     storage: getStorageStatus(),
     time: new Date().toISOString()
@@ -167,7 +167,7 @@ async function startServer() {
     const storage = getStorageStatus();
     console.log('');
     console.log('====================================================');
-    console.log('   ⚡ QuizOut Hub — UPCI Bible Quizzing Server LIVE');
+    console.log('   ⚡ Sword Drills — UPCI Bible Quizzing Server LIVE');
     console.log('====================================================');
     console.log(`   Storage Mode:          ${storage.synced ? `Turso Cloud Sync (${storage.syncUrlHost})` : 'Local SQLite'}`);
     console.log(`   Local Access:          ${info.localUrl}`);
@@ -197,6 +197,6 @@ process.on('SIGTERM', () => shutdown('SIGTERM'));
 process.on('SIGINT', () => shutdown('SIGINT'));
 
 startServer().catch((err) => {
-  console.error('❌ Failed to start QuizOut Hub:', err);
+  console.error('❌ Failed to start Sword Drills:', err);
   process.exit(1);
 });

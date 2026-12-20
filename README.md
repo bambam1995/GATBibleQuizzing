@@ -1,4 +1,4 @@
-# QuizOut Hub — UPCI Bible Quizzing Team App
+# Sword Drills — UPCI Bible Quizzing Team App
 
 Self-hostable, cloud-ready, dark-mode-first full-stack web application for UPCI Bible Quizzing teams — designed to install cleanly as an app on **Apple iPhone / iPad (iOS)**, **Android**, and **Desktop** without requiring a Raspberry Pi.
 
@@ -7,7 +7,7 @@ Built with **React (Vite) + Tailwind CSS**, **Node.js/Express + SQLite (`better-
 ---
 
 ## Option A: $0/Month Cloud Hosting (Render Free + Turso Cloud SQLite)
-Host QuizOut Hub 100% free with **automatic HTTPS** and **permanent cloud-synced storage** (no data loss when Render Free sleeps, and zero Raspberry Pi hardware required):
+Host Sword Drills 100% free with **automatic HTTPS** and **permanent cloud-synced storage** (no data loss when Render Free sleeps, and zero Raspberry Pi hardware required):
 
 1. **Create a free Turso database (1 minute):**
    - Sign in at **https://app.turso.tech** (free tier: 5 GB storage, 500M reads/mo).
@@ -23,8 +23,8 @@ Host QuizOut Hub 100% free with **automatic HTTPS** and **permanent cloud-synced
 Once deployed, simply share your public HTTPS link (e.g., `https://quizout-hub.onrender.com`) and your **Team Join Code** with parents and quizzers!
 
 ## Install on Apple (iPhone / iPad) & Android
-- **Apple iPhone / iPad (Safari):** Open your QuizOut Hub link in **Safari** → tap the **Share** button → tap **Add to Home Screen**. Opening from your Home Screen enables full-screen dark mode and iOS (16.4+) lock-screen **Notify Me When Paused** push alerts.
-- **Android (Chrome):** Open your QuizOut Hub link in **Chrome** → tap **Install** on the top banner (or **⋮ Menu → Install app**).
+- **Apple iPhone / iPad (Safari):** Open your Sword Drills link in **Safari** → tap the **Share** button → tap **Add to Home Screen**. Opening from your Home Screen enables full-screen dark mode and iOS (16.4+) lock-screen **Notify Me When Paused** push alerts.
+- **Android (Chrome):** Open your Sword Drills link in **Chrome** → tap **Install** on the top banner (or **⋮ Menu → Install app**).
 
 ---
 
@@ -43,7 +43,7 @@ Once deployed, simply share your public HTTPS link (e.g., `https://quizout-hub.o
    - **Audio & Partner Call-and-Response:** Cross-platform iOS/Android mic self-recording studio, hands-free chapter audio loop, and timed *"Repeat After Me"* partner drills.
    - **Context-First Pass:** Persistent 5W context hooks (`Who`, `What`, `Where`, `When`, `Why`) plus automatic repeated-word & similar-verse comparisons.
    - Also includes **Verse Reader** (unique words highlighting, read-aloud), **Quick Reference Sheet**, and **Flip Flashcards**.
-4. **4 QuizOut-Style Review Games:**
+4. **4 Sword Drills Review Games:**
    - **Verse Rush**, **Verse Climb** (with Boss gauntlets & 1–3 star stops), **Beat the Clock** (60s rapid fire with +3s/-5s), and **Verse Snake** (keyboard, touch swipe & mobile D-Pad), with Web Audio sound effects and daily review credit.
 5. **Official-Style Mock Quiz Simulator + Auto-Sync Mastery:**
    - Division Rule Presets, `JUMP!` buzzer with 30s/5s clocks, Red vs. Blue scoreboard, per-seat Correct/Error/Foul/Quiz-Out/Error-Out stats, automatic Rebound prompt, 60s Timeout clock, auto-sync into Levels 1–4 mastery, 1-click **Undo Last Action**, and CSV/JSON export.

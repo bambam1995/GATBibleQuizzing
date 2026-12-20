@@ -353,11 +353,11 @@ export default function Layout({ children }) {
       {/* Desktop Sidebar — Strictly Isolated by Authenticated Account */}
       <aside className="hidden md:flex md:w-64 md:flex-col md:fixed md:inset-y-0 bg-[#0f172a] border-r border-slate-800/90 z-30">
         <div className="p-5 border-b border-slate-800 flex items-center gap-3">
-          <div className="w-9 h-9 rounded-xl bg-indigo-600 flex items-center justify-center font-black text-white shadow-lg shadow-indigo-500/20">
-            Q
+          <div className="w-9 h-9 rounded-xl bg-indigo-600 flex items-center justify-center font-black text-white shadow-lg shadow-indigo-500/20 text-xs">
+            SD
           </div>
           <div>
-            <div className="font-extrabold text-white tracking-tight leading-none">QuizOut Hub</div>
+            <div className="font-extrabold text-white tracking-tight leading-none">Sword Drills</div>
             <div className="text-[11px] text-indigo-300/90 font-semibold mt-1 truncate max-w-[165px]">
               {currentUser.team?.name || 'UPCI Bible Quizzing'}
             </div>
@@ -462,7 +462,7 @@ export default function Layout({ children }) {
                 </span>
               )}
               <h1 className="text-sm sm:text-base font-bold text-white truncate">
-                {activeNavMeta?.label || 'QuizOut Hub'}
+                {activeNavMeta?.label || 'Sword Drills'}
               </h1>
             </div>
           </div>
@@ -582,7 +582,7 @@ export default function Layout({ children }) {
             <div className="flex items-center gap-2 min-w-0">
               <Smartphone className="w-4 h-4 text-indigo-300 shrink-0" />
               <span className="text-xs font-semibold text-indigo-100 truncate">
-                Install QuizOut Hub on {isIOS ? 'iPhone / iPad' : 'Android'}
+                Install Sword Drills on {isIOS ? 'iPhone / iPad' : 'Android'}
               </span>
             </div>
             <div className="flex items-center gap-1.5 shrink-0">
@@ -611,7 +611,7 @@ export default function Layout({ children }) {
         {/* Clean Desktop Footer */}
         <footer className="hidden md:flex items-center justify-between px-6 py-3.5 border-t border-slate-800/70 text-[11px] text-slate-500 max-w-7xl w-full mx-auto">
           <div>
-            QuizOut Hub • <span className="text-slate-400 font-semibold">{currentUser.team?.name || 'UPCI Bible Quizzing'}</span>
+            Sword Drills • <span className="text-slate-400 font-semibold">{currentUser.team?.name || 'UPCI Bible Quizzing'}</span>
           </div>
           <div className="flex items-center gap-4">
             {['dashboard', 'study', 'channels', 'schedule', 'rules']
@@ -692,11 +692,11 @@ export default function Layout({ children }) {
           <div className="relative w-72 max-w-[82vw] bg-[#0f172a] border-r border-slate-800 h-full flex flex-col shadow-2xl z-10">
             <div className="p-4 border-b border-slate-800 flex items-center justify-between">
               <div className="flex items-center gap-2.5 min-w-0">
-                <div className="w-8 h-8 rounded-xl bg-indigo-600 flex items-center justify-center font-black text-sm text-white shrink-0">
-                  Q
+                <div className="w-8 h-8 rounded-xl bg-indigo-600 flex items-center justify-center font-black text-xs text-white shrink-0">
+                  SD
                 </div>
                 <div className="min-w-0">
-                  <div className="font-extrabold text-sm text-white leading-none">QuizOut Hub</div>
+                  <div className="font-extrabold text-sm text-white leading-none">Sword Drills</div>
                   <div className="text-[11px] text-indigo-300/90 font-semibold mt-1 truncate">
                     {currentUser.team?.name || 'UPCI Bible Quizzing'}
                   </div>
@@ -813,7 +813,7 @@ export default function Layout({ children }) {
                       Install App on Phone / Tablet
                     </div>
                     <p className="text-xs text-slate-300 mt-0.5">
-                      Add QuizOut Hub to your iPhone, iPad, or Android Home Screen for full-screen mode & alerts.
+                      Add Sword Drills to your iPhone, iPad, or Android Home Screen for full-screen mode & alerts.
                     </p>
                   </div>
                   <button
