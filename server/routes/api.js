@@ -2437,7 +2437,8 @@ function createApiRouter(io, getNetworkInfo, port) {
       set_levels,
       set_level,
       skip_verse_id,
-      undo_last
+      undo_last,
+      batch_ops
     } = req.body;
 
     const prevStatus = existing.status;
@@ -2470,6 +2471,7 @@ function createApiRouter(io, getNetworkInfo, port) {
     const targetVerseId = Number(skip_verse_id || grade_verse_id || 0);
 
     let progressEvent = null;
+    let batchCompletedVerseIds = [];
 
     const upsertProgStmt = db.prepare(`
       INSERT INTO quizzer_progress (quizzer_id, verse_id, mastery_level, correct_streak, total_correct, total_errors, last_quizzed_at, updated_at)
@@ -2484,7 +2486,176 @@ function createApiRouter(io, getNetworkInfo, port) {
     `);
 
     const tx = db.transaction(() => {
-      if (undo_last && meta.history.length > 0) {
+      if (Array.isArray(batch_ops) && batch_ops.length > 0) {
+        // Collect unique verse IDs that modify quizzer_progress
+        const progVerseIdSet = new Set();
+        for (const op of batch_ops) {
+          const vid = Number(op?.verse_id || 0);
+          if (!vid) continue;
+          const opSkip = Boolean(op.skip) || op.grade_value === 'skipped';
+          if (!opSkip && (op.set_level !== undefined || op.grade_value)) {
+            progVerseIdSet.add(vid);
+          }
+        }
+
+        // Load all needed progress rows in batched IN (...) queries (Turso-safe)
+        const progMap = new Map();
+        const progVerseIds = Array.from(progVerseIdSet);
+        const FETCH_CHUNK = 200;
+        for (let i = 0; i < progVerseIds.length; i += FETCH_CHUNK) {
+          const slice = progVerseIds.slice(i, i + FETCH_CHUNK);
+          const placeholders = slice.map(() => '?').join(',');
+          const rows = db
+            .prepare(`SELECT * FROM quizzer_progress WHERE quizzer_id = ? AND verse_id IN (${placeholders})`)
+            .all(existing.quizzer_id, ...slice);
+          for (const r of rows) {
+            progMap.set(Number(r.verse_id), {
+              mastery_level: Number(r.mastery_level || 1),
+              correct_streak: Number(r.correct_streak || 0),
+              total_correct: Number(r.total_correct || 0),
+              total_errors: Number(r.total_errors || 0),
+              last_quizzed_at: r.last_quizzed_at || null
+            });
+          }
+        }
+
+        const dirtyVerseIds = new Set();
+        const completedSet = new Set();
+
+        for (const op of batch_ops) {
+          const vid = Number(op?.verse_id || 0);
+          if (!vid) continue;
+          const opIndex = op.index !== undefined ? Number(op.index) : nextIndex;
+          const opSkip = Boolean(op.skip) || op.grade_value === 'skipped';
+          const opLevel = op.set_level !== undefined && op.set_level !== null
+            ? Number(op.set_level)
+            : (typeof op.grade_value === 'string' && /^level_([1-4])$/.test(op.grade_value)
+                ? Number(op.grade_value.slice(6))
+                : null);
+
+          if (opSkip) {
+            meta.history.push({
+              index: opIndex,
+              verse_id: vid,
+              prev_result: nextResults[vid] ?? null,
+              changed_progress: false
+            });
+            nextResults[vid] = 'skipped';
+            continue;
+          }
+
+          const prev = progMap.get(vid) || {
+            mastery_level: 1,
+            correct_streak: 0,
+            total_correct: 0,
+            total_errors: 0,
+            last_quizzed_at: null
+          };
+
+          if (opLevel && opLevel >= 1 && opLevel <= 4) {
+            meta.history.push({
+              index: opIndex,
+              verse_id: vid,
+              prev_result: nextResults[vid] ?? null,
+              changed_progress: true,
+              prev_level: prev.mastery_level,
+              prev_streak: prev.correct_streak,
+              prev_correct: prev.total_correct,
+              prev_errors: prev.total_errors,
+              prev_last_quizzed_at: prev.last_quizzed_at
+            });
+            const nextStreak = opLevel >= 3 ? prev.correct_streak + 1 : 0;
+            const nextTotalCorrect = opLevel >= 3 ? prev.total_correct + 1 : prev.total_correct;
+            progMap.set(vid, {
+              mastery_level: opLevel,
+              correct_streak: nextStreak,
+              total_correct: nextTotalCorrect,
+              total_errors: prev.total_errors,
+              last_quizzed_at: new Date().toISOString()
+            });
+            dirtyVerseIds.add(vid);
+            nextResults[vid] = `level_${opLevel}`;
+            if (opLevel >= 3) completedSet.add(vid);
+          } else if (op.grade_value === 'got_it' || op.grade_value === 'missed') {
+            let streak = prev.correct_streak;
+            let totalCorrect = prev.total_correct;
+            let totalErrors = prev.total_errors;
+            let newLevel = prev.mastery_level;
+
+            if (op.grade_value === 'got_it') {
+              totalCorrect += 1;
+              streak += 1;
+              newLevel = prev.mastery_level < 3 ? 3 : (streak >= 2 ? 4 : prev.mastery_level);
+            } else {
+              totalErrors += 1;
+              streak = 0;
+              newLevel = prev.mastery_level > 2 ? prev.mastery_level - 1 : prev.mastery_level;
+            }
+
+            meta.history.push({
+              index: opIndex,
+              verse_id: vid,
+              prev_result: nextResults[vid] ?? null,
+              changed_progress: true,
+              prev_level: prev.mastery_level,
+              prev_streak: prev.correct_streak,
+              prev_correct: prev.total_correct,
+              prev_errors: prev.total_errors,
+              prev_last_quizzed_at: prev.last_quizzed_at
+            });
+            progMap.set(vid, {
+              mastery_level: newLevel,
+              correct_streak: streak,
+              total_correct: totalCorrect,
+              total_errors: totalErrors,
+              last_quizzed_at: new Date().toISOString()
+            });
+            dirtyVerseIds.add(vid);
+            nextResults[vid] = op.grade_value;
+            if (newLevel >= 3) completedSet.add(vid);
+          }
+        }
+
+        if (meta.history.length > 50) meta.history = meta.history.slice(-50);
+
+        // Persist all dirty progress rows in 50-row multi-row upserts (Turso-safe)
+        const dirtyRows = Array.from(dirtyVerseIds).map((vid) => ({ vid, ...progMap.get(vid) }));
+        const UPSERT_CHUNK = 50;
+        for (let i = 0; i < dirtyRows.length; i += UPSERT_CHUNK) {
+          const chunk = dirtyRows.slice(i, i + UPSERT_CHUNK);
+          const placeholders = chunk.map(() => "(?, ?, ?, ?, ?, ?, datetime('now'), datetime('now'))").join(', ');
+          const params = [];
+          for (const r of chunk) {
+            params.push(
+              existing.quizzer_id,
+              r.vid,
+              r.mastery_level,
+              r.correct_streak,
+              r.total_correct,
+              r.total_errors
+            );
+          }
+          db.prepare(`
+            INSERT INTO quizzer_progress (quizzer_id, verse_id, mastery_level, correct_streak, total_correct, total_errors, last_quizzed_at, updated_at)
+            VALUES ${placeholders}
+            ON CONFLICT(quizzer_id, verse_id) DO UPDATE SET
+              mastery_level = excluded.mastery_level,
+              correct_streak = excluded.correct_streak,
+              total_correct = excluded.total_correct,
+              total_errors = excluded.total_errors,
+              last_quizzed_at = datetime('now'),
+              updated_at = datetime('now')
+          `).run(...params);
+        }
+
+        batchCompletedVerseIds = Array.from(completedSet);
+        if (dirtyRows.length > 0) {
+          progressEvent = {
+            quizzer_id: existing.quizzer_id,
+            batchCount: dirtyRows.length
+          };
+        }
+      } else if (undo_last && meta.history.length > 0) {
         const lastEntry = meta.history.pop();
         nextIndex = Number(lastEntry.index) || 0;
         nextWordCursor = -1;
@@ -2639,7 +2810,27 @@ function createApiRouter(io, getNetworkInfo, port) {
 
     if (progressEvent) {
       io.to(`team:${req.user.team_id}`).emit('progress:updated', progressEvent);
-      if (progressEvent.newLevel >= 3 && !undo_last) {
+      if (batchCompletedVerseIds.length > 0) {
+        const todayStr = db.prepare("SELECT date('now') AS d").get().d;
+        let totalChanges = 0;
+        const ASSIGN_CHUNK = 200;
+        for (let i = 0; i < batchCompletedVerseIds.length; i += ASSIGN_CHUNK) {
+          const slice = batchCompletedVerseIds.slice(i, i + ASSIGN_CHUNK);
+          const placeholders = slice.map(() => '?').join(',');
+          const resUpd = db
+            .prepare(`
+              UPDATE daily_assignments
+              SET status = 'completed', completed_at = datetime('now')
+              WHERE quizzer_id = ? AND assigned_date = ? AND status = 'pending'
+                AND verse_id IN (${placeholders})
+            `)
+            .run(existing.quizzer_id, todayStr, ...slice);
+          totalChanges += resUpd.changes || 0;
+        }
+        if (totalChanges > 0) {
+          io.to(`team:${req.user.team_id}`).emit('assignments:updated', { quizzer_id: existing.quizzer_id });
+        }
+      } else if (progressEvent.newLevel >= 3 && !undo_last) {
         autoCompleteTodayAssignment(existing.quizzer_id, progressEvent.verse_id, req.user.team_id);
       }
     }

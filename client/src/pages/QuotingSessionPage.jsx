@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback, useMemo } from 'react';
+import React, { useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import {
   Play,
   Pause,
@@ -156,6 +156,59 @@ export default function QuotingSessionPage() {
 
   const [session, setSession] = useState(null);
   const [syncing, setSyncing] = useState(false);
+  const [pendingOps, setPendingOps] = useState([]);
+  const [dirtyMeta, setDirtyMeta] = useState(false);
+
+  const pendingOpsRef = useRef([]);
+  const dirtyMetaRef = useRef(false);
+  const sessionRef = useRef(null);
+
+  useEffect(() => {
+    pendingOpsRef.current = pendingOps;
+  }, [pendingOps]);
+
+  useEffect(() => {
+    dirtyMetaRef.current = dirtyMeta;
+  }, [dirtyMeta]);
+
+  useEffect(() => {
+    sessionRef.current = session;
+  }, [session]);
+
+  const draftKey = (id) => `quizout_quoting_draft_${id}`;
+
+  const clearDraftStorage = useCallback((id) => {
+    if (!id) return;
+    try {
+      sessionStorage.removeItem(draftKey(id));
+    } catch (_) {}
+  }, []);
+
+  // Persist unsynced local taps to sessionStorage so accidental refreshes never lose work
+  useEffect(() => {
+    if (!session?.id) return;
+    if (pendingOps.length > 0 || dirtyMeta) {
+      try {
+        sessionStorage.setItem(
+          draftKey(session.id),
+          JSON.stringify({ session, pendingOps, dirtyMeta, savedAt: Date.now() })
+        );
+      } catch (_) {}
+    } else {
+      clearDraftStorage(session.id);
+    }
+  }, [session, pendingOps, dirtyMeta, clearDraftStorage]);
+
+  // Warn before closing/reloading a tab with unsynced leveling taps
+  useEffect(() => {
+    if (pendingOps.length === 0) return;
+    const onBeforeUnload = (e) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+  }, [pendingOps.length]);
 
   // Setup state
   const [selectedQuizzerId, setSelectedQuizzerId] = useState(() => {
@@ -242,6 +295,27 @@ export default function QuotingSessionPage() {
       }
       setSession(loaded);
       setShowVerseText(!loaded.set_levels);
+      setPendingOps([]);
+      setDirtyMeta(false);
+      // Recover any unsynced local taps if the tab reloaded mid-session
+      try {
+        const rawDraft = sessionStorage.getItem(draftKey(loaded.id));
+        if (rawDraft) {
+          const parsed = JSON.parse(rawDraft);
+          if (parsed?.session?.id === loaded.id && Array.isArray(parsed.pendingOps) && parsed.pendingOps.length > 0) {
+            setSession(parsed.session);
+            setPendingOps(parsed.pendingOps);
+            setDirtyMeta(Boolean(parsed.dirtyMeta));
+            addToast({
+              type: 'info',
+              title: `Recovered ${parsed.pendingOps.length} unsynced tap${parsed.pendingOps.length === 1 ? '' : 's'}`,
+              body: 'Tap Pause or Finish to sync them to the cloud.'
+            });
+          } else {
+            sessionStorage.removeItem(draftKey(loaded.id));
+          }
+        }
+      } catch (_) {}
       window.history.replaceState({}, '', `/parent/quote?resume=${loaded.id}`);
     } catch (err) {
       addToast({ type: 'error', title: 'Could not open session', body: err.message });
@@ -273,6 +347,17 @@ export default function QuotingSessionPage() {
 
     const onSessionUpdated = ({ session: incoming, by, byUserId }) => {
       if (!incoming || incoming.id !== session.id) return;
+      if (pendingOpsRef.current.length > 0 || dirtyMetaRef.current) {
+        if (byUserId && byUserId !== currentUser.id) {
+          addToast({
+            type: 'info',
+            title: `${by} updated this session`,
+            body: 'You have unsynced local taps — tap Sync Now or Pause to save yours.',
+            duration: 4000
+          });
+        }
+        return;
+      }
       setSession(incoming);
       if (byUserId && byUserId !== currentUser.id) {
         addToast({
@@ -415,6 +500,8 @@ export default function QuotingSessionPage() {
         })
       });
       setSession(created);
+      setPendingOps([]);
+      setDirtyMeta(false);
       setShowVerseText(!created.set_levels);
       refreshSessions();
       window.history.replaceState({}, '', `/parent/quote?resume=${created.id}`);
@@ -435,6 +522,8 @@ export default function QuotingSessionPage() {
         body: JSON.stringify({ code: joinCodeInput.trim() })
       });
       setSession(joined);
+      setPendingOps([]);
+      setDirtyMeta(false);
       setShowVerseText(!joined.set_levels);
       setJoinCodeInput('');
       setShowJoinByCode(false);
@@ -452,12 +541,13 @@ export default function QuotingSessionPage() {
     }
   };
 
-  // Auto-save on EVERY tap via PATCH /api/quoting-sessions/:id/sync
+  // Direct single-request sync (used for server-side undo or rare immediate calls)
   const syncPatch = async (patch, toastOnSuccess = null) => {
-    if (!session) return;
+    const active = sessionRef.current || session;
+    if (!active) return null;
     setSyncing(true);
     try {
-      const updated = await apiFetch(`/api/quoting-sessions/${session.id}/sync`, {
+      const updated = await apiFetch(`/api/quoting-sessions/${active.id}/sync`, {
         method: 'PATCH',
         body: JSON.stringify({
           active_parent_id: currentUser.id,
@@ -467,8 +557,65 @@ export default function QuotingSessionPage() {
       });
       setSession(updated);
       if (toastOnSuccess) addToast(toastOnSuccess);
+      return updated;
     } catch (err) {
       addToast({ type: 'error', title: 'Sync Failed', body: err.message });
+      return null;
+    } finally {
+      setSyncing(false);
+    }
+  };
+
+  // Batch flush buffered local taps & metadata to the server in ONE request
+  const flushPendingSync = async (
+    overrides = {},
+    toastOnSuccess = null,
+    sessionOverride = null,
+    opsOverride = null
+  ) => {
+    const targetSession = sessionOverride || sessionRef.current || session;
+    const opsToSend = opsOverride !== null ? opsOverride : pendingOpsRef.current;
+    if (!targetSession) return null;
+
+    setSyncing(true);
+    try {
+      const payload = {
+        active_parent_id: currentUser.id,
+        updated_by_name: currentUser.name,
+        current_index: overrides.current_index !== undefined ? overrides.current_index : targetSession.current_index,
+        word_cursor: overrides.word_cursor !== undefined ? overrides.word_cursor : targetSession.word_cursor,
+        set_levels: overrides.set_levels !== undefined ? overrides.set_levels : targetSession.set_levels,
+        status: overrides.status !== undefined ? overrides.status : targetSession.status
+      };
+      if (opsToSend.length > 0) {
+        payload.batch_ops = opsToSend.map((op) => ({
+          verse_id: op.verse_id,
+          set_level: op.set_level,
+          grade_value: op.grade_value,
+          skip: op.skip,
+          index: op.index
+        }));
+      }
+
+      const updated = await apiFetch(`/api/quoting-sessions/${targetSession.id}/sync`, {
+        method: 'PATCH',
+        body: JSON.stringify(payload)
+      });
+
+      setPendingOps([]);
+      setDirtyMeta(false);
+      clearDraftStorage(targetSession.id);
+      setSession(updated);
+      refreshSessions();
+      if (toastOnSuccess) addToast(toastOnSuccess);
+      return updated;
+    } catch (err) {
+      addToast({
+        type: 'error',
+        title: 'Sync Failed — Taps Kept Locally',
+        body: `${err.message} Tap Pause or Sync Now to retry.`
+      });
+      return null;
     } finally {
       setSyncing(false);
     }
@@ -480,64 +627,196 @@ export default function QuotingSessionPage() {
   const isLastVerse = session ? session.current_index >= session.total_verses - 1 : false;
 
   const handleTapWord = (idx) => {
+    if (!session) return;
     const nextCursor = session.word_cursor === idx ? -1 : idx;
-    syncPatch({ word_cursor: nextCursor });
+    setSession((prev) => (prev ? { ...prev, word_cursor: nextCursor } : prev));
+    setDirtyMeta(true);
   };
 
   const handlePrev = () => {
     if (!session || session.current_index <= 0) return;
-    syncPatch({ current_index: session.current_index - 1, word_cursor: -1 });
+    setSession((prev) =>
+      prev ? { ...prev, current_index: prev.current_index - 1, word_cursor: -1 } : prev
+    );
+    setDirtyMeta(true);
   };
 
   const handleNext = () => {
     if (!session || session.current_index >= session.total_verses - 1) return;
-    syncPatch({ current_index: session.current_index + 1, word_cursor: -1 });
+    setSession((prev) =>
+      prev ? { ...prev, current_index: prev.current_index + 1, word_cursor: -1 } : prev
+    );
+    setDirtyMeta(true);
+  };
+
+  const applyLocalOp = (opData, nextResultValue, nextVersePatch = null) => {
+    const curSession = sessionRef.current || session;
+    if (!curSession || syncing) return;
+    const curIdx = curSession.current_index;
+    const curVerse = curSession.verses?.[curIdx];
+    if (!curVerse) return;
+    const lastVerseNow = curIdx >= curSession.total_verses - 1;
+
+    const op = {
+      ...opData,
+      verse_id: curVerse.id,
+      index: curIdx,
+      prevIndex: curIdx,
+      prevResult: curSession.results?.[curVerse.id] ?? null,
+      prevVerseMastery: curVerse.mastery_level,
+      prevVerseStreak: curVerse.correct_streak,
+      prevVerseCorrect: curVerse.total_correct,
+      prevVerseErrors: curVerse.total_errors,
+      prevVerseLastQuizzedAt: curVerse.last_quizzed_at
+    };
+
+    const nextResults = { ...(curSession.results || {}), [curVerse.id]: nextResultValue };
+    const nextVerses = curSession.verses.map((v, i) =>
+      i === curIdx && nextVersePatch ? { ...v, ...nextVersePatch } : v
+    );
+    const nextIdx = lastVerseNow ? curIdx : curIdx + 1;
+    const nextSession = {
+      ...curSession,
+      current_index: nextIdx,
+      word_cursor: -1,
+      results: nextResults,
+      verses: nextVerses,
+      current_reference: nextVerses[nextIdx]?.reference || curSession.current_reference,
+      can_undo: true,
+      updated_by_name: currentUser.name,
+      updated_at: new Date().toISOString()
+    };
+    const nextOps = [...pendingOpsRef.current, op];
+
+    // Commit immediately to refs + React state for zero-latency consecutive taps
+    sessionRef.current = nextSession;
+    pendingOpsRef.current = nextOps;
+    setSession(nextSession);
+    setPendingOps(nextOps);
+
+    if (lastVerseNow) {
+      flushPendingSync(
+        { status: 'completed', current_index: curIdx, word_cursor: -1 },
+        {
+          type: 'success',
+          title: curSession.set_levels ? 'Leveling Complete & Synced!' : 'Session Complete & Synced!',
+          body: `All ${nextOps.length} buffered update${nextOps.length === 1 ? '' : 's'} saved for ${curSession.quizzer_name}.`
+        },
+        nextSession,
+        nextOps
+      );
+    }
   };
 
   const handleGrade = (val) => {
-    if (!session || !currentVerse || syncing) return;
-    syncPatch({
-      grade_verse_id: currentVerse.id,
-      grade_value: val,
-      current_index: isLastVerse ? session.current_index : session.current_index + 1,
-      status: isLastVerse ? 'completed' : session.status,
-      word_cursor: -1
-    });
+    const curSession = sessionRef.current || session;
+    const curVerse = curSession?.verses?.[curSession.current_index];
+    if (!curVerse || syncing) return;
+    const prevLvl = Number(curVerse.mastery_level || 1);
+    const prevStreak = Number(curVerse.correct_streak || 0);
+    const prevCorrect = Number(curVerse.total_correct || 0);
+    const prevErrors = Number(curVerse.total_errors || 0);
+
+    let streak = prevStreak;
+    let totalCorrect = prevCorrect;
+    let totalErrors = prevErrors;
+    let newLevel = prevLvl;
+    if (val === 'got_it') {
+      totalCorrect += 1;
+      streak += 1;
+      newLevel = prevLvl < 3 ? 3 : (streak >= 2 ? 4 : prevLvl);
+    } else if (val === 'missed') {
+      totalErrors += 1;
+      streak = 0;
+      newLevel = prevLvl > 2 ? prevLvl - 1 : prevLvl;
+    }
+
+    applyLocalOp(
+      { grade_value: val },
+      val,
+      {
+        mastery_level: newLevel,
+        correct_streak: streak,
+        total_correct: totalCorrect,
+        total_errors: totalErrors,
+        last_quizzed_at: new Date().toISOString()
+      }
+    );
   };
 
   const handleSetLevel = (lvl) => {
-    if (!session || !currentVerse || syncing) return;
-    syncPatch({
-      grade_verse_id: currentVerse.id,
-      set_level: lvl,
-      current_index: isLastVerse ? session.current_index : session.current_index + 1,
-      status: isLastVerse ? 'completed' : session.status,
-      word_cursor: -1
-    });
+    const curSession = sessionRef.current || session;
+    const curVerse = curSession?.verses?.[curSession.current_index];
+    if (!curVerse || syncing) return;
+    const prevStreak = Number(curVerse.correct_streak || 0);
+    const prevCorrect = Number(curVerse.total_correct || 0);
+    applyLocalOp(
+      { set_level: lvl },
+      `level_${lvl}`,
+      {
+        mastery_level: lvl,
+        correct_streak: lvl >= 3 ? prevStreak + 1 : 0,
+        total_correct: lvl >= 3 ? prevCorrect + 1 : prevCorrect,
+        last_quizzed_at: new Date().toISOString()
+      }
+    );
   };
 
   const handleSkipVerse = () => {
-    if (!session || !currentVerse || syncing) return;
-    syncPatch({
-      skip_verse_id: currentVerse.id,
-      current_index: isLastVerse ? session.current_index : session.current_index + 1,
-      status: isLastVerse ? 'completed' : session.status,
-      word_cursor: -1
-    });
+    applyLocalOp({ skip: true }, 'skipped', null);
   };
 
   const handlePutItBack = () => {
-    if (!session || !session.can_undo || syncing) return;
+    const curSession = sessionRef.current || session;
+    if (!curSession || syncing) return;
+    if (pendingOpsRef.current.length > 0) {
+      const nextOps = [...pendingOpsRef.current];
+      const lastOp = nextOps.pop();
+      const nextResults = { ...(curSession.results || {}) };
+      if (lastOp.prevResult !== null && lastOp.prevResult !== undefined) {
+        nextResults[lastOp.verse_id] = lastOp.prevResult;
+      } else {
+        delete nextResults[lastOp.verse_id];
+      }
+      const nextVerses = curSession.verses.map((v, i) =>
+        i === lastOp.prevIndex
+          ? {
+              ...v,
+              mastery_level: lastOp.prevVerseMastery,
+              correct_streak: lastOp.prevVerseStreak,
+              total_correct: lastOp.prevVerseCorrect,
+              total_errors: lastOp.prevVerseErrors,
+              last_quizzed_at: lastOp.prevVerseLastQuizzedAt
+            }
+          : v
+      );
+      const nextSession = {
+        ...curSession,
+        current_index: lastOp.prevIndex,
+        word_cursor: -1,
+        results: nextResults,
+        verses: nextVerses,
+        current_reference: nextVerses[lastOp.prevIndex]?.reference || curSession.current_reference,
+        status: curSession.status === 'completed' ? 'active' : curSession.status
+      };
+      sessionRef.current = nextSession;
+      pendingOpsRef.current = nextOps;
+      setSession(nextSession);
+      setPendingOps(nextOps);
+      return;
+    }
+    if (!curSession.can_undo) return;
     syncPatch({ undo_last: true });
   };
 
   const handlePause = () => {
-    syncPatch(
+    const unsyncedCount = pendingOpsRef.current.length;
+    flushPendingSync(
       { status: 'paused' },
       {
         type: 'warning',
-        title: 'Session Paused & Handoff Sent',
-        body: 'Linked parents have been notified to resume right where you left off.'
+        title: unsyncedCount > 0 ? `Synced ${unsyncedCount} & Session Paused` : 'Session Paused & Handoff Sent',
+        body: 'Progress saved and linked parents have been notified to resume right where you left off.'
       }
     );
   };
@@ -546,32 +825,40 @@ export default function QuotingSessionPage() {
     openSession(session.id, true);
   };
 
-  const handleExitToSetup = () => {
+  const handleExitToSetup = async () => {
+    const curSession = sessionRef.current || session;
+    if (curSession && (pendingOpsRef.current.length > 0 || dirtyMetaRef.current)) {
+      const saved = await flushPendingSync({});
+      if (!saved) return;
+    }
+    if (curSession?.id) clearDraftStorage(curSession.id);
+    setPendingOps([]);
+    setDirtyMeta(false);
     setSession(null);
     window.history.replaceState({}, '', '/');
     refreshSessions();
   };
 
   const handleFinishSession = async () => {
-    if (!session || syncing) return;
-    const gradedCount = Object.keys(session.results || {}).length;
+    const curSession = sessionRef.current || session;
+    if (!curSession || syncing) return;
+    const gradedCount = Object.keys(curSession.results || {}).length;
     if (
-      gradedCount < session.total_verses &&
+      gradedCount < curSession.total_verses &&
       !window.confirm(
-        `Finish this session now? ${gradedCount} of ${session.total_verses} verses have been graded and saved to ${session.quizzer_name}'s mastery progress.`
+        `Finish this session now? ${gradedCount} of ${curSession.total_verses} verses have been graded and will be synced to ${curSession.quizzer_name}'s mastery progress.`
       )
     ) {
       return;
     }
-    await syncPatch(
+    await flushPendingSync(
       { status: 'completed' },
       {
         type: 'success',
-        title: session.set_levels ? 'Leveling Saved & Finished!' : 'Quoting Session Finished!',
-        body: `${gradedCount} of ${session.total_verses} verses recorded for ${session.quizzer_name}.`
+        title: curSession.set_levels ? 'Leveling Synced & Finished!' : 'Quoting Session Finished!',
+        body: `${gradedCount} of ${curSession.total_verses} verses saved for ${curSession.quizzer_name}.`
       }
     );
-    refreshSessions();
   };
 
   const handleDeleteSession = async (sessionId) => {
@@ -618,20 +905,18 @@ export default function QuotingSessionPage() {
         <div>
           <h2 className="text-2xl font-extrabold text-white">Quote &amp; Level Session</h2>
           <p className="text-xs text-slate-400 mt-0.5">
-            Quote all material or a custom range and update L1–L4 mastery live across devices.
+            Tap levels at full speed — changes sync to the cloud when you Pause or Finish.
           </p>
         </div>
 
         {session && (
           <button
-            onClick={() => {
-              setSession(null);
-              window.history.replaceState({}, '', '/');
-              refreshSessions();
-            }}
-            className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-bold text-slate-200 self-start sm:self-auto"
+            type="button"
+            disabled={syncing}
+            onClick={handleExitToSetup}
+            className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-xs font-bold text-slate-200 self-start sm:self-auto"
           >
-            ← Back to Setup
+            {pendingOps.length > 0 || dirtyMeta ? '← Save & Back' : '← Back to Setup'}
           </button>
         )}
       </div>
@@ -1105,9 +1390,37 @@ export default function QuotingSessionPage() {
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
-                {syncing && (
-                  <span className="inline-flex items-center gap-1 text-[11px] text-sky-400">
-                    <RefreshCw className="w-3 h-3 animate-spin" /> Syncing
+                {syncing ? (
+                  <span className="inline-flex items-center gap-1 text-[11px] font-bold text-sky-400">
+                    <RefreshCw className="w-3 h-3 animate-spin" /> Syncing...
+                  </span>
+                ) : pendingOps.length > 0 || dirtyMeta ? (
+                  <div className="inline-flex items-center gap-1.5">
+                    <span className="px-2 py-0.5 rounded-full bg-amber-500/20 border border-amber-500/40 text-amber-300 text-[10px] font-bold">
+                      {pendingOps.length > 0 ? `${pendingOps.length} unsynced` : 'Unsynced changes'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        flushPendingSync(
+                          {},
+                          {
+                            type: 'success',
+                            title: 'Synced to Cloud!',
+                            body: pendingOps.length > 0
+                              ? `Saved ${pendingOps.length} update${pendingOps.length === 1 ? '' : 's'} for ${session.quizzer_name}.`
+                              : 'Session position synced.'
+                          }
+                        )
+                      }
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[10px] font-bold text-sky-300"
+                    >
+                      <RefreshCw className="w-3 h-3" /> Sync Now
+                    </button>
+                  </div>
+                ) : (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/35 text-emerald-300 text-[10px] font-bold">
+                    <Check className="w-3 h-3" /> Synced
                   </span>
                 )}
 
@@ -1123,7 +1436,10 @@ export default function QuotingSessionPage() {
                   <>
                     <button
                       type="button"
-                      onClick={() => syncPatch({ set_levels: !session.set_levels })}
+                      onClick={() => {
+                        setSession((prev) => (prev ? { ...prev, set_levels: !prev.set_levels } : prev));
+                        setDirtyMeta(true);
+                      }}
                       className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-[11px] font-bold transition ${
                         session.set_levels
                           ? 'bg-violet-500/20 border-violet-500/50 text-violet-200'
@@ -1136,15 +1452,20 @@ export default function QuotingSessionPage() {
 
                     {session.status === 'active' ? (
                       <button
+                        type="button"
+                        disabled={syncing}
                         onClick={handlePause}
-                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-[11px]"
+                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 font-extrabold text-[11px]"
                       >
-                        <Pause className="w-3 h-3 fill-current" /> Pause
+                        <Pause className="w-3 h-3 fill-current" />
+                        {pendingOps.length > 0 ? 'Pause & Sync' : 'Pause'}
                       </button>
                     ) : (
                       <button
+                        type="button"
+                        disabled={syncing}
                         onClick={handleResume}
-                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold text-[11px]"
+                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-extrabold text-[11px]"
                       >
                         <Play className="w-3 h-3 fill-current" /> Resume
                       </button>
@@ -1155,9 +1476,10 @@ export default function QuotingSessionPage() {
                       disabled={syncing}
                       onClick={handleFinishSession}
                       className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-white font-extrabold text-[11px]"
-                      title="Finish session and view summary"
+                      title="Finish session, sync all levels, and view summary"
                     >
-                      <CheckCircle2 className="w-3.5 h-3.5" /> Finish
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      {pendingOps.length > 0 ? 'Finish & Sync' : 'Finish'}
                     </button>
                   </>
                 )}
@@ -1474,14 +1796,14 @@ export default function QuotingSessionPage() {
                       type="button"
                       disabled={syncing}
                       onClick={() =>
-                        syncPatch(
+                        flushPendingSync(
                           { status: 'completed' },
-                          { type: 'success', title: 'Quoting Session Completed!', body: 'All progress levels saved.' }
+                          { type: 'success', title: 'Quoting Session Completed & Synced!', body: 'All progress levels saved.' }
                         )
                       }
-                      className="py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-xs font-extrabold text-white flex items-center justify-center gap-1.5"
+                      className="py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-xs font-extrabold text-white flex items-center justify-center gap-1.5"
                     >
-                      <CheckCircle2 className="w-4 h-4" /> Finish Session
+                      <CheckCircle2 className="w-4 h-4" /> Finish &amp; Sync
                     </button>
                   ) : (
                     <button
