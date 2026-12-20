@@ -235,8 +235,17 @@ export default function QuotingSessionPage() {
   const [joinCodeInput, setJoinCodeInput] = useState('');
   const [joiningByCode, setJoiningByCode] = useState(false);
 
-  // Active view UI state
-  const [showVerseText, setShowVerseText] = useState(false);
+  // Active view UI state (always visible for parents/coaches; hidden by default for quizzers)
+  const isQuizzerRole = currentUser.role === 'quizzer';
+  const [showVerseText, setShowVerseText] = useState(!isQuizzerRole);
+  const verseTextVisible = !isQuizzerRole || showVerseText;
+
+  // Automatically re-hide the verse when a quizzer moves to the next card
+  useEffect(() => {
+    if (isQuizzerRole) {
+      setShowVerseText(false);
+    }
+  }, [isQuizzerRole, session?.current_index]);
 
   useEffect(() => {
     if (currentUser.role === 'quizzer') {
@@ -294,7 +303,7 @@ export default function QuotingSessionPage() {
         loaded = await apiFetch(`/api/quoting-sessions/${id}`);
       }
       setSession(loaded);
-      setShowVerseText(!loaded.set_levels);
+      setShowVerseText(!isQuizzerRole);
       setPendingOps([]);
       setDirtyMeta(false);
       // Recover any unsynced local taps if the tab reloaded mid-session
@@ -320,7 +329,7 @@ export default function QuotingSessionPage() {
     } catch (err) {
       addToast({ type: 'error', title: 'Could not open session', body: err.message });
     }
-  }, [currentUser.id, currentUser.name, addToast]);
+  }, [currentUser.id, currentUser.name, isQuizzerRole, addToast]);
 
   useEffect(() => {
     if (resumeSessionId) {
@@ -502,7 +511,7 @@ export default function QuotingSessionPage() {
       setSession(created);
       setPendingOps([]);
       setDirtyMeta(false);
-      setShowVerseText(!created.set_levels);
+      setShowVerseText(!isQuizzerRole);
       refreshSessions();
       window.history.replaceState({}, '', `/parent/quote?resume=${created.id}`);
     } catch (err) {
@@ -524,7 +533,7 @@ export default function QuotingSessionPage() {
       setSession(joined);
       setPendingOps([]);
       setDirtyMeta(false);
-      setShowVerseText(!joined.set_levels);
+      setShowVerseText(!isQuizzerRole);
       setJoinCodeInput('');
       setShowJoinByCode(false);
       refreshSessions();
@@ -1654,25 +1663,27 @@ export default function QuotingSessionPage() {
                     </span>
                   </div>
 
-                  <div className="pt-1">
-                    <button
-                      type="button"
-                      onClick={() => setShowVerseText((v) => !v)}
-                      className="inline-flex items-center gap-1.5 text-xs font-semibold text-indigo-300 hover:text-indigo-200 underline underline-offset-2"
-                    >
-                      {showVerseText ? (
-                        <>
-                          <EyeOff className="w-3.5 h-3.5" /> Hide verse text
-                        </>
-                      ) : (
-                        <>
-                          <Eye className="w-3.5 h-3.5" /> Show the verse (if you&apos;re not using cards)
-                        </>
-                      )}
-                    </button>
-                  </div>
+                  {isQuizzerRole && (
+                    <div className="pt-1">
+                      <button
+                        type="button"
+                        onClick={() => setShowVerseText((v) => !v)}
+                        className="inline-flex items-center gap-1.5 text-xs font-semibold text-indigo-300 hover:text-indigo-200 underline underline-offset-2"
+                      >
+                        {showVerseText ? (
+                          <>
+                            <EyeOff className="w-3.5 h-3.5" /> Hide verse text
+                          </>
+                        ) : (
+                          <>
+                            <Eye className="w-3.5 h-3.5" /> Show the verse (if you&apos;re not using cards)
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  )}
 
-                  {showVerseText && (
+                  {verseTextVisible && (
                     <div className="space-y-2 pt-2 border-t border-slate-800">
                       <p className="text-[11px] text-slate-400">
                         Tap any word where the quizzer stumbled to bookmark the spot live across devices:
