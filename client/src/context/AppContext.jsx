@@ -13,6 +13,7 @@ export function AppProvider({ children }) {
   const [activeTab, setActiveTab] = useState('dashboard');
   const [resumeSessionId, setResumeSessionId] = useState(null);
   const [studyFocusVerseId, setStudyFocusVerseId] = useState(null);
+  const [studyLevelPreset, setStudyLevelPreset] = useState(null); // null | { level: number, quizzerId: number | null }
   const [selectedQuizzerId, setSelectedQuizzerId] = useState(null);
   const [reviewLaunchPreset, setReviewLaunchPreset] = useState(null);
 
@@ -404,13 +405,28 @@ export function AppProvider({ children }) {
     setActiveTab('study');
   }, []);
 
+  const openStudyForLevel = useCallback((level, quizzerId = null) => {
+    if (quizzerId) setSelectedQuizzerId(Number(quizzerId));
+    setStudyLevelPreset({ level: Number(level), quizzerId: quizzerId ? Number(quizzerId) : null });
+    setActiveTab('study');
+  }, []);
+
+  const clearStudyLevelPreset = useCallback(() => {
+    setStudyLevelPreset(null);
+  }, []);
+
   const clearReviewLaunchPreset = useCallback(() => {
     setReviewLaunchPreset(null);
   }, []);
 
-  const launchReviewWithQuoting = useCallback((filter = 'review', quizzerId = null) => {
+  const launchReviewWithQuoting = useCallback((filter = 'review', quizzerId = null, level = 'all') => {
     if (quizzerId) setSelectedQuizzerId(Number(quizzerId));
-    setReviewLaunchPreset({ target: 'quoting', filter, quizzerId: quizzerId ? Number(quizzerId) : null });
+    setReviewLaunchPreset({
+      target: 'quoting',
+      filter,
+      quizzerId: quizzerId ? Number(quizzerId) : null,
+      level: level !== undefined && level !== null ? String(level) : 'all'
+    });
     setActiveTab('quoting');
   }, []);
 
@@ -454,6 +470,9 @@ export function AppProvider({ children }) {
         studyFocusVerseId,
         setStudyFocusVerseId,
         openStudyForVerse,
+        studyLevelPreset,
+        openStudyForLevel,
+        clearStudyLevelPreset,
         reviewLaunchPreset,
         clearReviewLaunchPreset,
         launchReviewWithQuoting,

@@ -15,6 +15,7 @@ export default function ProgressPage() {
     progressVersion,
     versesVersion,
     openStudyForVerse,
+    openStudyForLevel,
     launchReviewWithQuoting,
     launchReviewWithGames,
     addToast
@@ -145,19 +146,31 @@ export default function ProgressPage() {
         </div>
 
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-1">
-          {[1, 2, 3, 4].map((lvl) => (
-            <div key={lvl} className="rounded-xl bg-slate-900/90 border border-slate-800 p-3">
-              <div className={`text-xs font-bold ${MASTERY_META[lvl].color}`}>
-                {MASTERY_META[lvl].label}
-              </div>
-              <div className="text-xl font-extrabold text-white mt-1">
-                {counts[lvl] || 0}{' '}
-                <span className="text-xs font-normal text-slate-500">
-                  ({Math.round(((counts[lvl] || 0) / total) * 100)}%)
-                </span>
-              </div>
-            </div>
-          ))}
+          {[1, 2, 3, 4].map((lvl) => {
+            const count = counts[lvl] || 0;
+            return (
+              <button
+                key={lvl}
+                type="button"
+                disabled={count === 0}
+                onClick={() => openStudyForLevel(lvl, selectedQuizzerId)}
+                className="group rounded-xl bg-slate-900/90 border border-slate-800 hover:border-slate-600 hover:bg-slate-800/80 active:scale-[0.98] disabled:opacity-60 disabled:cursor-not-allowed disabled:hover:border-slate-800 p-3 text-left transition"
+              >
+                <div className={`text-xs font-bold ${MASTERY_META[lvl].color}`}>
+                  {MASTERY_META[lvl].label}
+                </div>
+                <div className="text-xl font-extrabold text-white mt-1">
+                  {count}{' '}
+                  <span className="text-xs font-normal text-slate-500">
+                    ({Math.round((count / total) * 100)}%)
+                  </span>
+                </div>
+                <div className={`text-[10px] font-semibold mt-1.5 transition ${count > 0 ? 'text-slate-500 group-hover:text-indigo-300' : 'text-slate-600'}`}>
+                  {count > 0 ? 'Tap to study →' : '0 verses'}
+                </div>
+              </button>
+            );
+          })}
         </div>
       </div>
 

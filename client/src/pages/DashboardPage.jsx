@@ -43,6 +43,7 @@ export default function DashboardPage() {
     openQuotingSession,
     setActiveTab,
     openStudyForVerse,
+    openStudyForLevel,
     launchReviewWithQuoting,
     launchReviewWithGames,
     linkedQuizzers,
@@ -971,28 +972,35 @@ export default function DashboardPage() {
             canManage={currentUser.role === 'parent'}
           />
 
-          {/* 4-Level Stat Cards */}
+          {/* 4-Level Stat Cards (Clickable — opens Study Hub filtered to that level) */}
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
             {[4, 3, 2, 1].map((lvl) => {
               const meta = MASTERY_META[lvl];
-              const pct = Math.round(((counts[lvl] || 0) / totalV) * 100);
+              const count = counts[lvl] || 0;
+              const pct = Math.round((count / totalV) * 100);
               return (
-                <div
+                <button
                   key={lvl}
-                  className="rounded-2xl bg-[#111827] border border-slate-800 p-4 flex flex-col justify-between"
+                  type="button"
+                  disabled={count === 0}
+                  onClick={() => openStudyForLevel(lvl, defaultQuizzerId)}
+                  className="group rounded-2xl bg-[#111827] border border-slate-800 hover:border-slate-600 hover:bg-slate-900/90 active:scale-[0.98] disabled:opacity-60 disabled:cursor-not-allowed disabled:hover:border-slate-800 disabled:hover:bg-[#111827] p-4 flex flex-col justify-between text-left transition"
                 >
-                  <div className="flex items-center justify-between">
+                  <div className="flex items-center justify-between w-full">
                     <span className={`text-xs font-bold ${meta.color}`}>{meta.short}</span>
                     <span className="text-xs text-slate-500">{pct}%</span>
                   </div>
                   <div className="text-2xl sm:text-3xl font-extrabold text-white mt-2">
-                    {counts[lvl] || 0}
+                    {count}
                     <span className="text-xs font-normal text-slate-500 ml-1">/ {progress.length}</span>
                   </div>
                   <div className="w-full h-1.5 bg-slate-800 rounded-full mt-3 overflow-hidden">
                     <div className={`h-full ${meta.bar}`} style={{ width: `${pct}%` }} />
                   </div>
-                </div>
+                  <div className={`text-[10px] font-semibold mt-2 transition ${count > 0 ? 'text-slate-500 group-hover:text-indigo-300' : 'text-slate-600'}`}>
+                    {count > 0 ? 'Tap to study →' : '0 verses'}
+                  </div>
+                </button>
               );
             })}
           </div>

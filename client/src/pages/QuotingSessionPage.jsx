@@ -343,8 +343,17 @@ export default function QuotingSessionPage() {
       if (reviewLaunchPreset.quizzerId && currentUser.role !== 'quizzer') {
         setSelectedQuizzerId(reviewLaunchPreset.quizzerId);
       }
-      setVerseFilter(reviewLaunchPreset.filter === 'studied' ? 'studied' : 'review');
-      setLevelFilter('all');
+      if (reviewLaunchPreset.filter === 'all') {
+        setVerseFilter('all');
+        setLevelFilter(
+          reviewLaunchPreset.level && ['1', '2', '3', '4'].includes(String(reviewLaunchPreset.level))
+            ? String(reviewLaunchPreset.level)
+            : 'all'
+        );
+      } else {
+        setVerseFilter(reviewLaunchPreset.filter === 'studied' ? 'studied' : 'review');
+        setLevelFilter('all');
+      }
       clearReviewLaunchPreset();
     }
   }, [reviewLaunchPreset, clearReviewLaunchPreset, currentUser.role]);

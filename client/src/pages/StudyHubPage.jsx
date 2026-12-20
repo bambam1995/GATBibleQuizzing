@@ -112,6 +112,10 @@ export default function StudyHubPage() {
     defaultQuizzerId,
     studyFocusVerseId,
     setStudyFocusVerseId,
+    studyLevelPreset,
+    clearStudyLevelPreset,
+    launchReviewWithQuoting,
+    progressVersion,
     versesVersion,
     addToast
   } = useApp();
@@ -163,6 +167,8 @@ export default function StudyHubPage() {
 
   // Reader filters & 1x / 2x / 3x toggles
   const [chapterFilter, setChapterFilter] = useState('all');
+  const [levelFilter, setLevelFilter] = useState('all'); // 'all' | 1 | 2 | 3 | 4
+  const [progressMap, setProgressMap] = useState(() => new Map());
   const [search, setSearch] = useState('');
   const [showVerseNums, setShowVerseNums] = useState(true);
   const [show1x, setShow1x] = useState(true);
@@ -235,6 +241,35 @@ export default function StudyHubPage() {
   // Flashcards quick flip
   const [cardFlipped, setCardFlipped] = useState(false);
 
+  const effectiveQuizzerId =
+    defaultQuizzerId || (currentUser?.role === 'quizzer' ? currentUser.id : null);
+
+  useEffect(() => {
+    if (!effectiveQuizzerId) {
+      setProgressMap(new Map());
+      return;
+    }
+    apiFetch(`/api/progress/${effectiveQuizzerId}`)
+      .then((rows) => {
+        const nextMap = new Map();
+        for (const r of Array.isArray(rows) ? rows : []) {
+          nextMap.set(Number(r.verse_id), Number(r.mastery_level || 1));
+        }
+        setProgressMap(nextMap);
+      })
+      .catch(() => setProgressMap(new Map()));
+  }, [effectiveQuizzerId, progressVersion, versesVersion]);
+
+  useEffect(() => {
+    if (!studyLevelPreset) return;
+    setLevelFilter(Number(studyLevelPreset.level));
+    setChapterFilter('all');
+    setSearch('');
+    setSelectedIdx(0);
+    setSubTab('reader');
+    clearStudyLevelPreset();
+  }, [studyLevelPreset, clearStudyLevelPreset]);
+
   useEffect(() => {
     const divParam = encodeURIComponent(divisionScope);
     Promise.all([
@@ -259,6 +294,7 @@ export default function StudyHubPage() {
           });
           setConcordance(conc);
           setUniqueBeginnings(ub || { totalVerses: v.length, items: [] });
+          setLevelFilter('all');
           setSelectedIdx(idx);
           setSubTab('memorize');
           setStudyFocusVerseId(null);
@@ -312,22 +348,49 @@ export default function StudyHubPage() {
     if (entry) setXrefWord(entry);
   };
 
+  const levelCounts = useMemo(() => {
+    const c = { 1: 0, 2: 0, 3: 0, 4: 0 };
+    for (const v of verses) {
+      const lvl = progressMap.get(v.id) ?? 1;
+      c[lvl] = (c[lvl] || 0) + 1;
+    }
+    return c;
+  }, [verses, progressMap]);
+
+  const studyVerses = useMemo(() => {
+    if (levelFilter === 'all' || progressMap.size === 0) return verses;
+    const target = Number(levelFilter);
+    return verses.filter((v) => (progressMap.get(v.id) ?? 1) === target);
+  }, [verses, levelFilter, progressMap]);
+
+  useEffect(() => {
+    setSelectedIdx((prev) => (prev >= studyVerses.length ? 0 : prev));
+  }, [studyVerses.length, levelFilter]);
+
   const jumpToMemorizeVerseId = (verseId) => {
-    const idx = verses.findIndex((x) => x.id === verseId);
-    if (idx >= 0) {
-      setSelectedIdx(idx);
+    const filteredIdx = studyVerses.findIndex((x) => x.id === verseId);
+    if (filteredIdx >= 0) {
+      setSelectedIdx(filteredIdx);
+      setSubTab('memorize');
+      setXrefWord(null);
+      return;
+    }
+    const allIdx = verses.findIndex((x) => x.id === verseId);
+    if (allIdx >= 0) {
+      setLevelFilter('all');
+      setSelectedIdx(allIdx);
       setSubTab('memorize');
       setXrefWord(null);
     }
   };
 
   const chapters = useMemo(
-    () => [...new Set(verses.map((v) => v.chapter))].sort((a, b) => a - b),
-    [verses]
+    () => [...new Set(studyVerses.map((v) => v.chapter))].sort((a, b) => a - b),
+    [studyVerses]
   );
 
   const filteredVerses = useMemo(() => {
-    return verses.filter((v) => {
+    return studyVerses.filter((v) => {
       if (chapterFilter !== 'all' && v.chapter !== Number(chapterFilter)) return false;
       if (search.trim()) {
         const q = search.toLowerCase();
@@ -335,9 +398,9 @@ export default function StudyHubPage() {
       }
       return true;
     });
-  }, [verses, chapterFilter, search]);
+  }, [studyVerses, chapterFilter, search]);
 
-  const currentVerse = verses[selectedIdx] || verses[0] || null;
+  const currentVerse = studyVerses[selectedIdx] || studyVerses[0] || null;
   const phrases = useMemo(() => splitIntoNaturalPhrases(currentVerse?.text || ''), [currentVerse?.text]);
   const words = useMemo(() => (currentVerse ? currentVerse.text.split(/\s+/) : []), [currentVerse]);
 
@@ -747,6 +810,106 @@ export default function StudyHubPage() {
         </div>
       </div>
 
+      {/* Mastery Level Filter Strip */}
+      {progressMap.size > 0 && (
+        <div className="rounded-2xl bg-[#111827] border border-slate-800 px-4 py-2.5 flex flex-wrap items-center gap-1.5">
+          <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400 mr-1">
+            Level Filter:
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              setLevelFilter('all');
+              setChapterFilter('all');
+              setSelectedIdx(0);
+            }}
+            className={`px-2.5 py-1 rounded-lg text-xs font-bold border transition ${
+              levelFilter === 'all'
+                ? 'bg-sky-500/20 text-sky-200 border-sky-500/50'
+                : 'bg-[#0b0f19] border-slate-800 text-slate-400 hover:text-white'
+            }`}
+          >
+            All ({verses.length})
+          </button>
+          {[4, 3, 2, 1].map((lvl) => {
+            const meta = MASTERY_META[lvl];
+            const active = Number(levelFilter) === lvl;
+            return (
+              <button
+                key={lvl}
+                type="button"
+                onClick={() => {
+                  setLevelFilter(lvl);
+                  setChapterFilter('all');
+                  setSelectedIdx(0);
+                }}
+                className={`px-2.5 py-1 rounded-lg text-xs font-bold border transition ${
+                  active
+                    ? `${meta.bg} ${meta.border} ${meta.color}`
+                    : 'bg-[#0b0f19] border-slate-800 text-slate-400 hover:text-white'
+                }`}
+              >
+                {meta.short} ({levelCounts[lvl] || 0})
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Active Level Focus Banner */}
+      {progressMap.size > 0 && levelFilter !== 'all' && (() => {
+        const meta = MASTERY_META[Number(levelFilter)];
+        const count = studyVerses.length;
+        return (
+          <div className={`rounded-2xl border p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${meta ? `${meta.bg} ${meta.border} ${meta.color}` : 'bg-indigo-500/15 border-indigo-500/40 text-indigo-200'}`}>
+            <div>
+              <div className="text-sm font-extrabold">
+                {meta?.label || `Level ${levelFilter}`} — {count} scripture{count === 1 ? '' : 's'}
+              </div>
+              <div className="text-xs opacity-80 mt-0.5">
+                Showing only verses currently at this level so you can focus study right where it&apos;s needed.
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {count > 0 && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedIdx(0);
+                      setSubTab('memorize');
+                    }}
+                    className="px-3 py-1.5 rounded-xl bg-slate-950/70 hover:bg-slate-950 border border-current/30 text-xs font-bold"
+                  >
+                    Memorize These ({count})
+                  </button>
+                  {effectiveQuizzerId && (
+                    <button
+                      type="button"
+                      onClick={() => launchReviewWithQuoting('all', effectiveQuizzerId, levelFilter)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-extrabold"
+                    >
+                      <Mic className="w-3.5 h-3.5" /> Quote These ({count})
+                    </button>
+                  )}
+                </>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setLevelFilter('all');
+                  setChapterFilter('all');
+                  setSelectedIdx(0);
+                }}
+                className="px-3 py-1.5 rounded-xl bg-slate-900/80 hover:bg-slate-900 border border-slate-700 text-slate-200 text-xs font-bold"
+              >
+                Show All
+              </button>
+            </div>
+          </div>
+        );
+      })()}
+
       {/* TAB 1: VERSE READER & REFERENCE LOOKUP */}
       {subTab === 'reader' && (
         <div className="space-y-4">
@@ -831,12 +994,21 @@ export default function StudyHubPage() {
                   className="rounded-2xl bg-[#111827] border border-slate-800 hover:border-slate-700 p-4 sm:p-5 transition"
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       {showVerseNums && (
                         <span className="px-2.5 py-0.5 rounded-lg bg-indigo-500/20 border border-indigo-500/30 text-indigo-300 text-xs font-extrabold">
                           {v.reference}
                         </span>
                       )}
+                      {progressMap.size > 0 && (() => {
+                        const lvl = progressMap.get(v.id) ?? 1;
+                        const meta = MASTERY_META[lvl];
+                        return meta ? (
+                          <span className={`px-2 py-0.5 rounded-full border text-[10px] font-bold ${meta.bg} ${meta.border} ${meta.color}`}>
+                            L{lvl}
+                          </span>
+                        ) : null;
+                      })()}
                       <span className="text-[11px] text-slate-500">{v.division_tag}</span>
                     </div>
                     <div className="flex items-center gap-2">
@@ -853,7 +1025,7 @@ export default function StudyHubPage() {
                       </button>
                       <button
                         onClick={() => {
-                          const idx = verses.findIndex((x) => x.id === v.id);
+                          const idx = studyVerses.findIndex((x) => x.id === v.id);
                           if (idx >= 0) setSelectedIdx(idx);
                           setSubTab('memorize');
                         }}
@@ -918,6 +1090,24 @@ export default function StudyHubPage() {
         </div>
       )}
 
+      {/* TAB 2 EMPTY STATE WHEN FILTERED LEVEL HAS 0 VERSES */}
+      {subTab === 'memorize' && !currentVerse && levelFilter !== 'all' && (
+        <div className="rounded-2xl bg-[#111827] border border-slate-800 p-8 text-center space-y-3">
+          <div className="text-sm font-bold text-white">No verses currently at Level {levelFilter}</div>
+          <p className="text-xs text-slate-400">Pick another level above or switch back to all verses.</p>
+          <button
+            type="button"
+            onClick={() => {
+              setLevelFilter('all');
+              setSelectedIdx(0);
+            }}
+            className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-xs font-bold text-white"
+          >
+            Show All Verses
+          </button>
+        </div>
+      )}
+
       {/* TAB 2: ALL 5 REQUESTED MEMORIZATION METHODS (+ FLASHCARDS) */}
       {subTab === 'memorize' && currentVerse && (
         <div className="space-y-4">
@@ -948,7 +1138,7 @@ export default function StudyHubPage() {
 
             <div className="flex items-center gap-2 shrink-0">
               <button
-                onClick={() => setSelectedIdx((i) => (i - 1 + verses.length) % verses.length)}
+                onClick={() => setSelectedIdx((i) => (i - 1 + studyVerses.length) % Math.max(1, studyVerses.length))}
                 className="p-2 rounded-lg bg-slate-900 border border-slate-700 text-slate-300 hover:text-white"
               >
                 <ChevronLeft className="w-4 h-4" />
@@ -958,14 +1148,14 @@ export default function StudyHubPage() {
                 onChange={(e) => setSelectedIdx(Number(e.target.value))}
                 className="bg-[#0b0f19] border border-slate-700 rounded-lg px-3 py-1.5 text-xs font-bold text-white"
               >
-                {verses.map((v, i) => (
+                {studyVerses.map((v, i) => (
                   <option key={v.id} value={i}>
                     {v.reference}
                   </option>
                 ))}
               </select>
               <button
-                onClick={() => setSelectedIdx((i) => (i + 1) % verses.length)}
+                onClick={() => setSelectedIdx((i) => (i + 1) % Math.max(1, studyVerses.length))}
                 className="p-2 rounded-lg bg-slate-900 border border-slate-700 text-slate-300 hover:text-white"
               >
                 <ChevronRight className="w-4 h-4" />
@@ -1787,7 +1977,7 @@ export default function StudyHubPage() {
                   <button
                     onClick={() => {
                       recordStudyReview('missed');
-                      setSelectedIdx((i) => (i + 1) % verses.length);
+                      setSelectedIdx((i) => (i + 1) % Math.max(1, studyVerses.length));
                     }}
                     className="py-3 rounded-xl bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/40 text-rose-300 font-extrabold text-sm flex items-center justify-center gap-2"
                   >
@@ -1796,7 +1986,7 @@ export default function StudyHubPage() {
                   <button
                     onClick={() => {
                       recordStudyReview('got_it');
-                      setSelectedIdx((i) => (i + 1) % verses.length);
+                      setSelectedIdx((i) => (i + 1) % Math.max(1, studyVerses.length));
                     }}
                     className="py-3 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/40 text-emerald-300 font-extrabold text-sm flex items-center justify-center gap-2"
                   >
