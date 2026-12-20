@@ -28,12 +28,15 @@ function AppShell() {
     return <LoginScreen />;
   }
 
+  const isCoachRestrictedTab =
+    currentUser.role === 'coach' && (activeTab === 'study' || activeTab === 'games');
+
   return (
     <Layout>
-      {activeTab === 'dashboard' && <DashboardPage />}
+      {(activeTab === 'dashboard' || isCoachRestrictedTab) && <DashboardPage />}
       {activeTab === 'progress' && <ProgressPage />}
-      {activeTab === 'study' && <StudyHubPage />}
-      {activeTab === 'games' && <GamesPage />}
+      {activeTab === 'study' && currentUser.role !== 'coach' && <StudyHubPage />}
+      {activeTab === 'games' && currentUser.role !== 'coach' && <GamesPage />}
       {activeTab === 'questionsets' && <QuestionSetsPage />}
       {activeTab === 'mockquiz' && <MockQuizPage />}
       {activeTab === 'quoting' && <QuotingSessionPage />}

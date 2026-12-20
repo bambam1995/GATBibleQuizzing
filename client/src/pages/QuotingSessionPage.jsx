@@ -1585,7 +1585,7 @@ export default function QuotingSessionPage() {
                   </div>
                 )}
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                <div className={`grid grid-cols-1 ${currentUser.role === 'coach' ? '' : 'sm:grid-cols-2'} gap-3 pt-1`}>
                   <button
                     type="button"
                     onClick={() => {
@@ -1596,13 +1596,15 @@ export default function QuotingSessionPage() {
                   >
                     <TrendingUp className="w-4 h-4 text-emerald-400" /> View Progress Heatmap
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => launchReviewWithGames('review', session.quizzer_id)}
-                    className="py-3 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-xs font-extrabold text-white flex items-center justify-center gap-2"
-                  >
-                    <Gamepad2 className="w-4 h-4" /> Play Review Games
-                  </button>
+                  {currentUser.role !== 'coach' && (
+                    <button
+                      type="button"
+                      onClick={() => launchReviewWithGames('review', session.quizzer_id)}
+                      className="py-3 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-xs font-extrabold text-white flex items-center justify-center gap-2"
+                    >
+                      <Gamepad2 className="w-4 h-4" /> Play Review Games
+                    </button>
+                  )}
                 </div>
 
                 <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-800 text-xs">

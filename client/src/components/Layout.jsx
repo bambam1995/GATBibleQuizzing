@@ -45,9 +45,9 @@ const NAV_GROUPS = [
   {
     title: 'Study & Quizzing',
     items: [
-      { id: 'study', label: 'Study Hub', icon: BookOpen },
+      { id: 'study', label: 'Study Hub', icon: BookOpen, roles: ['quizzer', 'parent'] },
       { id: 'quoting', label: 'Quote & Level', icon: Mic },
-      { id: 'games', label: 'Review Games', icon: Gamepad2 },
+      { id: 'games', label: 'Review Games', icon: Gamepad2, roles: ['quizzer', 'parent'] },
       { id: 'questionsets', label: 'Question Sets', icon: ClipboardList },
       { id: 'mockquiz', label: 'Mock Quiz', icon: Zap }
     ]
@@ -68,6 +68,13 @@ const MOBILE_PRIMARY_TABS = [
   { id: 'dashboard', label: 'Home', icon: LayoutDashboard },
   { id: 'study', label: 'Study', icon: BookOpen },
   { id: 'games', label: 'Games', icon: Gamepad2 },
+  { id: 'channels', label: 'Chat', icon: MessageSquare }
+];
+
+const COACH_MOBILE_PRIMARY_TABS = [
+  { id: 'dashboard', label: 'Home', icon: LayoutDashboard },
+  { id: 'progress', label: 'Progress', icon: TrendingUp },
+  { id: 'quoting', label: 'Quote', icon: Mic },
   { id: 'channels', label: 'Chat', icon: MessageSquare }
 ];
 
@@ -161,9 +168,10 @@ export default function Layout({ children }) {
     items: group.items.filter((item) => !item.roles || item.roles.includes(currentUser.role))
   })).filter((g) => g.items.length > 0);
 
+  const mobilePrimaryTabs = currentUser.role === 'coach' ? COACH_MOBILE_PRIMARY_TABS : MOBILE_PRIMARY_TABS;
   const activeNavMeta = visibleNav.find((n) => n.id === activeTab) || visibleNav[0];
   const activeNavGroup = visibleGroups.find((g) => g.items.some((i) => i.id === activeTab));
-  const isOverflowTabActive = !MOBILE_PRIMARY_TABS.some((t) => t.id === activeTab);
+  const isOverflowTabActive = !mobilePrimaryTabs.some((t) => t.id === activeTab);
 
   const handleSelectTab = (tabId) => {
     setActiveTab(tabId);
@@ -648,7 +656,7 @@ export default function Layout({ children }) {
 
       {/* Mobile Bottom Footer Bar (5 Clean Primary Items + Menu Drawer) */}
       <nav className="md:hidden fixed bottom-0 inset-x-0 bg-[#0f172a]/95 backdrop-blur-md border-t border-slate-800 z-30 grid grid-cols-5 px-1 pt-1.5 pb-[calc(0.375rem+env(safe-area-inset-bottom))]">
-        {MOBILE_PRIMARY_TABS.map((item) => {
+        {mobilePrimaryTabs.map((item) => {
           const Icon = item.icon;
           const active = activeTab === item.id;
           return (

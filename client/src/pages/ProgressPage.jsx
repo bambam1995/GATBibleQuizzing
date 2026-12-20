@@ -148,12 +148,17 @@ export default function ProgressPage() {
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-1">
           {[1, 2, 3, 4].map((lvl) => {
             const count = counts[lvl] || 0;
+            const isCoach = currentUser.role === 'coach';
             return (
               <button
                 key={lvl}
                 type="button"
                 disabled={count === 0}
-                onClick={() => openStudyForLevel(lvl, selectedQuizzerId)}
+                onClick={() =>
+                  isCoach
+                    ? launchReviewWithQuoting('all', selectedQuizzerId, lvl)
+                    : openStudyForLevel(lvl, selectedQuizzerId)
+                }
                 className="group rounded-xl bg-slate-900/90 border border-slate-800 hover:border-slate-600 hover:bg-slate-800/80 active:scale-[0.98] disabled:opacity-60 disabled:cursor-not-allowed disabled:hover:border-slate-800 p-3 text-left transition"
               >
                 <div className={`text-xs font-bold ${MASTERY_META[lvl].color}`}>
@@ -166,7 +171,7 @@ export default function ProgressPage() {
                   </span>
                 </div>
                 <div className={`text-[10px] font-semibold mt-1.5 transition ${count > 0 ? 'text-slate-500 group-hover:text-indigo-300' : 'text-slate-600'}`}>
-                  {count > 0 ? 'Tap to study →' : '0 verses'}
+                  {count > 0 ? (isCoach ? 'Quote this level →' : 'Tap to study →') : '0 verses'}
                 </div>
               </button>
             );
@@ -321,15 +326,17 @@ export default function ProgressPage() {
               <Mic className="w-3.5 h-3.5" />
               {needToReview.length > 0 ? `Quote to Review (${needToReview.length})` : `Quote All Studied (${studiedVerses.length})`}
             </button>
-            <button
-              type="button"
-              disabled={studiedVerses.length === 0}
-              onClick={() => launchReviewWithGames(needToReview.length > 0 ? 'review' : 'studied', selectedQuizzerId)}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-white font-extrabold text-xs"
-            >
-              <Gamepad2 className="w-3.5 h-3.5" />
-              {needToReview.length > 0 ? 'Play Review Games' : 'Play Games on Studied'}
-            </button>
+            {currentUser.role !== 'coach' && (
+              <button
+                type="button"
+                disabled={studiedVerses.length === 0}
+                onClick={() => launchReviewWithGames(needToReview.length > 0 ? 'review' : 'studied', selectedQuizzerId)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-white font-extrabold text-xs"
+              >
+                <Gamepad2 className="w-3.5 h-3.5" />
+                {needToReview.length > 0 ? 'Play Review Games' : 'Play Games on Studied'}
+              </button>
+            )}
           </div>
         </div>
 
@@ -381,12 +388,21 @@ export default function ProgressPage() {
                         <span className="text-[11px] text-slate-500">
                           Streak: {v.correct_streak} • {v.total_correct}✓ / {v.total_errors}✗
                         </span>
-                        <button
-                          onClick={() => openStudyForVerse(v.verse_id)}
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-bold text-slate-200"
-                        >
-                          <BookOpen className="w-3.5 h-3.5" /> Study
-                        </button>
+                        {currentUser.role === 'coach' ? (
+                          <button
+                            onClick={() => setActiveVerse(v)}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-bold text-slate-200"
+                          >
+                            Adjust Level
+                          </button>
+                        ) : (
+                          <button
+                            onClick={() => openStudyForVerse(v.verse_id)}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-bold text-slate-200"
+                          >
+                            <BookOpen className="w-3.5 h-3.5" /> Study
+                          </button>
+                        )}
                       </div>
                     </div>
                   );
@@ -484,12 +500,21 @@ export default function ProgressPage() {
                               <span className="text-[11px] text-slate-500">
                                 Correct: {v.total_correct} • Errors: {v.total_errors}
                               </span>
-                              <button
-                                onClick={() => openStudyForVerse(v.verse_id)}
-                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-bold text-white"
-                              >
-                                <BookOpen className="w-3.5 h-3.5" /> Study Verse
-                              </button>
+                              {currentUser.role === 'coach' ? (
+                                <button
+                                  onClick={() => setActiveVerse(v)}
+                                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-bold text-white"
+                                >
+                                  Adjust Level
+                                </button>
+                              ) : (
+                                <button
+                                  onClick={() => openStudyForVerse(v.verse_id)}
+                                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-bold text-white"
+                                >
+                                  <BookOpen className="w-3.5 h-3.5" /> Study Verse
+                                </button>
+                              )}
                             </div>
                           </div>
                         );
@@ -551,16 +576,25 @@ export default function ProgressPage() {
             </div>
 
             <div className="flex justify-end gap-2 pt-2">
-              <button
-                onClick={() => {
-                  const id = activeVerse.verse_id;
-                  setActiveVerse(null);
-                  openStudyForVerse(id);
-                }}
-                className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-xs font-bold text-white"
-              >
-                Open in Study Hub
-              </button>
+              {currentUser.role === 'coach' ? (
+                <button
+                  onClick={() => setActiveVerse(null)}
+                  className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-bold text-slate-200"
+                >
+                  Close
+                </button>
+              ) : (
+                <button
+                  onClick={() => {
+                    const id = activeVerse.verse_id;
+                    setActiveVerse(null);
+                    openStudyForVerse(id);
+                  }}
+                  className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-xs font-bold text-white"
+                >
+                  Open in Study Hub
+                </button>
+              )}
             </div>
           </div>
         </div>

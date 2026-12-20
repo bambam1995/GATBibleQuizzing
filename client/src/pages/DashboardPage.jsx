@@ -68,6 +68,13 @@ export default function DashboardPage() {
   const [showNeedsAttention, setShowNeedsAttention] = useState(false);
   const [showCoachGoals, setShowCoachGoals] = useState(false);
 
+  // Coach Dashboard focus & collapsible admin dropdowns (all collapsed by default)
+  const [matrixDivFilter, setMatrixDivFilter] = useState('All');
+  const [showTeamSetup, setShowTeamSetup] = useState(false);
+  const [showTeamAccounts, setShowTeamAccounts] = useState(false);
+  const [showWeeklyGoalsPanel, setShowWeeklyGoalsPanel] = useState(false);
+  const [showRulePresetsPanel, setShowRulePresetsPanel] = useState(false);
+
   // Coach Team Setup State
   const [teamNameDraft, setTeamNameDraft] = useState(currentUser.team?.name || '');
   const [teamDivsDraft, setTeamDivsDraft] = useState(activeDivisions);
@@ -379,15 +386,17 @@ export default function DashboardPage() {
               onClick={() => openQuotingSession(visibleSessions[0]?.id || null)}
               className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-xs font-bold text-amber-300"
             >
-              <Mic className="w-4 h-4" /> Synced Quoting
+              <Mic className="w-4 h-4" /> Quote &amp; Level
             </button>
           )}
-          <button
-            onClick={() => setActiveTab('games')}
-            className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-sky-600/20 hover:bg-sky-600/30 border border-sky-500/40 text-xs font-bold text-sky-300"
-          >
-            <Gamepad2 className="w-4 h-4" /> Review Games
-          </button>
+          {currentUser.role !== 'coach' && (
+            <button
+              onClick={() => setActiveTab('games')}
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-sky-600/20 hover:bg-sky-600/30 border border-sky-500/40 text-xs font-bold text-sky-300"
+            >
+              <Gamepad2 className="w-4 h-4" /> Review Games
+            </button>
+          )}
           <button
             onClick={() => setActiveTab('mockquiz')}
             className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/40 text-xs font-bold text-emerald-300"
@@ -525,69 +534,158 @@ export default function DashboardPage() {
         </div>
       )}
 
-      {/* COACH VIEW: Team Setup/Codes + Matrix + Weekly Goals + Division Presets */}
-      {currentUser.role === 'coach' && teamMatrix && (
-        <>
-          {/* Church Team Setup, Active Divisions & Invite Codes */}
-          <div className="rounded-2xl bg-[#111827] border border-slate-800 p-5 grid grid-cols-1 lg:grid-cols-2 gap-6">
-            <form onSubmit={handleSaveTeamSettings} className="space-y-3">
-              <div className="flex items-center gap-2">
-                <Building2 className="w-4 h-4 text-indigo-400" />
-                <h3 className="text-base font-bold text-white">Church Team & Active Sub-Divisions</h3>
-              </div>
-              <input
-                type="text"
-                value={teamNameDraft}
-                onChange={(e) => setTeamNameDraft(e.target.value)}
-                placeholder="Church / Team Name"
-                className="w-full bg-[#0b0f19] border border-slate-700 rounded-xl px-3 py-2 text-sm font-semibold text-white"
-              />
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                {ALL_DIVISIONS.map((div) => {
-                  const active = teamDivsDraft.includes(div);
-                  return (
-                    <button
-                      key={div}
-                      type="button"
-                      onClick={() =>
-                        setTeamDivsDraft((prev) =>
-                          prev.includes(div) ? prev.filter((d) => d !== div) : [...prev, div]
-                        )
-                      }
-                      className={`py-2 px-2.5 rounded-xl text-xs font-bold border transition ${
-                        active
-                          ? 'bg-indigo-600/25 border-indigo-400 text-indigo-200'
-                          : 'bg-slate-900 border-slate-800 text-slate-500 hover:text-slate-300'
-                      }`}
-                    >
-                      {active ? '✓ ' : ''}{div}
-                    </button>
-                  );
-                })}
-              </div>
-              <button
-                type="submit"
-                disabled={savingTeam}
-                className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-xs font-bold text-white"
-              >
-                {savingTeam ? 'Saving...' : 'Save Team & Divisions'}
-              </button>
-            </form>
+      {/* COACH VIEW: Progress Matrix First + Collapsed Admin Dropdowns */}
+      {currentUser.role === 'coach' && teamMatrix && (() => {
+        const filteredMatrixQuizzers =
+          matrixDivFilter === 'All'
+            ? teamMatrix.quizzers
+            : teamMatrix.quizzers.filter((q) => q.division === matrixDivFilter);
+        const availableMatrixDivs = Array.from(
+          new Set(teamMatrix.quizzers.map((q) => q.division).filter(Boolean))
+        );
 
-            <div className="space-y-3">
-              <div className="text-sm font-bold text-white flex items-center gap-2">
-                <KeyRound className="w-4 h-4 text-amber-400" /> Shareable Team Onboarding Codes
-              </div>
-              <p className="text-xs text-slate-400">
-                Give the <strong>Team Join Code</strong> to quizzers and parents, or the <strong>Coach Code</strong> to assistant coaches.
-              </p>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div className="rounded-xl bg-slate-900/90 border border-slate-800 p-3 space-y-2">
-                  <div className="text-[11px] font-bold uppercase text-emerald-400">Team Join Code</div>
-                  <div className="text-lg font-black font-mono text-white tracking-wider">
-                    {currentUser.team?.join_code}
+        return (
+          <>
+            {/* 1. Primary Focus: Team Mastery Progress Matrix */}
+            <div className="rounded-2xl bg-[#111827] border border-slate-800 p-5 space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <h3 className="text-base font-bold text-white">Quizzer Progress Overview</h3>
+                  <p className="text-xs text-slate-400">
+                    Levels 1–4 breakdown across {teamMatrix.totalVerses} season verses — tap <strong className="text-amber-300">Quote &amp; Level</strong> to level any quizzer right away.
+                  </p>
+                </div>
+
+                {availableMatrixDivs.length > 1 && (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {['All', ...availableMatrixDivs].map((div) => (
+                      <button
+                        key={div}
+                        type="button"
+                        onClick={() => setMatrixDivFilter(div)}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition ${
+                          matrixDivFilter === div
+                            ? 'bg-indigo-600/25 border-indigo-500/50 text-indigo-200'
+                            : 'bg-[#0b0f19] border-slate-800 text-slate-400 hover:text-white'
+                        }`}
+                      >
+                        {div === 'All' ? `All (${teamMatrix.quizzers.length})` : div}
+                      </button>
+                    ))}
                   </div>
-                  <div className="flex gap-2">
+                )}
+              </div>
+
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="border-b border-slate-800 text-[11px] uppercase tracking-wider text-slate-400">
+                      <th className="py-2.5 pr-4">Quizzer</th>
+                      <th className="py-2.5 px-3">Division</th>
+                      <th className="py-2.5 px-2.5 text-rose-400">L1</th>
+                      <th className="py-2.5 px-2.5 text-amber-400">L2</th>
+                      <th className="py-2.5 px-2.5 text-sky-400">L3</th>
+                      <th className="py-2.5 px-2.5 text-emerald-400">L4</th>
+                      <th className="py-2.5 px-3 text-right">Readiness</th>
+                      <th className="py-2.5 pl-3 text-right">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-800/70 text-sm">
+                    {filteredMatrixQuizzers.length === 0 ? (
+                      <tr>
+                        <td colSpan={8} className="py-6 text-center text-xs text-slate-500">
+                          No quizzers in this division yet.
+                        </td>
+                      </tr>
+                    ) : (
+                      filteredMatrixQuizzers.map((q) => (
+                        <tr key={q.id} className="hover:bg-slate-800/40">
+                          <td className="py-3 pr-4 font-semibold text-white">
+                            <div className="flex items-center gap-2.5">
+                              <span
+                                className="w-7 h-7 rounded-full flex items-center justify-center text-[11px] font-bold text-white shrink-0"
+                                style={{ backgroundColor: q.avatar_color }}
+                              >
+                                {q.name.slice(0, 2).toUpperCase()}
+                              </span>
+                              <span className="whitespace-nowrap">{q.name}</span>
+                            </div>
+                          </td>
+                          <td className="py-3 px-3 text-xs text-slate-400 whitespace-nowrap">{q.division}</td>
+                          <td className="py-3 px-2.5 font-bold text-rose-300">{q.counts[1]}</td>
+                          <td className="py-3 px-2.5 font-bold text-amber-300">{q.counts[2]}</td>
+                          <td className="py-3 px-2.5 font-bold text-sky-300">{q.counts[3]}</td>
+                          <td className="py-3 px-2.5 font-bold text-emerald-300">{q.counts[4]}</td>
+                          <td className="py-3 px-3 text-right">
+                            <div className="inline-flex items-center gap-2">
+                              <div className="w-16 sm:w-20 h-2 rounded-full bg-slate-800 overflow-hidden">
+                                <div
+                                  className="h-full bg-emerald-500 rounded-full"
+                                  style={{ width: `${q.readinessPct}%` }}
+                                />
+                              </div>
+                              <span className="text-xs font-bold text-white w-9">{q.readinessPct}%</span>
+                            </div>
+                          </td>
+                          <td className="py-3 pl-3 text-right">
+                            <div className="inline-flex items-center justify-end gap-1.5 whitespace-nowrap">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setSelectedQuizzerId(q.id);
+                                  setActiveTab('quoting');
+                                }}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-extrabold"
+                              >
+                                <Mic className="w-3 h-3" /> Quote &amp; Level
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setSelectedQuizzerId(q.id);
+                                  setActiveTab('progress');
+                                }}
+                                className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-bold"
+                              >
+                                Progress
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setCoachPlanQuizzer(q)}
+                                className="px-2.5 py-1.5 rounded-lg bg-indigo-600/20 hover:bg-indigo-600/30 border border-indigo-500/40 text-indigo-300 text-xs font-bold"
+                              >
+                                Plan
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            {/* 2. Collapsible Coach Admin Dropdowns */}
+            <div className="space-y-3">
+              {/* Team Setup & Join Codes */}
+              <div className="rounded-2xl bg-[#111827] border border-slate-800 overflow-hidden">
+                <div className="px-5 py-3.5 flex flex-wrap items-center justify-between gap-2 hover:bg-slate-900/50 transition">
+                  <button
+                    type="button"
+                    onClick={() => setShowTeamSetup((v) => !v)}
+                    className="flex items-center gap-2.5 text-left flex-1 min-w-[200px]"
+                  >
+                    <ChevronDown
+                      className={`w-4 h-4 text-slate-400 transition-transform ${showTeamSetup ? 'rotate-180' : ''}`}
+                    />
+                    <Building2 className="w-4 h-4 text-indigo-400" />
+                    <span className="text-sm font-bold text-white">Team Setup &amp; Join Codes</span>
+                  </button>
+                  <div className="flex items-center gap-2">
+                    <span className="px-2.5 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/35 text-emerald-300 text-[11px] font-mono font-bold">
+                      Join: {currentUser.team?.join_code}
+                    </span>
                     <button
                       type="button"
                       onClick={() => handleCopyCode(currentUser.team?.join_code, 'Team Join Code')}
@@ -595,374 +693,410 @@ export default function DashboardPage() {
                     >
                       <Copy className="w-3 h-3" /> Copy
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => handleRotateCode(true, false)}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-[11px] font-bold text-slate-400 hover:text-white"
-                    >
-                      <RefreshCw className="w-3 h-3" /> Rotate
-                    </button>
                   </div>
                 </div>
 
-                <div className="rounded-xl bg-slate-900/90 border border-slate-800 p-3 space-y-2">
-                  <div className="text-[11px] font-bold uppercase text-indigo-400">Coach Invite Code</div>
-                  <div className="text-lg font-black font-mono text-white tracking-wider">
-                    {currentUser.team?.coach_code}
-                  </div>
-                  <div className="flex gap-2">
-                    <button
-                      type="button"
-                      onClick={() => handleCopyCode(currentUser.team?.coach_code, 'Coach Invite Code')}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-[11px] font-bold text-slate-200"
-                    >
-                      <Copy className="w-3 h-3" /> Copy
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleRotateCode(false, true)}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-[11px] font-bold text-slate-400 hover:text-white"
-                    >
-                      <RefreshCw className="w-3 h-3" /> Rotate
-                    </button>
-                  </div>
-                </div>
-              </div>
-            </div>
-          </div>
+                {showTeamSetup && (
+                  <div className="p-5 pt-2 border-t border-slate-800 grid grid-cols-1 lg:grid-cols-2 gap-6">
+                    <form onSubmit={handleSaveTeamSettings} className="space-y-3">
+                      <div className="text-xs font-bold text-slate-300 uppercase tracking-wider">
+                        Church Team &amp; Active Sub-Divisions
+                      </div>
+                      <input
+                        type="text"
+                        value={teamNameDraft}
+                        onChange={(e) => setTeamNameDraft(e.target.value)}
+                        placeholder="Church / Team Name"
+                        className="w-full bg-[#0b0f19] border border-slate-700 rounded-xl px-3 py-2 text-sm font-semibold text-white"
+                      />
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                        {ALL_DIVISIONS.map((div) => {
+                          const active = teamDivsDraft.includes(div);
+                          return (
+                            <button
+                              key={div}
+                              type="button"
+                              onClick={() =>
+                                setTeamDivsDraft((prev) =>
+                                  prev.includes(div) ? prev.filter((d) => d !== div) : [...prev, div]
+                                )
+                              }
+                              className={`py-2 px-2.5 rounded-xl text-xs font-bold border transition ${
+                                active
+                                  ? 'bg-indigo-600/25 border-indigo-400 text-indigo-200'
+                                  : 'bg-slate-900 border-slate-800 text-slate-500 hover:text-slate-300'
+                              }`}
+                            >
+                              {active ? '✓ ' : ''}{div}
+                            </button>
+                          );
+                        })}
+                      </div>
+                      <button
+                        type="submit"
+                        disabled={savingTeam}
+                        className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-xs font-bold text-white"
+                      >
+                        {savingTeam ? 'Saving...' : 'Save Team & Divisions'}
+                      </button>
+                    </form>
 
-          <div className="rounded-2xl bg-[#111827] border border-slate-800 p-5">
-            <div className="flex items-center justify-between mb-4">
-              <div>
-                <h3 className="text-base font-bold text-white">Team Mastery Progress Matrix</h3>
-                <p className="text-xs text-slate-400">
-                  Real-time Levels 1–4 breakdown across all {teamMatrix.totalVerses} season verses.
-                </p>
-              </div>
-              <button
-                onClick={() => setActiveTab('progress')}
-                className="text-xs font-semibold text-indigo-400 hover:text-indigo-300"
-              >
-                Full Heatmap →
-              </button>
-            </div>
-
-            <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse">
-                <thead>
-                  <tr className="border-b border-slate-800 text-[11px] uppercase tracking-wider text-slate-400">
-                    <th className="py-2.5 pr-4">Quizzer</th>
-                    <th className="py-2.5 px-3">Division</th>
-                    <th className="py-2.5 px-3 text-rose-400">L1 Exposed</th>
-                    <th className="py-2.5 px-3 text-amber-400">L2 Familiar</th>
-                    <th className="py-2.5 px-3 text-sky-400">L3 Recitable</th>
-                    <th className="py-2.5 px-3 text-emerald-400">L4 Quiz-Ready</th>
-                    <th className="py-2.5 px-3 text-right">Readiness</th>
-                    <th className="py-2.5 pl-3 text-right">Plan</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-800/70 text-sm">
-                  {teamMatrix.quizzers.map((q) => (
-                    <tr key={q.id} className="hover:bg-slate-800/40">
-                      <td className="py-3 pr-4 font-semibold text-white flex items-center gap-2.5">
-                        <span
-                          className="w-7 h-7 rounded-full flex items-center justify-center text-[11px] font-bold text-white"
-                          style={{ backgroundColor: q.avatar_color }}
-                        >
-                          {q.name.slice(0, 2).toUpperCase()}
-                        </span>
-                        {q.name}
-                      </td>
-                      <td className="py-3 px-3 text-xs text-slate-400">{q.division}</td>
-                      <td className="py-3 px-3 font-bold text-rose-300">{q.counts[1]}</td>
-                      <td className="py-3 px-3 font-bold text-amber-300">{q.counts[2]}</td>
-                      <td className="py-3 px-3 font-bold text-sky-300">{q.counts[3]}</td>
-                      <td className="py-3 px-3 font-bold text-emerald-300">{q.counts[4]}</td>
-                      <td className="py-3 px-3 text-right">
-                        <div className="inline-flex items-center gap-2">
-                          <div className="w-20 h-2 rounded-full bg-slate-800 overflow-hidden">
-                            <div
-                              className="h-full bg-emerald-500 rounded-full"
-                              style={{ width: `${q.readinessPct}%` }}
-                            />
+                    <div className="space-y-3">
+                      <div className="text-xs font-bold text-slate-300 uppercase tracking-wider flex items-center gap-1.5">
+                        <KeyRound className="w-3.5 h-3.5 text-amber-400" /> Shareable Team Onboarding Codes
+                      </div>
+                      <p className="text-xs text-slate-400">
+                        Give the <strong>Team Join Code</strong> to quizzers and parents, or the <strong>Coach Code</strong> to assistant coaches.
+                      </p>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div className="rounded-xl bg-slate-900/90 border border-slate-800 p-3 space-y-2">
+                          <div className="text-[11px] font-bold uppercase text-emerald-400">Team Join Code</div>
+                          <div className="text-lg font-black font-mono text-white tracking-wider">
+                            {currentUser.team?.join_code}
                           </div>
-                          <span className="text-xs font-bold text-white w-9">{q.readinessPct}%</span>
+                          <div className="flex gap-2">
+                            <button
+                              type="button"
+                              onClick={() => handleCopyCode(currentUser.team?.join_code, 'Team Join Code')}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-[11px] font-bold text-slate-200"
+                            >
+                              <Copy className="w-3 h-3" /> Copy
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleRotateCode(true, false)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-[11px] font-bold text-slate-400 hover:text-white"
+                            >
+                              <RefreshCw className="w-3 h-3" /> Rotate
+                            </button>
+                          </div>
                         </div>
-                      </td>
-                      <td className="py-3 pl-3 text-right">
-                        <button
-                          onClick={() => setCoachPlanQuizzer(q)}
-                          className="px-2.5 py-1 rounded-lg bg-indigo-600/20 hover:bg-indigo-600/30 border border-indigo-500/40 text-indigo-300 text-xs font-bold"
-                        >
-                          Daily Plan
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </div>
 
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-            {/* Weekly Goals Manager */}
-            <div className="rounded-2xl bg-[#111827] border border-slate-800 p-5 space-y-4">
-              <div className="flex items-center gap-2">
-                <Target className="w-4 h-4 text-emerald-400" />
-                <h3 className="text-base font-bold text-white">Weekly Study Goals</h3>
-              </div>
-
-              <div className="space-y-2.5">
-                {goals.map((g) => (
-                  <div
-                    key={g.id}
-                    className="flex items-center justify-between p-3 rounded-xl bg-slate-900/90 border border-slate-800"
-                  >
-                    <div>
-                      <div className="text-sm font-bold text-white">{g.title}</div>
-                      <div className="text-xs text-slate-400">
-                        {g.verse_range} • Target Level {g.target_level} • Due {g.due_date}
+                        <div className="rounded-xl bg-slate-900/90 border border-slate-800 p-3 space-y-2">
+                          <div className="text-[11px] font-bold uppercase text-indigo-400">Coach Invite Code</div>
+                          <div className="text-lg font-black font-mono text-white tracking-wider">
+                            {currentUser.team?.coach_code}
+                          </div>
+                          <div className="flex gap-2">
+                            <button
+                              type="button"
+                              onClick={() => handleCopyCode(currentUser.team?.coach_code, 'Coach Invite Code')}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-[11px] font-bold text-slate-200"
+                            >
+                              <Copy className="w-3 h-3" /> Copy
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleRotateCode(false, true)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-[11px] font-bold text-slate-400 hover:text-white"
+                            >
+                              <RefreshCw className="w-3 h-3" /> Rotate
+                            </button>
+                          </div>
+                        </div>
                       </div>
                     </div>
-                    <button
-                      onClick={() => handleDeleteGoal(g.id)}
-                      className="p-1.5 text-slate-500 hover:text-rose-400"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
                   </div>
-                ))}
-              </div>
-
-              <form onSubmit={handleAddGoal} className="pt-2 border-t border-slate-800 space-y-2.5">
-                <div className="text-xs font-semibold text-slate-400">Assign New Goal</div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                  <input
-                    type="text"
-                    placeholder="Goal title (e.g., Acts Ch. 3)"
-                    value={newGoal.title}
-                    onChange={(e) => setNewGoal({ ...newGoal, title: e.target.value })}
-                    className="bg-[#0b0f19] border border-slate-700 rounded-lg px-3 py-2 text-xs text-white"
-                    required
-                  />
-                  <input
-                    type="text"
-                    placeholder="Verses (e.g., Acts 3:1–19)"
-                    value={newGoal.verse_range}
-                    onChange={(e) => setNewGoal({ ...newGoal, verse_range: e.target.value })}
-                    className="bg-[#0b0f19] border border-slate-700 rounded-lg px-3 py-2 text-xs text-white"
-                    required
-                  />
-                </div>
-                <div className="flex gap-2">
-                  <select
-                    value={newGoal.target_level}
-                    onChange={(e) => setNewGoal({ ...newGoal, target_level: Number(e.target.value) })}
-                    className="bg-[#0b0f19] border border-slate-700 rounded-lg px-3 py-2 text-xs text-white"
-                  >
-                    <option value={2}>Target Level 2</option>
-                    <option value={3}>Target Level 3</option>
-                    <option value={4}>Target Level 4</option>
-                  </select>
-                  <input
-                    type="date"
-                    value={newGoal.due_date}
-                    onChange={(e) => setNewGoal({ ...newGoal, due_date: e.target.value })}
-                    className="bg-[#0b0f19] border border-slate-700 rounded-lg px-3 py-2 text-xs text-white flex-1"
-                  />
-                  <button
-                    type="submit"
-                    className="inline-flex items-center gap-1 px-3.5 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-bold text-white"
-                  >
-                    <Plus className="w-3.5 h-3.5" /> Assign
-                  </button>
-                </div>
-              </form>
-            </div>
-
-            {/* Official UPCI Quiz Rule Presets Manager (Junior & Senior) */}
-            <div className="rounded-2xl bg-[#111827] border border-slate-800 p-5 space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <Sliders className="w-4 h-4 text-sky-400" />
-                  <h3 className="text-base font-bold text-white">UPCI Quiz Rule Presets (Junior & Senior)</h3>
-                </div>
-                <span className="text-[11px] text-slate-400">
-                  Junior Div (Beginner / Junior) • Senior Div (Intermediate / Experienced)
-                </span>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                {presets.map((p) => (
-                  <div key={p.id} className="rounded-xl bg-slate-900/90 border border-slate-800 p-3.5 space-y-2">
-                    <div className="flex items-center justify-between">
-                      <span className="font-bold text-sm text-white">{p.name}</span>
-                      <button
-                        onClick={() => setEditingPreset({ ...p })}
-                        className="text-xs text-indigo-400 hover:text-indigo-300 font-semibold"
-                      >
-                        Edit
-                      </button>
-                    </div>
-                    <div className="text-[11px] text-slate-400 space-y-0.5">
-                      <div>{p.question_count} Questions • 10/20/30pt tiers (+{p.points_correct} / {p.points_error})</div>
-                      <div>Error Penalty @{p.team_error_threshold} • Foul ({p.foul_penalty}) @{p.foul_threshold}</div>
-                      <div>Quiz-Out: {p.quiz_out_correct} • Error-Out: {p.error_out_errors} • TO: {p.timeouts_per_team}×{p.timeout_duration_sec}s</div>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-          </div>
-
-          {/* Team Accounts & Passwords Manager (Coach Only) */}
-          <div className="rounded-2xl bg-[#111827] border border-slate-800 p-5 space-y-4">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <Users className="w-4 h-4 text-indigo-400" />
-                <h3 className="text-base font-bold text-white">Team Accounts & Passwords</h3>
-              </div>
-              <span className="text-xs text-slate-400">{users.length} accounts</span>
-            </div>
-
-            <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse text-xs">
-                <thead>
-                  <tr className="border-b border-slate-800 text-[11px] uppercase tracking-wider text-slate-400">
-                    <th className="py-2 pr-3">Name</th>
-                    <th className="py-2 px-3">Username</th>
-                    <th className="py-2 px-3">Role</th>
-                    <th className="py-2 px-3">Division / Linked</th>
-                    <th className="py-2 pl-3 text-right">Actions</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-800/70">
-                  {users.map((u) => (
-                    <tr key={u.id} className="hover:bg-slate-800/40">
-                      <td className="py-2.5 pr-3 font-bold text-white">{u.name}</td>
-                      <td className="py-2.5 px-3 font-mono text-slate-300">@{u.username}</td>
-                      <td className="py-2.5 px-3 capitalize text-slate-300">{u.role}</td>
-                      <td className="py-2.5 px-3 text-slate-400">
-                        {u.role === 'parent' ? `Parent of ${u.linked_quizzer_name || '—'}` : u.division}
-                      </td>
-                      <td className="py-2.5 pl-3 text-right space-x-2">
-                        <button
-                          onClick={() => {
-                            setResetPwUser(u);
-                            setResetPwValue('');
-                          }}
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold"
-                        >
-                          <KeyRound className="w-3 h-3" /> Reset PW
-                        </button>
-                        {u.id !== currentUser.id && (
-                          <button
-                            onClick={() => handleDeleteUser(u)}
-                            className="p-1.5 rounded-lg bg-slate-800 hover:bg-rose-500/20 text-slate-400 hover:text-rose-400"
-                            title="Delete user"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        )}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-
-            <form onSubmit={handleCreateUser} className="pt-3 border-t border-slate-800 space-y-3 text-xs">
-              <div className="grid grid-cols-1 sm:grid-cols-5 gap-2">
-                <input
-                  type="text"
-                  placeholder="Full Name"
-                  value={newUserForm.name}
-                  onChange={(e) => setNewUserForm({ ...newUserForm, name: e.target.value })}
-                  className="bg-[#0b0f19] border border-slate-700 rounded-lg px-3 py-2 text-white"
-                  required
-                />
-                <input
-                  type="text"
-                  placeholder="Username"
-                  value={newUserForm.username}
-                  onChange={(e) => setNewUserForm({ ...newUserForm, username: e.target.value })}
-                  className="bg-[#0b0f19] border border-slate-700 rounded-lg px-3 py-2 text-white"
-                  required
-                />
-                <input
-                  type="password"
-                  placeholder="Password (min 4)"
-                  value={newUserForm.password}
-                  onChange={(e) => setNewUserForm({ ...newUserForm, password: e.target.value })}
-                  className="bg-[#0b0f19] border border-slate-700 rounded-lg px-3 py-2 text-white"
-                  required
-                />
-                <select
-                  value={newUserForm.role}
-                  onChange={(e) => setNewUserForm({ ...newUserForm, role: e.target.value })}
-                  className="bg-[#0b0f19] border border-slate-700 rounded-lg px-3 py-2 text-white"
-                >
-                  <option value="quizzer">Quizzer</option>
-                  <option value="parent">Parent</option>
-                  <option value="coach">Coach</option>
-                </select>
-                {newUserForm.role !== 'parent' ? (
-                  <select
-                    value={newUserForm.division}
-                    onChange={(e) => setNewUserForm({ ...newUserForm, division: e.target.value })}
-                    className="bg-[#0b0f19] border border-slate-700 rounded-lg px-3 py-2 text-white"
-                  >
-                    {activeDivisions.map((d) => (
-                      <option key={d} value={d}>{d}</option>
-                    ))}
-                  </select>
-                ) : (
-                  <button
-                    type="submit"
-                    className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold"
-                  >
-                    <UserPlus className="w-3.5 h-3.5" /> Add Parent
-                  </button>
                 )}
               </div>
 
-              {newUserForm.role === 'parent' ? (
-                <div className="flex flex-wrap items-center gap-2 bg-[#0b0f19] border border-slate-800 rounded-xl p-2.5">
-                  <span className="text-slate-400 font-semibold mr-1">Link Quizzers:</span>
-                  {users.filter((x) => x.role === 'quizzer').map((q) => {
-                    const checked = newUserForm.linked_quizzer_ids.includes(q.id);
-                    return (
-                      <label key={q.id} className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-700 cursor-pointer text-white">
-                        <input
-                          type="checkbox"
-                          checked={checked}
-                          onChange={() =>
-                            setNewUserForm((prev) => ({
-                              ...prev,
-                              linked_quizzer_ids: checked
-                                ? prev.linked_quizzer_ids.filter((id) => id !== q.id)
-                                : [...prev.linked_quizzer_ids, q.id]
-                            }))
-                          }
-                          className="rounded border-slate-600 text-indigo-500 bg-slate-900"
-                        />
-                        {q.name}
-                      </label>
-                    );
-                  })}
-                </div>
-              ) : (
+              {/* Team Accounts & Passwords */}
+              <div className="rounded-2xl bg-[#111827] border border-slate-800 overflow-hidden">
                 <button
-                  type="submit"
-                  className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold"
+                  type="button"
+                  onClick={() => setShowTeamAccounts((v) => !v)}
+                  className="w-full px-5 py-3.5 flex items-center justify-between gap-2 hover:bg-slate-900/50 transition text-left"
                 >
-                  <UserPlus className="w-3.5 h-3.5" /> Add User
+                  <div className="flex items-center gap-2.5">
+                    <ChevronDown
+                      className={`w-4 h-4 text-slate-400 transition-transform ${showTeamAccounts ? 'rotate-180' : ''}`}
+                    />
+                    <Users className="w-4 h-4 text-indigo-400" />
+                    <span className="text-sm font-bold text-white">Team Accounts &amp; Passwords</span>
+                  </div>
+                  <span className="px-2.5 py-0.5 rounded-full bg-slate-800 border border-slate-700 text-slate-300 text-[11px] font-bold">
+                    {users.length} accounts
+                  </span>
                 </button>
-              )}
-            </form>
-          </div>
-        </>
-      )}
+
+                {showTeamAccounts && (
+                  <div className="p-5 pt-2 border-t border-slate-800 space-y-4">
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left border-collapse text-xs">
+                        <thead>
+                          <tr className="border-b border-slate-800 text-[11px] uppercase tracking-wider text-slate-400">
+                            <th className="py-2 pr-3">Name</th>
+                            <th className="py-2 px-3">Username</th>
+                            <th className="py-2 px-3">Role</th>
+                            <th className="py-2 px-3">Division / Linked</th>
+                            <th className="py-2 pl-3 text-right">Actions</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-800/70">
+                          {users.map((u) => (
+                            <tr key={u.id} className="hover:bg-slate-800/40">
+                              <td className="py-2.5 pr-3 font-bold text-white">{u.name}</td>
+                              <td className="py-2.5 px-3 font-mono text-slate-300">@{u.username}</td>
+                              <td className="py-2.5 px-3 capitalize text-slate-300">{u.role}</td>
+                              <td className="py-2.5 px-3 text-slate-400">
+                                {u.role === 'parent' ? `Parent of ${u.linked_quizzer_name || '—'}` : u.division}
+                              </td>
+                              <td className="py-2.5 pl-3 text-right space-x-2">
+                                <button
+                                  onClick={() => {
+                                    setResetPwUser(u);
+                                    setResetPwValue('');
+                                  }}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold"
+                                >
+                                  <KeyRound className="w-3 h-3" /> Reset PW
+                                </button>
+                                {u.id !== currentUser.id && (
+                                  <button
+                                    onClick={() => handleDeleteUser(u)}
+                                    className="p-1.5 rounded-lg bg-slate-800 hover:bg-rose-500/20 text-slate-400 hover:text-rose-400"
+                                    title="Delete user"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                )}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+
+                    <form onSubmit={handleCreateUser} className="pt-3 border-t border-slate-800 space-y-3 text-xs">
+                      <div className="grid grid-cols-1 sm:grid-cols-5 gap-2">
+                        <input
+                          type="text"
+                          placeholder="Full Name"
+                          value={newUserForm.name}
+                          onChange={(e) => setNewUserForm({ ...newUserForm, name: e.target.value })}
+                          className="bg-[#0b0f19] border border-slate-700 rounded-lg px-3 py-2 text-white"
+                          required
+                        />
+                        <input
+                          type="text"
+                          placeholder="Username"
+                          value={newUserForm.username}
+                          onChange={(e) => setNewUserForm({ ...newUserForm, username: e.target.value })}
+                          className="bg-[#0b0f19] border border-slate-700 rounded-lg px-3 py-2 text-white"
+                          required
+                        />
+                        <input
+                          type="password"
+                          placeholder="Password (min 4)"
+                          value={newUserForm.password}
+                          onChange={(e) => setNewUserForm({ ...newUserForm, password: e.target.value })}
+                          className="bg-[#0b0f19] border border-slate-700 rounded-lg px-3 py-2 text-white"
+                          required
+                        />
+                        <select
+                          value={newUserForm.role}
+                          onChange={(e) => setNewUserForm({ ...newUserForm, role: e.target.value })}
+                          className="bg-[#0b0f19] border border-slate-700 rounded-lg px-3 py-2 text-white"
+                        >
+                          <option value="quizzer">Quizzer</option>
+                          <option value="parent">Parent</option>
+                          <option value="coach">Coach</option>
+                        </select>
+                        {newUserForm.role !== 'parent' ? (
+                          <select
+                            value={newUserForm.division}
+                            onChange={(e) => setNewUserForm({ ...newUserForm, division: e.target.value })}
+                            className="bg-[#0b0f19] border border-slate-700 rounded-lg px-3 py-2 text-white"
+                          >
+                            {activeDivisions.map((d) => (
+                              <option key={d} value={d}>{d}</option>
+                            ))}
+                          </select>
+                        ) : (
+                          <button
+                            type="submit"
+                            className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold"
+                          >
+                            <UserPlus className="w-3.5 h-3.5" /> Add Parent
+                          </button>
+                        )}
+                      </div>
+
+                      {newUserForm.role === 'parent' ? (
+                        <div className="flex flex-wrap items-center gap-2 bg-[#0b0f19] border border-slate-800 rounded-xl p-2.5">
+                          <span className="text-slate-400 font-semibold mr-1">Link Quizzers:</span>
+                          {users.filter((x) => x.role === 'quizzer').map((q) => {
+                            const checked = newUserForm.linked_quizzer_ids.includes(q.id);
+                            return (
+                              <label key={q.id} className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-700 cursor-pointer text-white">
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  onChange={() =>
+                                    setNewUserForm((prev) => ({
+                                      ...prev,
+                                      linked_quizzer_ids: checked
+                                        ? prev.linked_quizzer_ids.filter((id) => id !== q.id)
+                                        : [...prev.linked_quizzer_ids, q.id]
+                                    }))
+                                  }
+                                  className="rounded border-slate-600 text-indigo-500 bg-slate-900"
+                                />
+                                {q.name}
+                              </label>
+                            );
+                          })}
+                        </div>
+                      ) : (
+                        <button
+                          type="submit"
+                          className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold"
+                        >
+                          <UserPlus className="w-3.5 h-3.5" /> Add User
+                        </button>
+                      )}
+                    </form>
+                  </div>
+                )}
+              </div>
+
+              {/* Weekly Study Goals */}
+              <div className="rounded-2xl bg-[#111827] border border-slate-800 overflow-hidden">
+                <button
+                  type="button"
+                  onClick={() => setShowWeeklyGoalsPanel((v) => !v)}
+                  className="w-full px-5 py-3.5 flex items-center justify-between gap-2 hover:bg-slate-900/50 transition text-left"
+                >
+                  <div className="flex items-center gap-2.5">
+                    <ChevronDown
+                      className={`w-4 h-4 text-slate-400 transition-transform ${showWeeklyGoalsPanel ? 'rotate-180' : ''}`}
+                    />
+                    <Target className="w-4 h-4 text-emerald-400" />
+                    <span className="text-sm font-bold text-white">Weekly Study Goals</span>
+                  </div>
+                  <span className="px-2.5 py-0.5 rounded-full bg-slate-800 border border-slate-700 text-slate-300 text-[11px] font-bold">
+                    {goals.length} active
+                  </span>
+                </button>
+
+                {showWeeklyGoalsPanel && (
+                  <div className="p-5 pt-2 border-t border-slate-800 space-y-4">
+                    <div className="space-y-2.5">
+                      {goals.map((g) => (
+                        <div
+                          key={g.id}
+                          className="flex items-center justify-between p-3 rounded-xl bg-slate-900/90 border border-slate-800"
+                        >
+                          <div>
+                            <div className="text-sm font-bold text-white">{g.title}</div>
+                            <div className="text-xs text-slate-400">
+                              {g.verse_range} • Target Level {g.target_level} • Due {g.due_date}
+                            </div>
+                          </div>
+                          <button
+                            onClick={() => handleDeleteGoal(g.id)}
+                            className="p-1.5 text-slate-500 hover:text-rose-400"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+
+                    <form onSubmit={handleAddGoal} className="pt-2 border-t border-slate-800 space-y-2.5">
+                      <div className="text-xs font-semibold text-slate-400">Assign New Goal</div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        <input
+                          type="text"
+                          placeholder="Goal title (e.g., Psalms Ch. 3)"
+                          value={newGoal.title}
+                          onChange={(e) => setNewGoal({ ...newGoal, title: e.target.value })}
+                          className="bg-[#0b0f19] border border-slate-700 rounded-lg px-3 py-2 text-xs text-white"
+                          required
+                        />
+                        <input
+                          type="text"
+                          placeholder="Verses (e.g., Psalms 3:1–4)"
+                          value={newGoal.verse_range}
+                          onChange={(e) => setNewGoal({ ...newGoal, verse_range: e.target.value })}
+                          className="bg-[#0b0f19] border border-slate-700 rounded-lg px-3 py-2 text-xs text-white"
+                          required
+                        />
+                      </div>
+                      <div className="flex gap-2">
+                        <select
+                          value={newGoal.target_level}
+                          onChange={(e) => setNewGoal({ ...newGoal, target_level: Number(e.target.value) })}
+                          className="bg-[#0b0f19] border border-slate-700 rounded-lg px-3 py-2 text-xs text-white"
+                        >
+                          <option value={2}>Target Level 2</option>
+                          <option value={3}>Target Level 3</option>
+                          <option value={4}>Target Level 4</option>
+                        </select>
+                        <input
+                          type="date"
+                          value={newGoal.due_date}
+                          onChange={(e) => setNewGoal({ ...newGoal, due_date: e.target.value })}
+                          className="bg-[#0b0f19] border border-slate-700 rounded-lg px-3 py-2 text-xs text-white flex-1"
+                        />
+                        <button
+                          type="submit"
+                          className="inline-flex items-center gap-1 px-3.5 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-bold text-white"
+                        >
+                          <Plus className="w-3.5 h-3.5" /> Assign
+                        </button>
+                      </div>
+                    </form>
+                  </div>
+                )}
+              </div>
+
+              {/* UPCI Quiz Rule Presets */}
+              <div className="rounded-2xl bg-[#111827] border border-slate-800 overflow-hidden">
+                <button
+                  type="button"
+                  onClick={() => setShowRulePresetsPanel((v) => !v)}
+                  className="w-full px-5 py-3.5 flex items-center justify-between gap-2 hover:bg-slate-900/50 transition text-left"
+                >
+                  <div className="flex items-center gap-2.5">
+                    <ChevronDown
+                      className={`w-4 h-4 text-slate-400 transition-transform ${showRulePresetsPanel ? 'rotate-180' : ''}`}
+                    />
+                    <Sliders className="w-4 h-4 text-sky-400" />
+                    <span className="text-sm font-bold text-white">UPCI Quiz Rule Presets</span>
+                  </div>
+                  <span className="px-2.5 py-0.5 rounded-full bg-slate-800 border border-slate-700 text-slate-300 text-[11px] font-bold">
+                    Junior &amp; Senior
+                  </span>
+                </button>
+
+                {showRulePresetsPanel && (
+                  <div className="p-5 pt-2 border-t border-slate-800 grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    {presets.map((p) => (
+                      <div key={p.id} className="rounded-xl bg-slate-900/90 border border-slate-800 p-3.5 space-y-2">
+                        <div className="flex items-center justify-between">
+                          <span className="font-bold text-sm text-white">{p.name}</span>
+                          <button
+                            onClick={() => setEditingPreset({ ...p })}
+                            className="text-xs text-indigo-400 hover:text-indigo-300 font-semibold"
+                          >
+                            Edit
+                          </button>
+                        </div>
+                        <div className="text-[11px] text-slate-400 space-y-0.5">
+                          <div>{p.question_count} Questions • 10/20/30pt tiers (+{p.points_correct} / {p.points_error})</div>
+                          <div>Error Penalty @{p.team_error_threshold} • Foul ({p.foul_penalty}) @{p.foul_threshold}</div>
+                          <div>Quiz-Out: {p.quiz_out_correct} • Error-Out: {p.error_out_errors} • TO: {p.timeouts_per_team}×{p.timeout_duration_sec}s</div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          </>
+        );
+      })()}
 
       {/* QUIZZER & PARENT VIEW: Daily Division Plan (80% Goal) + Mastery Breakdown */}
       {currentUser.role !== 'coach' && (
