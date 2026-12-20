@@ -353,9 +353,11 @@ export default function Layout({ children }) {
       {/* Desktop Sidebar — Strictly Isolated by Authenticated Account */}
       <aside className="hidden md:flex md:w-64 md:flex-col md:fixed md:inset-y-0 bg-[#0f172a] border-r border-slate-800/90 z-30">
         <div className="p-5 border-b border-slate-800 flex items-center gap-3">
-          <div className="w-9 h-9 rounded-xl bg-indigo-600 flex items-center justify-center font-black text-white shadow-lg shadow-indigo-500/20 text-xs">
-            SD
-          </div>
+          <img
+            src="/icon-512.png?v=2"
+            alt="Sword Drills"
+            className="w-9 h-9 rounded-xl object-cover shadow-lg shadow-indigo-500/20 border border-slate-700/60 shrink-0"
+          />
           <div>
             <div className="font-extrabold text-white tracking-tight leading-none">Sword Drills</div>
             <div className="text-[11px] text-indigo-300/90 font-semibold mt-1 truncate max-w-[165px]">
@@ -692,9 +694,11 @@ export default function Layout({ children }) {
           <div className="relative w-72 max-w-[82vw] bg-[#0f172a] border-r border-slate-800 h-full flex flex-col shadow-2xl z-10">
             <div className="p-4 border-b border-slate-800 flex items-center justify-between">
               <div className="flex items-center gap-2.5 min-w-0">
-                <div className="w-8 h-8 rounded-xl bg-indigo-600 flex items-center justify-center font-black text-xs text-white shrink-0">
-                  SD
-                </div>
+                <img
+                  src="/icon-512.png?v=2"
+                  alt="Sword Drills"
+                  className="w-8 h-8 rounded-xl object-cover border border-slate-700/60 shrink-0"
+                />
                 <div className="min-w-0">
                   <div className="font-extrabold text-sm text-white leading-none">Sword Drills</div>
                   <div className="text-[11px] text-indigo-300/90 font-semibold mt-1 truncate">

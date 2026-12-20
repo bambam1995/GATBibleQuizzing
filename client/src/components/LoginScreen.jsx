@@ -160,6 +160,11 @@ export default function LoginScreen() {
     <div className="min-h-screen bg-[#0b0f19] flex flex-col items-center justify-center p-4 sm:p-6">
       <div className="w-full max-w-lg space-y-5">
         <div className="text-center">
+          <img
+            src="/icon-512.png?v=2"
+            alt="Sword Drills"
+            className="w-24 h-24 sm:w-28 sm:h-28 rounded-2xl mx-auto shadow-2xl shadow-indigo-950/60 border border-slate-700/70 mb-3 object-cover"
+          />
           <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-indigo-500/15 border border-indigo-500/30 text-indigo-300 text-xs font-semibold tracking-wide uppercase mb-3">
             <Sparkles className="w-3.5 h-3.5" />
             UPCI Bible Quizzing Team Hub

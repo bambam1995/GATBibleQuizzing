@@ -1,5 +1,5 @@
 // Sword Drills Service Worker — Offline Shell + Apple/Android Web Push Lock-Screen Alerts
-const CACHE_NAME = 'sword-drills-v1';
+const CACHE_NAME = 'sword-drills-v2';
 
 self.addEventListener('install', (event) => {
   self.skipWaiting();
@@ -47,8 +47,8 @@ self.addEventListener('push', (event) => {
   event.waitUntil(
     self.registration.showNotification(data.title, {
       body: data.body,
-      icon: '/icon-192.png',
-      badge: '/icon-192.png',
+      icon: '/icon-192.png?v=2',
+      badge: '/icon-192.png?v=2',
       tag: data.sessionId ? `quoting-session-${data.sessionId}` : 'sword-drills',
       renotify: true,
       data: { url: data.url || '/parent/quote' }
