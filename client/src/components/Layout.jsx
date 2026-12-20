@@ -28,7 +28,8 @@ import {
   FileText,
   Menu,
   ChevronRight,
-  UserPlus
+  UserPlus,
+  ClipboardList
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { apiFetch, downloadWithAuth, formatRelativeTime, urlBase64ToUint8Array } from '../utils/api';
@@ -47,6 +48,7 @@ const NAV_GROUPS = [
       { id: 'study', label: 'Study Hub', icon: BookOpen },
       { id: 'quoting', label: 'Quote & Level', icon: Mic },
       { id: 'games', label: 'Review Games', icon: Gamepad2 },
+      { id: 'questionsets', label: 'Question Sets', icon: ClipboardList },
       { id: 'mockquiz', label: 'Mock Quiz', icon: Zap }
     ]
   },
@@ -616,7 +618,7 @@ export default function Layout({ children }) {
             Sword Drills • <span className="text-slate-400 font-semibold">{currentUser.team?.name || 'UPCI Bible Quizzing'}</span>
           </div>
           <div className="flex items-center gap-4">
-            {['dashboard', 'study', 'channels', 'schedule', 'rules']
+            {['dashboard', 'study', 'questionsets', 'channels', 'schedule', 'rules']
               .filter((id) => visibleNav.some((n) => n.id === id))
               .map((id) => {
                 const item = visibleNav.find((n) => n.id === id);

@@ -565,6 +565,28 @@ function initSchema() {
       uploaded_at TEXT DEFAULT (datetime('now')),
       UNIQUE(team_id, division_key, format)
     );
+
+    CREATE TABLE IF NOT EXISTS question_sets (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      team_id INTEGER NOT NULL DEFAULT 1,
+      title TEXT NOT NULL,
+      category TEXT NOT NULL DEFAULT 'Question Set',
+      division TEXT NOT NULL DEFAULT 'All',
+      notes TEXT DEFAULT '',
+      filename TEXT NOT NULL,
+      format TEXT NOT NULL CHECK(format IN ('pdf', 'doc', 'docx', 'rtf', 'manual')),
+      mime_type TEXT NOT NULL,
+      size_bytes INTEGER NOT NULL DEFAULT 0,
+      content_base64 TEXT DEFAULT '',
+      extracted_text TEXT DEFAULT '',
+      questions_json TEXT NOT NULL DEFAULT '[]',
+      question_count INTEGER NOT NULL DEFAULT 0,
+      uploaded_by_id INTEGER,
+      uploaded_by_name TEXT NOT NULL,
+      created_at TEXT DEFAULT (datetime('now')),
+      updated_at TEXT DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_question_sets_team ON question_sets(team_id);
   `);
   if (!IS_CLOUD_SYNC) {
     try {
@@ -967,6 +989,7 @@ function seedDatabase(forceReset = false) {
     db.exec(`
       DELETE FROM auth_sessions;
       DELETE FROM rule_manual_files;
+      DELETE FROM question_sets;
       DELETE FROM channel_notification_prefs;
       DELETE FROM daily_assignments;
       DELETE FROM parent_quizzer_links;
@@ -1312,7 +1335,7 @@ function seedDatabase(forceReset = false) {
 
 function exportFullSnapshot() {
   const tables = [
-    'teams', 'rule_manual_files', 'users', 'parent_quizzer_links', 'verses', 'quizzer_progress', 'daily_assignments', 'verse_context_notes', 'division_presets',
+    'teams', 'rule_manual_files', 'question_sets', 'users', 'parent_quizzer_links', 'verses', 'quizzer_progress', 'daily_assignments', 'verse_context_notes', 'division_presets',
     'matches', 'match_events', 'quoting_sessions', 'channels', 'channel_notification_prefs',
     'messages', 'message_reactions', 'tournaments', 'weekly_goals', 'notifications',
     'game_scores', 'verse_climb_progress'
@@ -1346,7 +1369,7 @@ function importFullSnapshot(snapshot) {
   writeAtomicBackupJson();
 
   const order = [
-    'division_presets', 'teams', 'rule_manual_files', 'users', 'parent_quizzer_links', 'verses', 'quizzer_progress', 'daily_assignments', 'verse_context_notes',
+    'division_presets', 'teams', 'rule_manual_files', 'question_sets', 'users', 'parent_quizzer_links', 'verses', 'quizzer_progress', 'daily_assignments', 'verse_context_notes',
     'channels', 'channel_notification_prefs', 'messages', 'message_reactions', 'tournaments', 'weekly_goals',
     'matches', 'match_events', 'quoting_sessions', 'notifications',
     'game_scores', 'verse_climb_progress'

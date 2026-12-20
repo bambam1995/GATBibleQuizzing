@@ -13,7 +13,12 @@ import {
   Award,
   ShieldAlert,
   Shuffle,
-  Plus
+  Plus,
+  ClipboardList,
+  ChevronLeft,
+  ChevronRight,
+  Eye,
+  EyeOff
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { apiFetch, downloadWithAuth, MASTERY_META } from '../utils/api';
@@ -27,12 +32,27 @@ const FOUL_TYPES = [
 ];
 
 export default function MockQuizPage() {
-  const { users, activeDivisions, versesVersion, addToast } = useApp();
+  const {
+    users,
+    socket,
+    activeDivisions,
+    versesVersion,
+    mockQuizQuestionSetId,
+    clearMockQuizQuestionSetId,
+    addToast
+  } = useApp();
   const quizzers = users.filter((u) => u.role === 'quizzer');
 
   const [presets, setPresets] = useState([]);
   const [verses, setVerses] = useState([]);
   const [match, setMatch] = useState(null);
+
+  // Uploaded Question Set integration
+  const [questionSets, setQuestionSets] = useState([]);
+  const [selectedSetId, setSelectedSetId] = useState('');
+  const [activeSet, setActiveSet] = useState(null);
+  const [setQIdx, setSetQIdx] = useState(0);
+  const [showSetAnswer, setShowSetAnswer] = useState(false);
 
   // Setup controls (UPCI: Junior vs Senior only)
   const [division, setDivision] = useState(() => {
@@ -88,6 +108,59 @@ export default function MockQuizPage() {
       }
     });
   }, [versesVersion, verseScope]);
+
+  // Load uploaded question sets metadata
+  useEffect(() => {
+    const loadQuestionSets = () => {
+      apiFetch('/api/question-sets')
+        .then((list) => setQuestionSets(Array.isArray(list) ? list : []))
+        .catch(() => setQuestionSets([]));
+    };
+    loadQuestionSets();
+    if (!socket) return;
+    socket.on('question-sets:updated', loadQuestionSets);
+    return () => socket.off('question-sets:updated', loadQuestionSets);
+  }, [socket]);
+
+  // Honor Run in Mock Quiz preset from Question Sets page
+  useEffect(() => {
+    if (mockQuizQuestionSetId) {
+      setSelectedSetId(String(mockQuizQuestionSetId));
+      clearMockQuizQuestionSetId();
+    }
+  }, [mockQuizQuestionSetId, clearMockQuizQuestionSetId]);
+
+  // Fetch full parsed questions when a set is chosen
+  useEffect(() => {
+    if (!selectedSetId) {
+      setActiveSet(null);
+      setSetQIdx(0);
+      setShowSetAnswer(false);
+      return;
+    }
+    apiFetch(`/api/question-sets/${selectedSetId}`)
+      .then((full) => {
+        setActiveSet(full);
+        setSetQIdx(0);
+        setShowSetAnswer(false);
+      })
+      .catch(() => {
+        setActiveSet(null);
+      });
+  }, [selectedSetId]);
+
+  const activeSetQuestions = Array.isArray(activeSet?.questions) ? activeSet.questions : [];
+  const activeSetQ = activeSetQuestions[setQIdx] || null;
+
+  useEffect(() => {
+    if (!activeSetQ) return;
+    if ([10, 20, 30].includes(Number(activeSetQ.points))) {
+      setQuestionPoints(Number(activeSetQ.points));
+    }
+    if (activeSetQ.type && QUESTION_TYPES.includes(activeSetQ.type)) {
+      setQuestionType(activeSetQ.type);
+    }
+  }, [activeSet?.id, setQIdx]);
 
   // Auto-default UPCI question point tier when question changes
   // Junior (15Q): Q1-6=10pt, Q7-12=20pt, Q13-15=30pt, OT 16+=20pt
@@ -253,10 +326,15 @@ export default function MockQuizPage() {
         setSelectedTeam(res.reboundTeam);
       } else if (result !== 'foul' && result !== 'timeout' && result !== 'challenge') {
         setReboundTeam(null);
-        // Auto-advance to next verse in list for smooth flow
-        const curIdx = verses.findIndex((v) => v.id === activeVerse?.id);
-        if (curIdx >= 0 && verses.length > 1) {
-          setSelectedVerseId(String(verses[(curIdx + 1) % verses.length].id));
+        if (activeSetQuestions.length > 0) {
+          setSetQIdx((i) => (i + 1) % activeSetQuestions.length);
+          setShowSetAnswer(false);
+        } else {
+          // Auto-advance to next verse in list for smooth flow
+          const curIdx = verses.findIndex((v) => v.id === activeVerse?.id);
+          if (curIdx >= 0 && verses.length > 1) {
+            setSelectedVerseId(String(verses[(curIdx + 1) % verses.length].id));
+          }
         }
       }
 
@@ -619,55 +697,149 @@ export default function MockQuizPage() {
                 </div>
               </div>
 
-              {/* Verse Material Scope & Reference Picker */}
-              <div className="flex flex-wrap items-center gap-2">
-                <div className="inline-flex bg-[#0b0f19] border border-slate-700 rounded-xl p-0.5 gap-0.5">
-                  {[
-                    { id: 'Junior', label: 'Junior Mat. (Beg/Jr)' },
-                    { id: 'Experienced', label: 'Senior Mat. (Int/Exp)' },
-                    { id: 'All', label: 'All' }
-                  ].map((sc) => (
-                    <button
-                      key={sc.id}
-                      type="button"
-                      onClick={() => setVerseScope(sc.id)}
-                      className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold transition ${
-                        verseScope === sc.id
-                          ? 'bg-indigo-600 text-white'
-                          : 'text-slate-400 hover:text-white'
-                      }`}
-                    >
-                      {sc.label}
-                    </button>
-                  ))}
+              {/* Optional Loaded Question Set Selector */}
+              {questionSets.some((s) => s.question_count > 0) && (
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="inline-flex items-center gap-1.5 text-[11px] font-bold text-indigo-300 shrink-0">
+                    <ClipboardList className="w-3.5 h-3.5" /> Question Set:
+                  </span>
+                  <select
+                    value={selectedSetId}
+                    onChange={(e) => setSelectedSetId(e.target.value)}
+                    className="flex-1 min-w-[200px] bg-[#0b0f19] border border-indigo-500/40 rounded-xl px-3 py-2 text-xs font-bold text-white"
+                  >
+                    <option value="">None — Use Bible Verses</option>
+                    {questionSets
+                      .filter((s) => s.question_count > 0)
+                      .map((s) => (
+                        <option key={s.id} value={s.id}>
+                          {s.title} ({s.question_count} Q • {s.division})
+                        </option>
+                      ))}
+                  </select>
+                  {activeSetQuestions.length > 1 && (
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSetQIdx((i) => (i - 1 + activeSetQuestions.length) % activeSetQuestions.length);
+                          setShowSetAnswer(false);
+                        }}
+                        className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200"
+                        title="Previous Question"
+                      >
+                        <ChevronLeft className="w-4 h-4" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSetQIdx((i) => (i + 1) % activeSetQuestions.length);
+                          setShowSetAnswer(false);
+                        }}
+                        className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200"
+                        title="Next Question"
+                      >
+                        <ChevronRight className="w-4 h-4" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSetQIdx(Math.floor(Math.random() * activeSetQuestions.length));
+                          setShowSetAnswer(false);
+                        }}
+                        className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200"
+                        title="Random Question from Set"
+                      >
+                        <Shuffle className="w-4 h-4" />
+                      </button>
+                    </div>
+                  )}
                 </div>
-                <select
-                  value={selectedVerseId}
-                  onChange={(e) => setSelectedVerseId(e.target.value)}
-                  className="flex-1 min-w-[200px] bg-[#0b0f19] border border-slate-700 rounded-xl px-3 py-2 text-xs font-bold text-white"
-                >
-                  {verses.map((v) => (
-                    <option key={v.id} value={v.id}>
-                      {v.reference} — {v.text.slice(0, 65)}...
-                    </option>
-                  ))}
-                </select>
-                <button
-                  onClick={pickRandomVerse}
-                  className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200"
-                  title="Random Verse"
-                >
-                  <Shuffle className="w-4 h-4" />
-                </button>
-              </div>
+              )}
 
-              {activeVerse && (
-                <div className="rounded-xl bg-slate-900/90 border border-slate-800 p-4 space-y-1.5">
-                  <div className="text-[11px] font-bold uppercase tracking-wider text-indigo-400">
-                    {questionType} Prompt ({questionPoints} pts) — {activeVerse.reference}
+              {/* Verse Material Scope & Reference Picker (when no Question Set is loaded) */}
+              {!activeSetQ && (
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="inline-flex bg-[#0b0f19] border border-slate-700 rounded-xl p-0.5 gap-0.5">
+                    {[
+                      { id: 'Junior', label: 'Junior Mat. (Beg/Jr)' },
+                      { id: 'Experienced', label: 'Senior Mat. (Int/Exp)' },
+                      { id: 'All', label: 'All' }
+                    ].map((sc) => (
+                      <button
+                        key={sc.id}
+                        type="button"
+                        onClick={() => setVerseScope(sc.id)}
+                        className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold transition ${
+                          verseScope === sc.id
+                            ? 'bg-indigo-600 text-white'
+                            : 'text-slate-400 hover:text-white'
+                        }`}
+                      >
+                        {sc.label}
+                      </button>
+                    ))}
                   </div>
-                  <p className="text-sm text-slate-200 leading-relaxed">{activeVerse.text}</p>
+                  <select
+                    value={selectedVerseId}
+                    onChange={(e) => setSelectedVerseId(e.target.value)}
+                    className="flex-1 min-w-[200px] bg-[#0b0f19] border border-slate-700 rounded-xl px-3 py-2 text-xs font-bold text-white"
+                  >
+                    {verses.map((v) => (
+                      <option key={v.id} value={v.id}>
+                        {v.reference} — {v.text.slice(0, 65)}...
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    onClick={pickRandomVerse}
+                    className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200"
+                    title="Random Verse"
+                  >
+                    <Shuffle className="w-4 h-4" />
+                  </button>
                 </div>
+              )}
+
+              {activeSetQ ? (
+                <div className="rounded-xl bg-slate-900/90 border border-indigo-500/40 p-4 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                    <div className="font-bold uppercase tracking-wider text-indigo-300">
+                      Set Q{setQIdx + 1}/{activeSetQuestions.length} (#{activeSetQ.number}) • {activeSetQ.type} ({questionPoints} pts)
+                    </div>
+                    <div className="flex items-center gap-2">
+                      {activeSetQ.reference && (
+                        <span className="px-2 py-0.5 rounded-md bg-amber-500/20 border border-amber-500/40 text-amber-300 font-bold">
+                          {activeSetQ.reference}
+                        </span>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setShowSetAnswer((v) => !v)}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold"
+                      >
+                        {showSetAnswer ? <EyeOff className="w-3 h-3" /> : <Eye className="w-3 h-3" />}
+                        {showSetAnswer ? 'Hide Answer' : 'Show Answer'}
+                      </button>
+                    </div>
+                  </div>
+                  <p className="text-sm sm:text-base font-bold text-white leading-relaxed">{activeSetQ.question}</p>
+                  {showSetAnswer && (
+                    <div className="pt-2 border-t border-slate-800 text-xs sm:text-sm text-emerald-200 leading-relaxed">
+                      <span className="font-bold text-emerald-400 mr-1.5">Answer:</span>
+                      {activeSetQ.answer || 'No separate answer parsed.'}
+                    </div>
+                  )}
+                </div>
+              ) : (
+                activeVerse && (
+                  <div className="rounded-xl bg-slate-900/90 border border-slate-800 p-4 space-y-1.5">
+                    <div className="text-[11px] font-bold uppercase tracking-wider text-indigo-400">
+                      {questionType} Prompt ({questionPoints} pts) — {activeVerse.reference}
+                    </div>
+                    <p className="text-sm text-slate-200 leading-relaxed">{activeVerse.text}</p>
+                  </div>
+                )
               )}
 
               {/* Scoring Action Buttons */}

@@ -19,6 +19,7 @@
     "dotenv": "^16.4.7",
     "express": "^4.21.2",
     "libsql": "^0.5.29",
+    "pdfjs-dist": "^6.5.438",
     "pdfkit": "^0.21.0",
     "socket.io": "^4.8.1",
     "web-push": "^3.6.7"

@@ -14,6 +14,7 @@ export function AppProvider({ children }) {
   const [resumeSessionId, setResumeSessionId] = useState(null);
   const [studyFocusVerseId, setStudyFocusVerseId] = useState(null);
   const [studyLevelPreset, setStudyLevelPreset] = useState(null); // null | { level: number, quizzerId: number | null }
+  const [mockQuizQuestionSetId, setMockQuizQuestionSetId] = useState(null);
   const [selectedQuizzerId, setSelectedQuizzerId] = useState(null);
   const [reviewLaunchPreset, setReviewLaunchPreset] = useState(null);
 
@@ -415,6 +416,15 @@ export function AppProvider({ children }) {
     setStudyLevelPreset(null);
   }, []);
 
+  const openMockQuizWithQuestionSet = useCallback((setId) => {
+    setMockQuizQuestionSetId(Number(setId));
+    setActiveTab('mockquiz');
+  }, []);
+
+  const clearMockQuizQuestionSetId = useCallback(() => {
+    setMockQuizQuestionSetId(null);
+  }, []);
+
   const clearReviewLaunchPreset = useCallback(() => {
     setReviewLaunchPreset(null);
   }, []);
@@ -473,6 +483,9 @@ export function AppProvider({ children }) {
         studyLevelPreset,
         openStudyForLevel,
         clearStudyLevelPreset,
+        mockQuizQuestionSetId,
+        openMockQuizWithQuestionSet,
+        clearMockQuizQuestionSetId,
         reviewLaunchPreset,
         clearReviewLaunchPreset,
         launchReviewWithQuoting,

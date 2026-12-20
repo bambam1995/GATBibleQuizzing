@@ -24,6 +24,7 @@ const {
 } = require('../officialMaterial');
 const { extractQuickReference, tokenize, computeUniqueWordsMap, buildWordConcordance, buildUniqueBeginnings } = require('../uniqueWords');
 const { getRuleManualData, generateRuleManualPdfBuffer, generateRuleManualDocxBuffer } = require('../ruleManual');
+const { extractQuestionSetFromBuffer, parseQuestionsFromText } = require('../questionParser');
 const { getPublicVapidKey, sendPausedSessionNotifications, sendChatChannelNotifications } = require('../push');
 const { hashPassword, verifyPassword, generateSessionToken, sanitizeUser } = require('../auth');
 
@@ -3616,6 +3617,341 @@ function createApiRouter(io, getNetworkInfo, port) {
     } else {
       db.prepare('UPDATE notifications SET is_read = 1 WHERE user_id = ?').run(targetId);
     }
+    res.json({ ok: true });
+  });
+
+  // =========================================================================
+  // QUESTION SETS & QUIZZES (PDF, DOC, DOCX, RTF + Manual Paste)
+  // =========================================================================
+  const QUESTION_SET_MIME_BY_FORMAT = {
+    pdf: 'application/pdf',
+    doc: 'application/msword',
+    docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    rtf: 'application/rtf',
+    manual: 'text/plain; charset=utf-8'
+  };
+
+  function detectQuestionSetFormat(filename, mimeType) {
+    const ext = path.extname(String(filename || '')).toLowerCase();
+    if (ext === '.pdf') return 'pdf';
+    if (ext === '.docx') return 'docx';
+    if (ext === '.doc') return 'doc';
+    if (ext === '.rtf') return 'rtf';
+    const mime = String(mimeType || '').toLowerCase();
+    if (mime === 'application/pdf') return 'pdf';
+    if (mime.includes('wordprocessingml')) return 'docx';
+    if (mime === 'application/msword') return 'doc';
+    if (mime.includes('rtf')) return 'rtf';
+    return null;
+  }
+
+  function sanitizeQuestionsArray(rawList) {
+    if (!Array.isArray(rawList)) return [];
+    return rawList
+      .slice(0, 500)
+      .map((q, idx) => {
+        const question = String(q?.question || '').trim();
+        if (!question) return null;
+        const pts = Number(q?.points);
+        return {
+          id: String(q?.id || `q-${idx + 1}`),
+          number: Number(q?.number) || idx + 1,
+          type: String(q?.type || 'Question').trim() || 'Question',
+          points: [10, 20, 30].includes(pts) ? pts : null,
+          question,
+          answer: String(q?.answer || '').trim(),
+          reference: String(q?.reference || '').trim()
+        };
+      })
+      .filter(Boolean);
+  }
+
+  router.get('/question-sets', (req, res) => {
+    const { division, category } = req.query;
+    const rows = db.prepare(`
+      SELECT
+        id, team_id, title, category, division, notes,
+        filename, format, mime_type, size_bytes, question_count,
+        uploaded_by_id, uploaded_by_name, created_at, updated_at
+      FROM question_sets
+      WHERE team_id = ?
+      ORDER BY created_at DESC, id DESC
+    `).all(req.user.team_id);
+
+    const filtered = rows.filter((r) => {
+      if (division && division !== 'All' && r.division !== 'All' && r.division.toLowerCase() !== String(division).toLowerCase()) {
+        return false;
+      }
+      if (category && category !== 'All' && r.category.toLowerCase() !== String(category).toLowerCase()) {
+        return false;
+      }
+      return true;
+    });
+
+    res.json(filtered);
+  });
+
+  router.get('/question-sets/:id', (req, res) => {
+    const row = db.prepare(`
+      SELECT
+        id, team_id, title, category, division, notes,
+        filename, format, mime_type, size_bytes, extracted_text,
+        questions_json, question_count, uploaded_by_id, uploaded_by_name,
+        created_at, updated_at
+      FROM question_sets
+      WHERE id = ? AND team_id = ?
+    `).get(req.params.id, req.user.team_id);
+
+    if (!row) return res.status(404).json({ error: 'Question set not found.' });
+
+    let questions = [];
+    try {
+      questions = JSON.parse(row.questions_json || '[]');
+    } catch (_) {}
+
+    res.json({
+      id: row.id,
+      team_id: row.team_id,
+      title: row.title,
+      category: row.category,
+      division: row.division,
+      notes: row.notes,
+      filename: row.filename,
+      format: row.format,
+      mime_type: row.mime_type,
+      size_bytes: row.size_bytes,
+      extracted_text: row.extracted_text || '',
+      questions,
+      question_count: row.question_count,
+      uploaded_by_id: row.uploaded_by_id,
+      uploaded_by_name: row.uploaded_by_name,
+      created_at: row.created_at,
+      updated_at: row.updated_at
+    });
+  });
+
+  router.get('/question-sets/:id/download', (req, res) => {
+    const row = db.prepare('SELECT * FROM question_sets WHERE id = ? AND team_id = ?')
+      .get(req.params.id, req.user.team_id);
+    if (!row) return res.status(404).json({ error: 'Question set not found.' });
+
+    const inline = req.query.inline === '1' || req.query.inline === 'true';
+    const safeFilename = String(row.filename || `question_set.${row.format === 'manual' ? 'txt' : row.format}`)
+      .replace(/["\\/\r\n]/g, '_');
+
+    let buf;
+    if (row.content_base64) {
+      buf = Buffer.from(row.content_base64, 'base64');
+    } else {
+      buf = Buffer.from(row.extracted_text || '', 'utf8');
+    }
+
+    res.setHeader('Content-Type', row.mime_type || QUESTION_SET_MIME_BY_FORMAT[row.format] || 'application/octet-stream');
+    res.setHeader('Content-Disposition', `${inline ? 'inline' : 'attachment'}; filename="${safeFilename}"`);
+    res.send(buf);
+  });
+
+  router.post('/question-sets', requireRole('coach', 'parent'), async (req, res) => {
+    const {
+      title,
+      category = 'Question Set',
+      division = 'All',
+      notes = '',
+      filename = '',
+      mime_type = '',
+      content_base64 = '',
+      manual_text = '',
+      questions: rawQuestions = null
+    } = req.body || {};
+
+    const cleanTitle = String(title || '').trim();
+    if (!cleanTitle) {
+      return res.status(400).json({ error: 'Title is required.' });
+    }
+
+    const hasFile = Boolean(content_base64 && String(content_base64).trim());
+    let format = 'manual';
+    let finalFilename = filename ? String(filename).trim() : `${cleanTitle.replace(/[^a-zA-Z0-9_-]+/g, '_')}.txt`;
+    let finalMime = 'text/plain; charset=utf-8';
+    let rawBase64 = '';
+    let sizeBytes = 0;
+    let extractedText = '';
+    let parsedQuestions = [];
+    let parseWarning = null;
+
+    if (hasFile) {
+      format = detectQuestionSetFormat(filename, mime_type);
+      if (!format || !['pdf', 'doc', 'docx', 'rtf'].includes(format)) {
+        return res.status(400).json({ error: 'Unsupported file type. Upload a .pdf, .doc, .docx, or .rtf file.' });
+      }
+      const rawData = String(content_base64);
+      rawBase64 = rawData.includes(',') ? rawData.slice(rawData.indexOf(',') + 1) : rawData;
+      const buffer = Buffer.from(rawBase64, 'base64');
+      sizeBytes = buffer.length;
+      if (sizeBytes === 0) {
+        return res.status(400).json({ error: 'Uploaded file is empty.' });
+      }
+      if (sizeBytes > 12 * 1024 * 1024) {
+        return res.status(400).json({ error: 'File exceeds the 12 MB upload limit.' });
+      }
+
+      finalMime = QUESTION_SET_MIME_BY_FORMAT[format];
+      const extracted = await extractQuestionSetFromBuffer(buffer, format);
+      extractedText = extracted.extractedText || '';
+      parsedQuestions = extracted.questions || [];
+      parseWarning = extracted.warning || null;
+    } else {
+      const cleanManual = String(manual_text || '').trim();
+      if (Array.isArray(rawQuestions) && rawQuestions.length > 0) {
+        parsedQuestions = sanitizeQuestionsArray(rawQuestions);
+        extractedText = cleanManual || parsedQuestions
+          .map((q) => `${q.number}. ${q.question}${q.answer ? `\nA: ${q.answer}` : ''}`)
+          .join('\n\n');
+      } else if (cleanManual) {
+        extractedText = cleanManual.slice(0, 150000);
+        parsedQuestions = parseQuestionsFromText(extractedText);
+      } else {
+        return res.status(400).json({ error: 'Upload a PDF, DOC, DOCX, or RTF file — or paste questions manually.' });
+      }
+      sizeBytes = Buffer.byteLength(extractedText, 'utf8');
+    }
+
+    const cleanCategory = String(category || 'Question Set').trim();
+    const cleanDivision = String(division || 'All').trim();
+    const cleanNotes = String(notes || '').trim();
+
+    const id = db.prepare(`
+      INSERT INTO question_sets (
+        team_id, title, category, division, notes,
+        filename, format, mime_type, size_bytes, content_base64,
+        extracted_text, questions_json, question_count,
+        uploaded_by_id, uploaded_by_name
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      req.user.team_id,
+      cleanTitle,
+      cleanCategory,
+      cleanDivision,
+      cleanNotes,
+      finalFilename,
+      format,
+      finalMime,
+      sizeBytes,
+      rawBase64,
+      extractedText,
+      JSON.stringify(parsedQuestions),
+      parsedQuestions.length,
+      req.user.id,
+      req.user.name
+    ).lastInsertRowid;
+
+    await syncCloudDb();
+    io.to(`team:${req.user.team_id}`).emit('question-sets:updated');
+
+    res.status(201).json({
+      id: Number(id),
+      team_id: req.user.team_id,
+      title: cleanTitle,
+      category: cleanCategory,
+      division: cleanDivision,
+      notes: cleanNotes,
+      filename: finalFilename,
+      format,
+      mime_type: finalMime,
+      size_bytes: sizeBytes,
+      extracted_text: extractedText,
+      questions: parsedQuestions,
+      question_count: parsedQuestions.length,
+      uploaded_by_id: req.user.id,
+      uploaded_by_name: req.user.name,
+      parseWarning
+    });
+  });
+
+  router.put('/question-sets/:id', requireRole('coach', 'parent'), async (req, res) => {
+    const existing = db.prepare('SELECT * FROM question_sets WHERE id = ? AND team_id = ?')
+      .get(req.params.id, req.user.team_id);
+    if (!existing) return res.status(404).json({ error: 'Question set not found.' });
+
+    if (req.user.role !== 'coach' && Number(existing.uploaded_by_id) !== Number(req.user.id)) {
+      return res.status(403).json({ error: 'Only coaches or the uploader can edit this question set.' });
+    }
+
+    const { title, category, division, notes, questions: rawQuestions, manual_text } = req.body || {};
+    const nextTitle = title !== undefined ? String(title).trim() : existing.title;
+    if (!nextTitle) return res.status(400).json({ error: 'Title cannot be empty.' });
+
+    const nextCategory = category !== undefined ? String(category).trim() : existing.category;
+    const nextDivision = division !== undefined ? String(division).trim() : existing.division;
+    const nextNotes = notes !== undefined ? String(notes).trim() : existing.notes;
+
+    let nextExtracted = existing.extracted_text || '';
+    let nextQuestionsJson = existing.questions_json || '[]';
+    let nextCount = Number(existing.question_count || 0);
+
+    if (Array.isArray(rawQuestions)) {
+      const cleaned = sanitizeQuestionsArray(rawQuestions);
+      nextQuestionsJson = JSON.stringify(cleaned);
+      nextCount = cleaned.length;
+    } else if (manual_text !== undefined) {
+      nextExtracted = String(manual_text || '').trim().slice(0, 150000);
+      const parsed = parseQuestionsFromText(nextExtracted);
+      nextQuestionsJson = JSON.stringify(parsed);
+      nextCount = parsed.length;
+    }
+
+    db.prepare(`
+      UPDATE question_sets SET
+        title = ?, category = ?, division = ?, notes = ?,
+        extracted_text = ?, questions_json = ?, question_count = ?,
+        updated_at = datetime('now')
+      WHERE id = ? AND team_id = ?
+    `).run(
+      nextTitle,
+      nextCategory,
+      nextDivision,
+      nextNotes,
+      nextExtracted,
+      nextQuestionsJson,
+      nextCount,
+      existing.id,
+      req.user.team_id
+    );
+
+    await syncCloudDb();
+    io.to(`team:${req.user.team_id}`).emit('question-sets:updated');
+
+    res.json({
+      id: existing.id,
+      team_id: existing.team_id,
+      title: nextTitle,
+      category: nextCategory,
+      division: nextDivision,
+      notes: nextNotes,
+      filename: existing.filename,
+      format: existing.format,
+      mime_type: existing.mime_type,
+      size_bytes: existing.size_bytes,
+      extracted_text: nextExtracted,
+      questions: JSON.parse(nextQuestionsJson || '[]'),
+      question_count: nextCount,
+      uploaded_by_id: existing.uploaded_by_id,
+      uploaded_by_name: existing.uploaded_by_name
+    });
+  });
+
+  router.delete('/question-sets/:id', requireRole('coach', 'parent'), async (req, res) => {
+    const existing = db.prepare('SELECT id, uploaded_by_id FROM question_sets WHERE id = ? AND team_id = ?')
+      .get(req.params.id, req.user.team_id);
+    if (!existing) return res.status(404).json({ error: 'Question set not found.' });
+
+    if (req.user.role !== 'coach' && Number(existing.uploaded_by_id) !== Number(req.user.id)) {
+      return res.status(403).json({ error: 'Only coaches or the uploader can delete this question set.' });
+    }
+
+    db.prepare('DELETE FROM question_sets WHERE id = ? AND team_id = ?').run(existing.id, req.user.team_id);
+    await syncCloudDb();
+    io.to(`team:${req.user.team_id}`).emit('question-sets:updated');
     res.json({ ok: true });
   });
 
