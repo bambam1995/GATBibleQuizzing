@@ -312,7 +312,26 @@ export default function QuotingSessionPage() {
         if (rawDraft) {
           const parsed = JSON.parse(rawDraft);
           if (parsed?.session?.id === loaded.id && Array.isArray(parsed.pendingOps) && parsed.pendingOps.length > 0) {
-            setSession(parsed.session);
+            const loadedMetaById = new Map(
+              (loaded.verses || []).map((v) => [
+                v.id,
+                {
+                  unique_beginning_count: v.unique_beginning_count,
+                  unique_beginning: v.unique_beginning
+                }
+              ])
+            );
+            const mergedSession = {
+              ...parsed.session,
+              quizzer_division: loaded.quizzer_division || parsed.session.quizzer_division,
+              verses: Array.isArray(parsed.session.verses)
+                ? parsed.session.verses.map((v) => {
+                    const meta = loadedMetaById.get(v.id);
+                    return meta ? { ...v, ...meta } : v;
+                  })
+                : parsed.session.verses
+            };
+            setSession(mergedSession);
             setPendingOps(parsed.pendingOps);
             setDirtyMeta(Boolean(parsed.dirtyMeta));
             addToast({
@@ -640,7 +659,8 @@ export default function QuotingSessionPage() {
   };
 
   const currentVerse = session?.verses?.[session.current_index] || null;
-  const words = currentVerse ? currentVerse.text.split(/\s+/) : [];
+  const words = currentVerse ? String(currentVerse.text || '').trim().split(/\s+/).filter(Boolean) : [];
+  const uniqueBeginningCount = Math.min(words.length, Number(currentVerse?.unique_beginning_count) || 0);
   const nextRef = session?.verses?.[session.current_index + 1]?.reference || null;
   const isLastVerse = session ? session.current_index >= session.total_verses - 1 : false;
 
@@ -1696,24 +1716,41 @@ export default function QuotingSessionPage() {
 
                   {verseTextVisible && (
                     <div className="space-y-2 pt-2 border-t border-slate-800">
-                      <p className="text-[11px] text-slate-400">
-                        Tap any word where the quizzer stumbled to bookmark the spot live across devices:
-                      </p>
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
+                        <p>
+                          Tap any word where the quizzer stumbled to bookmark the spot live across devices:
+                        </p>
+                        {uniqueBeginningCount > 0 && (
+                          <span className="shrink-0">
+                            <span className="underline decoration-amber-400 decoration-2 underline-offset-2 text-amber-200/90 font-semibold">
+                              Unique beginning
+                            </span>{' '}
+                            ({uniqueBeginningCount} {uniqueBeginningCount === 1 ? 'word' : 'words'} • {session.quizzer_division || 'Division'})
+                          </span>
+                        )}
+                      </div>
                       <div className="flex flex-wrap gap-1.5 text-base sm:text-lg leading-relaxed bg-[#0b0f19] border border-slate-800 rounded-xl p-4">
                         {words.map((w, idx) => {
                           const isStumble = session.word_cursor === idx;
                           const isBefore = session.word_cursor >= 0 && idx < session.word_cursor;
+                          const isUniqueStart = idx < uniqueBeginningCount;
+                          const wordClass = isStumble
+                            ? `bg-rose-500 text-white font-extrabold ring-2 ring-rose-300 shadow-lg${isUniqueStart ? ' underline decoration-white decoration-2 underline-offset-4' : ''}`
+                            : isBefore
+                            ? `text-emerald-300/90${isUniqueStart ? ' underline decoration-emerald-400/80 decoration-2 underline-offset-4' : ''}`
+                            : isUniqueStart
+                            ? 'text-amber-100 font-semibold underline decoration-amber-400 decoration-2 underline-offset-4 hover:bg-slate-800'
+                            : 'text-slate-100 hover:bg-slate-800';
                           return (
                             <button
                               key={idx}
                               onClick={() => handleTapWord(idx)}
-                              className={`px-1.5 py-0.5 rounded-lg transition ${
-                                isStumble
-                                  ? 'bg-rose-500 text-white font-extrabold ring-2 ring-rose-300 shadow-lg'
-                                  : isBefore
-                                  ? 'text-emerald-300/90'
-                                  : 'text-slate-100 hover:bg-slate-800'
-                              }`}
+                              title={
+                                isUniqueStart
+                                  ? `Unique beginning (${uniqueBeginningCount} ${uniqueBeginningCount === 1 ? 'word' : 'words'} in ${session.quizzer_division || 'division'} material)`
+                                  : undefined
+                              }
+                              className={`px-1.5 py-0.5 rounded-lg transition ${wordClass}`}
                             >
                               {w}
                             </button>

@@ -493,6 +493,7 @@ function createApiRouter(io, getNetworkInfo, port) {
   router.post('/import-backup', requireRole('coach'), (req, res) => {
     try {
       importFullSnapshot(req.body);
+      clearUniqueBeginningsCache();
       io.emit('data:reloaded');
       res.json({ ok: true, message: 'Backup restored successfully.' });
     } catch (err) {
@@ -513,6 +514,7 @@ function createApiRouter(io, getNetworkInfo, port) {
     try {
       writeAtomicBackupJson();
       seedDatabase(true);
+      clearUniqueBeginningsCache();
       io.emit('data:reloaded');
       res.json({ ok: true, message: 'Database reset to default seed data.' });
     } catch (err) {
@@ -939,6 +941,7 @@ function createApiRouter(io, getNetworkInfo, port) {
         ON CONFLICT(book, chapter, verse) DO UPDATE SET text = excluded.text, division_tag = excluded.division_tag
       `).run(book.trim(), Number(chapter), Number(verse), text.trim(), division_tag);
       recalculateUniqueWords();
+      clearUniqueBeginningsCache();
       const created = db.prepare('SELECT * FROM verses WHERE book = ? AND chapter = ? AND verse = ?').get(book.trim(), Number(chapter), Number(verse));
       res.status(201).json({ ...created, unique_words: JSON.parse(created.unique_words || '[]') });
     } catch (err) {
@@ -1018,6 +1021,7 @@ function createApiRouter(io, getNetworkInfo, port) {
       WHERE u.role = 'quizzer'
     `);
 
+    clearUniqueBeginningsCache();
     return valid.length;
   }
 
@@ -1093,6 +1097,7 @@ function createApiRouter(io, getNetworkInfo, port) {
   router.delete('/verses/:id', requireRole('coach'), (req, res) => {
     db.prepare('DELETE FROM verses WHERE id = ?').run(req.params.id);
     recalculateUniqueWords();
+    clearUniqueBeginningsCache();
     io.emit('verses:updated');
     res.json({ ok: true });
   });
@@ -1102,6 +1107,28 @@ function createApiRouter(io, getNetworkInfo, port) {
     return !division || division === 'All'
       ? all
       : all.filter((v) => verseMatchesDivision(v.division_tag, division));
+  }
+
+  const uniqueBeginningsCache = new Map();
+
+  function clearUniqueBeginningsCache() {
+    uniqueBeginningsCache.clear();
+  }
+
+  function getUniqueBeginningsMapForDivision(division) {
+    const key = String(division || 'All').trim() || 'All';
+    if (uniqueBeginningsCache.has(key)) {
+      return uniqueBeginningsCache.get(key);
+    }
+    const items = buildUniqueBeginnings(getVersesForDivision(key));
+    const map = new Map(
+      items.map((it) => [
+        it.verse_id,
+        { wordCount: it.wordCount, uniqueBeginning: it.uniqueBeginning }
+      ])
+    );
+    uniqueBeginningsCache.set(key, map);
+    return map;
   }
 
   router.get('/quick-reference', (req, res) => {
@@ -2205,6 +2232,9 @@ function createApiRouter(io, getNetworkInfo, port) {
     const queue = JSON.parse(row.verse_queue_json || '[]');
     const { resultsMap, meta } = parseSessionResults(row.results_json);
     const quizzer = db.prepare('SELECT id, name, division FROM users WHERE id = ?').get(row.quizzer_id);
+    const quizzerDivision = quizzer?.division || 'Junior';
+    const ubMap = getUniqueBeginningsMapForDivision(quizzerDivision);
+    let fallbackUbMap = null;
 
     const progRows = db.prepare(`
       SELECT verse_id, mastery_level, correct_streak, total_correct, total_errors, last_quizzed_at
@@ -2219,9 +2249,16 @@ function createApiRouter(io, getNetworkInfo, port) {
       const vRows = db.prepare(`SELECT * FROM verses WHERE id IN (${placeholders})`).all(...queue);
       const vMap = new Map(vRows.map((v) => {
         const prog = progMap.get(v.id);
+        let ub = ubMap.get(v.id);
+        if (!ub) {
+          if (!fallbackUbMap) fallbackUbMap = getUniqueBeginningsMapForDivision('All');
+          ub = fallbackUbMap.get(v.id);
+        }
         return [v.id, {
           ...v,
           unique_words: JSON.parse(v.unique_words || '[]'),
+          unique_beginning_count: ub ? ub.wordCount : 0,
+          unique_beginning: ub ? ub.uniqueBeginning : '',
           reference: `${v.book} ${v.chapter}:${v.verse}`,
           mastery_level: prog ? prog.mastery_level : 1,
           correct_streak: prog ? prog.correct_streak : 0,
@@ -2246,7 +2283,7 @@ function createApiRouter(io, getNetworkInfo, port) {
       join_code: meta.join_code,
       can_undo: Array.isArray(meta.history) && meta.history.length > 0,
       quizzer_name: quizzer?.name || 'Quizzer',
-      quizzer_division: quizzer?.division || 'Junior',
+      quizzer_division: quizzerDivision,
       verses,
       current_reference: currentVerse ? currentVerse.reference : 'Completed',
       next_reference: nextVerse ? nextVerse.reference : null,
