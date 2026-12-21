@@ -106,6 +106,7 @@ export default function DashboardPage() {
     linked_quizzer_ids: []
   });
   const [resetPwUser, setResetPwUser] = useState(null);
+  const [resetUsernameValue, setResetUsernameValue] = useState('');
   const [resetPwValue, setResetPwValue] = useState('');
 
   // Parent Child Login Setup State
@@ -309,19 +310,30 @@ export default function DashboardPage() {
     }
   };
 
-  const handleSaveChildLogin = async (e, childId) => {
+  const handleSaveChildLogin = async (e, childObj) => {
     e.preventDefault();
-    if (!childLoginForm.username.trim() || childLoginForm.password.length < 4) {
-      addToast({ type: 'error', title: 'Invalid Login', body: 'Enter a username and a password of at least 4 characters.' });
+    const isUnclaimed = Boolean(childObj?.is_unclaimed) || Number(childObj?.has_own_login) === 0;
+    const trimmedU = childLoginForm.username.trim();
+    const rawP = childLoginForm.password;
+    if (!trimmedU) {
+      addToast({ type: 'error', title: 'Invalid Login', body: 'Enter a username.' });
+      return;
+    }
+    if (isUnclaimed && rawP.length < 4) {
+      addToast({ type: 'error', title: 'Invalid Login', body: 'Enter a password of at least 4 characters.' });
+      return;
+    }
+    if (!isUnclaimed && rawP.length > 0 && rawP.length < 4) {
+      addToast({ type: 'error', title: 'Invalid Password', body: 'Password must be at least 4 characters (or leave blank to keep).' });
       return;
     }
     setSavingChildLogin(true);
     try {
-      const res = await apiFetch(`/api/parent/children/${childId}/login`, {
+      const res = await apiFetch(`/api/parent/children/${childObj.id}/login`, {
         method: 'POST',
         body: JSON.stringify({
-          username: childLoginForm.username.trim(),
-          password: childLoginForm.password
+          username: trimmedU,
+          password: rawP
         })
       });
       await Promise.all([refreshMe(), refreshUsers()]);
@@ -330,7 +342,9 @@ export default function DashboardPage() {
       addToast({
         type: 'success',
         title: `Login Saved for ${res.child?.name || 'Child'}!`,
-        body: `They can now sign in on their iPad/phone with @${res.child?.username}.`,
+        body: rawP
+          ? `Username (@${res.child?.username}) and password are ready on their iPad/phone.`
+          : `Username updated to @${res.child?.username}.`,
         duration: 5000
       });
     } catch (err) {
@@ -342,14 +356,32 @@ export default function DashboardPage() {
 
   const handleResetUserPassword = async (e) => {
     e.preventDefault();
-    if (!resetPwUser || !resetPwValue) return;
+    if (!resetPwUser) return;
+    const trimmedU = resetUsernameValue.trim();
+    if (!trimmedU && !resetPwValue) {
+      addToast({ type: 'error', title: 'Nothing to Update', body: 'Enter a new username or password.' });
+      return;
+    }
     try {
-      await apiFetch(`/api/users/${resetPwUser.id}/password`, {
+      const res = await apiFetch(`/api/users/${resetPwUser.id}/credentials`, {
         method: 'PATCH',
-        body: JSON.stringify({ newPassword: resetPwValue })
+        body: JSON.stringify({
+          username: trimmedU,
+          newPassword: resetPwValue
+        })
       });
-      addToast({ type: 'success', title: 'Password Reset', body: `Updated password for ${resetPwUser.name}.` });
+      await Promise.all([
+        refreshUsers(),
+        ...(resetPwUser.id === currentUser.id ? [refreshMe()] : [])
+      ]);
+      const msg = res.usernameChanged && res.passwordChanged
+        ? `Updated username (@${res.user?.username}) and password for ${resetPwUser.name}.`
+        : res.usernameChanged
+        ? `Updated username to @${res.user?.username} for ${resetPwUser.name}.`
+        : `Updated password for ${resetPwUser.name}.`;
+      addToast({ type: 'success', title: 'Login Updated', body: msg });
       setResetPwUser(null);
+      setResetUsernameValue('');
       setResetPwValue('');
     } catch (err) {
       addToast({ type: 'error', title: 'Reset Failed', body: err.message });
@@ -897,11 +929,12 @@ export default function DashboardPage() {
                                 <button
                                   onClick={() => {
                                     setResetPwUser(u);
+                                    setResetUsernameValue(u.username || '');
                                     setResetPwValue('');
                                   }}
                                   className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold"
                                 >
-                                  <KeyRound className="w-3 h-3" /> Reset PW
+                                  <KeyRound className="w-3 h-3" /> Reset Login
                                 </button>
                                 {u.id !== currentUser.id && (
                                   <button
@@ -1489,25 +1522,43 @@ export default function DashboardPage() {
         </div>
       )}
 
-      {/* Reset User Password Modal (Coach Only) */}
+      {/* Reset User Username & Password Modal (Coach Only) */}
       {currentUser.role === 'coach' && resetPwUser && (
         <div className="fixed inset-0 bg-black/75 backdrop-blur-sm z-50 flex items-center justify-center p-4">
           <form
             onSubmit={handleResetUserPassword}
             className="bg-[#111827] border border-slate-700 rounded-2xl w-full max-w-sm p-5 space-y-4"
           >
-            <h3 className="font-bold text-white text-base">
-              Reset Password — {resetPwUser.name}
-            </h3>
-            <input
-              type="password"
-              placeholder="Enter new password (min 4 chars)"
-              value={resetPwValue}
-              onChange={(e) => setResetPwValue(e.target.value)}
-              className="w-full bg-[#0b0f19] border border-slate-700 rounded-xl px-3 py-2.5 text-sm text-white"
-              required
-              minLength={4}
-            />
+            <div>
+              <h3 className="font-bold text-white text-base">
+                Reset Username &amp; Password — {resetPwUser.name}
+              </h3>
+              <p className="text-[11px] text-slate-400 mt-0.5">
+                Update the username, password, or both. Lowercase letters, numbers, dots, underscores, and hyphens.
+              </p>
+            </div>
+            <div>
+              <label className="block text-[11px] font-bold text-slate-300 mb-1">Username</label>
+              <input
+                type="text"
+                placeholder="Username"
+                value={resetUsernameValue}
+                onChange={(e) => setResetUsernameValue(e.target.value)}
+                className="w-full bg-[#0b0f19] border border-slate-700 rounded-xl px-3 py-2.5 text-sm font-mono text-white"
+                required
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] font-bold text-slate-300 mb-1">New Password (optional)</label>
+              <input
+                type="password"
+                placeholder="Leave blank to keep current password (min 4)"
+                value={resetPwValue}
+                onChange={(e) => setResetPwValue(e.target.value)}
+                className="w-full bg-[#0b0f19] border border-slate-700 rounded-xl px-3 py-2.5 text-sm text-white"
+                minLength={4}
+              />
+            </div>
             <div className="flex justify-end gap-2">
               <button
                 type="button"
@@ -1520,7 +1571,7 @@ export default function DashboardPage() {
                 type="submit"
                 className="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-bold text-white"
               >
-                Save Password
+                Save Login
               </button>
             </div>
           </form>
@@ -1623,17 +1674,19 @@ export default function DashboardPage() {
                               }}
                               className="px-3 py-1.5 rounded-lg bg-indigo-600/25 hover:bg-indigo-600/40 border border-indigo-500/40 text-indigo-200 text-[11px] font-bold"
                             >
-                              {isEditing ? 'Cancel' : isUnclaimed ? 'Set Up iPad/Phone Login' : 'Change Login'}
+                              {isEditing ? 'Cancel' : isUnclaimed ? 'Set Up iPad/Phone Login' : 'Reset Username / PW'}
                             </button>
                           </div>
 
                           {isEditing && (
                             <form
-                              onSubmit={(e) => handleSaveChildLogin(e, q.id)}
+                              onSubmit={(e) => handleSaveChildLogin(e, q)}
                               className="pt-2 border-t border-slate-800 space-y-2"
                             >
                               <p className="text-[11px] text-slate-400">
-                                Creates a login for {q.name} on their own iPad/phone while keeping all of their leveled verses &amp; progress.
+                                {isUnclaimed
+                                  ? `Creates a login for ${q.name} on their own iPad/phone while keeping all of their leveled verses & progress.`
+                                  : `Reset ${q.name}'s username, password, or both. Leave password blank to only change the username.`}
                               </p>
                               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                                 <input
@@ -1641,16 +1694,16 @@ export default function DashboardPage() {
                                   placeholder="Child Username"
                                   value={childLoginForm.username}
                                   onChange={(e) => setChildLoginForm((p) => ({ ...p, username: e.target.value }))}
-                                  className="bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-xs text-white"
+                                  className="bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-xs font-mono text-white"
                                   required
                                 />
                                 <input
                                   type="password"
-                                  placeholder="Password (min 4 chars)"
+                                  placeholder={isUnclaimed ? 'Password (min 4 chars)' : 'New password (blank = keep)'}
                                   value={childLoginForm.password}
                                   onChange={(e) => setChildLoginForm((p) => ({ ...p, password: e.target.value }))}
                                   className="bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-xs text-white"
-                                  required
+                                  required={isUnclaimed}
                                   minLength={4}
                                 />
                               </div>

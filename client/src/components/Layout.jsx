@@ -115,8 +115,8 @@ export default function Layout({ children }) {
   const [pushBusy, setPushBusy] = useState(false);
   const [savingSettings, setSavingSettings] = useState(false);
 
-  // Change Password State
-  const [pwForm, setPwForm] = useState({ currentPassword: '', newPassword: '', confirmPassword: '' });
+  // Update Username / Password State (Coaches)
+  const [pwForm, setPwForm] = useState({ newUsername: '', currentPassword: '', newPassword: '', confirmPassword: '' });
   const [pwBusy, setPwBusy] = useState(false);
   const [linkedIdsDraft, setLinkedIdsDraft] = useState([]);
   const [savingLinks, setSavingLinks] = useState(false);
@@ -181,7 +181,7 @@ export default function Layout({ children }) {
 
   const openSettingsModal = () => {
     setWebhookUrl(currentUser?.notification_webhook_url || '');
-    setPwForm({ currentPassword: '', newPassword: '', confirmPassword: '' });
+    setPwForm({ newUsername: currentUser?.username || '', currentPassword: '', newPassword: '', confirmPassword: '' });
     setLinkedIdsDraft(currentUser?.linked_quizzer_ids || []);
     setShowSettings(true);
   };
@@ -237,21 +237,23 @@ export default function Layout({ children }) {
 
   const handleChangePassword = async (e) => {
     e.preventDefault();
-    if (pwForm.newPassword !== pwForm.confirmPassword) {
+    if (pwForm.newPassword && pwForm.newPassword !== pwForm.confirmPassword) {
       addToast({ type: 'error', title: 'Mismatch', body: 'New password and confirmation do not match.' });
       return;
     }
     setPwBusy(true);
     try {
-      await apiFetch('/api/auth/change-password', {
+      const res = await apiFetch('/api/auth/change-credentials', {
         method: 'POST',
         body: JSON.stringify({
           currentPassword: pwForm.currentPassword,
+          newUsername: pwForm.newUsername.trim(),
           newPassword: pwForm.newPassword
         })
       });
-      setPwForm({ currentPassword: '', newPassword: '', confirmPassword: '' });
-      addToast({ type: 'success', title: 'Password Updated', body: 'Your password has been changed.' });
+      await Promise.all([refreshMe(), refreshUsers()]);
+      setPwForm({ newUsername: res.user?.username || pwForm.newUsername.trim(), currentPassword: '', newPassword: '', confirmPassword: '' });
+      addToast({ type: 'success', title: 'Login Updated', body: res.message || 'Your username/password has been updated.' });
     } catch (err) {
       addToast({ type: 'error', title: 'Update Failed', body: err.message });
     } finally {
@@ -840,17 +842,25 @@ export default function Layout({ children }) {
                 </div>
               )}
 
-              {/* Password Management (Coaches Only) */}
+              {/* Username & Password Management (Coaches Only) */}
               {currentUser.role === 'coach' ? (
                 <form onSubmit={handleChangePassword} className="rounded-xl bg-slate-900/80 border border-slate-800 p-4 space-y-3">
                   <div className="text-sm font-bold text-white flex items-center gap-2">
                     <KeyRound className="w-4 h-4 text-indigo-400" />
-                    Change Password (@{currentUser.username})
+                    Update Username &amp; Password (@{currentUser.username})
                   </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <input
+                      type="text"
+                      placeholder="Username"
+                      value={pwForm.newUsername}
+                      onChange={(e) => setPwForm({ ...pwForm, newUsername: e.target.value })}
+                      className="bg-[#0b0f19] border border-slate-700 rounded-lg px-3 py-2 text-xs font-mono text-white"
+                      required
+                    />
                     <input
                       type="password"
-                      placeholder="Current password"
+                      placeholder="Current password (required)"
                       value={pwForm.currentPassword}
                       onChange={(e) => setPwForm({ ...pwForm, currentPassword: e.target.value })}
                       className="bg-[#0b0f19] border border-slate-700 rounded-lg px-3 py-2 text-xs text-white"
@@ -858,19 +868,19 @@ export default function Layout({ children }) {
                     />
                     <input
                       type="password"
-                      placeholder="New password"
+                      placeholder="New password (blank = keep)"
                       value={pwForm.newPassword}
                       onChange={(e) => setPwForm({ ...pwForm, newPassword: e.target.value })}
                       className="bg-[#0b0f19] border border-slate-700 rounded-lg px-3 py-2 text-xs text-white"
-                      required
+                      minLength={4}
                     />
                     <input
                       type="password"
-                      placeholder="Confirm new"
+                      placeholder="Confirm new password"
                       value={pwForm.confirmPassword}
                       onChange={(e) => setPwForm({ ...pwForm, confirmPassword: e.target.value })}
                       className="bg-[#0b0f19] border border-slate-700 rounded-lg px-3 py-2 text-xs text-white"
-                      required
+                      required={Boolean(pwForm.newPassword)}
                     />
                   </div>
                   <button
@@ -878,13 +888,13 @@ export default function Layout({ children }) {
                     disabled={pwBusy}
                     className="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-bold text-white"
                   >
-                    {pwBusy ? 'Updating...' : 'Update Password'}
+                    {pwBusy ? 'Updating...' : 'Save Login Changes'}
                   </button>
                 </form>
               ) : (
                 <div className="rounded-xl bg-slate-900/80 border border-slate-800 p-4 flex items-center gap-2.5 text-xs text-slate-400">
                   <KeyRound className="w-4 h-4 text-slate-500 shrink-0" />
-                  Need a password reset? Ask your team Coach to reset your password from the Coach Dashboard.
+                  Need a username or password reset? Ask your team Coach to reset your login from the Coach Dashboard.
                 </div>
               )}
 

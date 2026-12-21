@@ -574,7 +574,7 @@ function createApiRouter(io, getNetworkInfo, port) {
     res.json({ ok: true });
   });
 
-  router.post('/auth/change-password', requireAuth, requireRole('coach'), (req, res) => {
+  router.post('/auth/change-password', requireAuth, requireRole('coach'), async (req, res) => {
     const { currentPassword, newPassword } = req.body || {};
     if (!currentPassword || !newPassword || String(newPassword).length < 4) {
       return res.status(400).json({ error: 'Provide current password and a new password of at least 4 characters.' });
@@ -585,7 +585,69 @@ function createApiRouter(io, getNetworkInfo, port) {
     }
     const { hash, salt } = hashPassword(newPassword);
     db.prepare('UPDATE users SET password_hash = ?, password_salt = ? WHERE id = ?').run(hash, salt, req.user.id);
+    await syncCloudDb();
     res.json({ ok: true, message: 'Password updated successfully.' });
+  });
+
+  router.post('/auth/change-credentials', requireAuth, requireRole('coach'), async (req, res) => {
+    const { currentPassword, newUsername = '', newPassword = '' } = req.body || {};
+    if (!currentPassword) {
+      return res.status(400).json({ error: 'Current password is required.' });
+    }
+    const fullRow = db.prepare('SELECT * FROM users WHERE id = ?').get(req.user.id);
+    if (!fullRow || !verifyPassword(currentPassword, fullRow.password_hash, fullRow.password_salt)) {
+      return res.status(401).json({ error: 'Current password is incorrect.' });
+    }
+
+    const rawUsername = String(newUsername || '').trim();
+    const rawPassword = String(newPassword || '');
+    const cleanUsername = rawUsername
+      ? rawUsername.toLowerCase().replace(/[^a-z0-9_.-]/g, '')
+      : '';
+
+    const usernameChanged = Boolean(rawUsername) && cleanUsername !== String(fullRow.username || '').toLowerCase();
+    const passwordChanged = rawPassword.length > 0;
+
+    if (rawUsername && !cleanUsername) {
+      return res.status(400).json({ error: 'Username must contain letters or numbers.' });
+    }
+    if (!usernameChanged && !passwordChanged) {
+      return res.status(400).json({ error: 'Enter a new username or a new password to update.' });
+    }
+    if (usernameChanged) {
+      const taken = db.prepare('SELECT id FROM users WHERE LOWER(username) = LOWER(?) AND id != ?').get(cleanUsername, req.user.id);
+      if (taken) {
+        return res.status(409).json({ error: `Username "${cleanUsername}" is already taken.` });
+      }
+    }
+    if (passwordChanged && rawPassword.length < 4) {
+      return res.status(400).json({ error: 'New password must be at least 4 characters.' });
+    }
+
+    if (usernameChanged && passwordChanged) {
+      const { hash, salt } = hashPassword(rawPassword);
+      db.prepare('UPDATE users SET username = ?, password_hash = ?, password_salt = ? WHERE id = ?')
+        .run(cleanUsername, hash, salt, req.user.id);
+    } else if (usernameChanged) {
+      db.prepare('UPDATE users SET username = ? WHERE id = ?').run(cleanUsername, req.user.id);
+    } else {
+      const { hash, salt } = hashPassword(rawPassword);
+      db.prepare('UPDATE users SET password_hash = ?, password_salt = ? WHERE id = ?')
+        .run(hash, salt, req.user.id);
+    }
+
+    await syncCloudDb();
+    io.to(`team:${req.user.team_id}`).emit('team:roster_updated', { userId: req.user.id });
+    const updatedRow = db.prepare('SELECT * FROM users WHERE id = ?').get(req.user.id);
+    res.json({
+      ok: true,
+      user: hydrateUser(updatedRow),
+      message: usernameChanged && passwordChanged
+        ? `Updated username (@${cleanUsername}) and password.`
+        : usernameChanged
+        ? `Username updated to @${cleanUsername}.`
+        : 'Password updated successfully.'
+    });
   });
 
   // All routes below require valid Bearer token (or ?token= for downloads)
@@ -935,7 +997,7 @@ function createApiRouter(io, getNetworkInfo, port) {
     });
   });
 
-  // Parent sets up or updates their linked child's own iPad / phone login
+  // Parent sets up or updates their linked child's own iPad / phone login (username-only, password-only, or both when already active)
   router.post('/parent/children/:childId/login', requireRole('parent'), async (req, res) => {
     const childId = Number(req.params.childId);
     const childRow = db.prepare(
@@ -945,28 +1007,56 @@ function createApiRouter(io, getNetworkInfo, port) {
       return res.status(403).json({ error: 'You can only manage logins for your linked children.' });
     }
 
+    const isUnclaimed = isPlaceholderManagedQuizzer(childRow);
     const rawUsername = String(req.body?.username || '').trim();
     const rawPassword = String(req.body?.password || '');
-    const cleanUsername = rawUsername.toLowerCase().replace(/[^a-z0-9_.-]/g, '');
-    if (!cleanUsername) {
+    const cleanUsername = rawUsername
+      ? rawUsername.toLowerCase().replace(/[^a-z0-9_.-]/g, '')
+      : '';
+
+    if (rawUsername && !cleanUsername) {
       return res.status(400).json({ error: 'Username must contain letters or numbers.' });
     }
-    if (rawPassword.length < 4) {
-      return res.status(400).json({ error: 'Password must be at least 4 characters.' });
-    }
-    const conflict = db.prepare(
-      'SELECT id FROM users WHERE LOWER(username) = LOWER(?) AND id != ?'
-    ).get(cleanUsername, childId);
-    if (conflict) {
-      return res.status(409).json({ error: `Username "${cleanUsername}" is already taken.` });
+
+    const finalUsername = cleanUsername || String(childRow.username || '');
+    const usernameChanged = cleanUsername && cleanUsername !== String(childRow.username || '').toLowerCase();
+    const passwordChanged = rawPassword.length > 0;
+
+    if (isUnclaimed) {
+      if (!cleanUsername) {
+        return res.status(400).json({ error: 'Username must contain letters or numbers.' });
+      }
+      if (rawPassword.length < 4) {
+        return res.status(400).json({ error: 'Password must be at least 4 characters.' });
+      }
+    } else {
+      if (!usernameChanged && !passwordChanged) {
+        return res.status(400).json({ error: 'Enter a new username or a new password to update.' });
+      }
+      if (passwordChanged && rawPassword.length < 4) {
+        return res.status(400).json({ error: 'Password must be at least 4 characters.' });
+      }
     }
 
-    const { hash, salt } = hashPassword(rawPassword);
-    db.prepare(`
-      UPDATE users
-      SET username = ?, password_hash = ?, password_salt = ?, has_own_login = 1
-      WHERE id = ?
-    `).run(cleanUsername, hash, salt, childId);
+    if (usernameChanged || isUnclaimed) {
+      const conflict = db.prepare(
+        'SELECT id FROM users WHERE LOWER(username) = LOWER(?) AND id != ?'
+      ).get(finalUsername, childId);
+      if (conflict) {
+        return res.status(409).json({ error: `Username "${finalUsername}" is already taken.` });
+      }
+    }
+
+    if (passwordChanged || isUnclaimed) {
+      const { hash, salt } = hashPassword(rawPassword);
+      db.prepare(`
+        UPDATE users
+        SET username = ?, password_hash = ?, password_salt = ?, has_own_login = 1
+        WHERE id = ?
+      `).run(finalUsername, hash, salt, childId);
+    } else {
+      db.prepare('UPDATE users SET username = ?, has_own_login = 1 WHERE id = ?').run(finalUsername, childId);
+    }
 
     await syncCloudDb();
     io.to(`team:${req.user.team_id}`).emit('team:roster_updated', { childId });
@@ -980,7 +1070,66 @@ function createApiRouter(io, getNetworkInfo, port) {
     });
   });
 
-  router.patch('/users/:id/password', requireRole('coach'), (req, res) => {
+  router.patch('/users/:id/credentials', requireRole('coach'), async (req, res) => {
+    const targetId = Number(req.params.id);
+    const target = db.prepare('SELECT * FROM users WHERE id = ?').get(targetId);
+    if (!target || target.team_id !== req.user.team_id) {
+      return res.status(404).json({ error: 'User not found on your team.' });
+    }
+
+    const rawUsername = String(req.body?.username || '').trim();
+    const rawPassword = String(req.body?.newPassword || '');
+    const cleanUsername = rawUsername
+      ? rawUsername.toLowerCase().replace(/[^a-z0-9_.-]/g, '')
+      : '';
+
+    if (rawUsername && !cleanUsername) {
+      return res.status(400).json({ error: 'Username must contain letters or numbers.' });
+    }
+    const usernameChanged = Boolean(rawUsername) && cleanUsername !== String(target.username || '').toLowerCase();
+    const passwordChanged = rawPassword.length > 0;
+
+    if (!usernameChanged && !passwordChanged) {
+      return res.status(400).json({ error: 'Enter a new username or a new password to update.' });
+    }
+    if (usernameChanged) {
+      const conflict = db.prepare('SELECT id FROM users WHERE LOWER(username) = LOWER(?) AND id != ?').get(cleanUsername, targetId);
+      if (conflict) {
+        return res.status(409).json({ error: `Username "${cleanUsername}" is already taken.` });
+      }
+    }
+    if (passwordChanged && rawPassword.length < 4) {
+      return res.status(400).json({ error: 'New password must be at least 4 characters.' });
+    }
+
+    const nextUsername = usernameChanged ? cleanUsername : target.username;
+    if (passwordChanged) {
+      const { hash, salt } = hashPassword(rawPassword);
+      db.prepare(`
+        UPDATE users
+        SET username = ?, password_hash = ?, password_salt = ?, has_own_login = CASE WHEN role = 'quizzer' THEN 1 ELSE has_own_login END
+        WHERE id = ?
+      `).run(nextUsername, hash, salt, targetId);
+    } else {
+      db.prepare(`
+        UPDATE users
+        SET username = ?, has_own_login = CASE WHEN role = 'quizzer' THEN 1 ELSE has_own_login END
+        WHERE id = ?
+      `).run(nextUsername, targetId);
+    }
+
+    await syncCloudDb();
+    io.to(`team:${req.user.team_id}`).emit('team:roster_updated', { userId: targetId });
+    const updatedRow = db.prepare('SELECT * FROM users WHERE id = ?').get(targetId);
+    res.json({
+      ok: true,
+      user: hydrateUser(updatedRow),
+      usernameChanged,
+      passwordChanged
+    });
+  });
+
+  router.patch('/users/:id/password', requireRole('coach'), async (req, res) => {
     const { newPassword } = req.body || {};
     if (!newPassword || String(newPassword).length < 4) {
       return res.status(400).json({ error: 'New password must be at least 4 characters.' });
@@ -991,10 +1140,12 @@ function createApiRouter(io, getNetworkInfo, port) {
     }
     const { hash, salt } = hashPassword(newPassword);
     db.prepare('UPDATE users SET password_hash = ?, password_salt = ? WHERE id = ?').run(hash, salt, req.params.id);
+    await syncCloudDb();
+    io.to(`team:${req.user.team_id}`).emit('team:roster_updated', { userId: target.id });
     res.json({ ok: true });
   });
 
-  router.delete('/users/:id', requireRole('coach'), (req, res) => {
+  router.delete('/users/:id', requireRole('coach'), async (req, res) => {
     const targetId = Number(req.params.id);
     if (targetId === req.user.id) {
       return res.status(400).json({ error: 'You cannot delete your own logged-in coach account.' });
@@ -1004,6 +1155,8 @@ function createApiRouter(io, getNetworkInfo, port) {
       return res.status(404).json({ error: 'User not found on your team.' });
     }
     db.prepare('DELETE FROM users WHERE id = ?').run(targetId);
+    await syncCloudDb();
+    io.to(`team:${req.user.team_id}`).emit('team:roster_updated', { removedUserId: targetId });
     res.json({ ok: true });
   });
 
