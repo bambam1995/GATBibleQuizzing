@@ -27,10 +27,13 @@ import {
   FolderOpen,
   Folder,
   ChevronDown,
-  List
+  List,
+  ExternalLink,
+  Scale,
+  Download
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
-import { apiFetch, MASTERY_META } from '../utils/api';
+import { apiFetch, getAuthToken, MASTERY_META } from '../utils/api';
 
 function cleanTokenClient(token) {
   return String(token || '')
@@ -158,6 +161,7 @@ export default function StudyHubPage() {
     byVerse: {}
   });
   const [uniqueBeginnings, setUniqueBeginnings] = useState({ totalVerses: 0, items: [] });
+  const [poiData, setPoiData] = useState({ seasons: [], generalRules: [], categories: [], entries: [], documents: [] });
   const [quickRefFilter, setQuickRefFilter] = useState('oneX');
   const [concordanceSearch, setConcordanceSearch] = useState('');
   const [showAllConcordance, setShowAllConcordance] = useState(false);
@@ -328,12 +332,41 @@ export default function StudyHubPage() {
   }, [versesVersion, divisionScope, studyFocusVerseId, setStudyFocusVerseId]);
 
   const isSeniorTrack = ['Intermediate', 'Experienced', 'Senior', 'All'].includes(divisionScope);
+  const isExperiencedTrack = ['Experienced', 'Senior', 'All'].includes(divisionScope);
 
   useEffect(() => {
     if (!isSeniorTrack && ['questions', 'quotes', 'exclamations'].includes(quickRefFilter)) {
       setQuickRefFilter('uniqueBeginnings');
     }
-  }, [isSeniorTrack, quickRefFilter]);
+    if (!isExperiencedTrack && quickRefFilter === 'poi') {
+      setQuickRefFilter('uniqueBeginnings');
+    }
+  }, [isSeniorTrack, isExperiencedTrack, quickRefFilter]);
+
+  useEffect(() => {
+    if (!isExperiencedTrack) {
+      setPoiData({ seasons: [], generalRules: [], categories: [], entries: [], documents: [] });
+      return;
+    }
+    apiFetch('/api/poi')
+      .then((data) => {
+        setPoiData(
+          data || { seasons: [], generalRules: [], categories: [], entries: [], documents: [] }
+        );
+      })
+      .catch(() => {});
+  }, [isExperiencedTrack]);
+
+  const poiByRefMap = useMemo(() => {
+    const map = new Map();
+    for (const entry of poiData.entries || []) {
+      const ref = String(entry.reference || '').trim().toLowerCase();
+      if (!ref) continue;
+      if (!map.has(ref)) map.set(ref, []);
+      map.get(ref).push(entry);
+    }
+    return map;
+  }, [poiData.entries]);
 
   const wordEntryMap = useMemo(() => {
     const map = new Map();
@@ -1009,6 +1042,14 @@ export default function StudyHubPage() {
                           </span>
                         ) : null;
                       })()}
+                      {isExperiencedTrack && poiByRefMap.has(String(v.reference || '').toLowerCase()) && (
+                        <span
+                          className="px-2 py-0.5 rounded-full bg-amber-500/20 border border-amber-500/40 text-amber-200 text-[10px] font-extrabold"
+                          title="Has UPCI Points of Interpretation ruling"
+                        >
+                          PoI
+                        </span>
+                      )}
                       <span className="text-[11px] text-slate-500">{v.division_tag}</span>
                     </div>
                     <div className="flex items-center gap-2">
@@ -1038,6 +1079,25 @@ export default function StudyHubPage() {
                   <p className="text-sm sm:text-base text-slate-100 leading-relaxed">
                     {renderHighlightedText(v)}
                   </p>
+                  {isExperiencedTrack && (() => {
+                    const versePois = poiByRefMap.get(String(v.reference || '').toLowerCase()) || [];
+                    if (!versePois.length) return null;
+                    return (
+                      <div className="mt-3 rounded-xl bg-amber-950/25 border border-amber-500/35 p-3 space-y-1">
+                        <div className="text-[10px] font-extrabold uppercase tracking-wider text-amber-300 flex items-center gap-1.5">
+                          <Scale className="w-3 h-3" /> Points of Interpretation
+                        </div>
+                        {versePois.map((p) => (
+                          <div key={p.id} className="text-xs text-amber-100/95 leading-relaxed">
+                            <span className="inline-block px-1.5 py-0.5 mr-1.5 rounded bg-amber-500/20 border border-amber-500/35 text-[10px] font-bold text-amber-200">
+                              {p.category}
+                            </span>
+                            <strong className="text-white">{p.title}:</strong> {p.ruling}
+                          </div>
+                        ))}
+                      </div>
+                    );
+                  })()}
                   {(() => {
                     const b = concordance.byVerse?.[v.id];
                     if (!b) return null;
@@ -2016,6 +2076,11 @@ export default function StudyHubPage() {
                 { id: 'quotes', label: `Direct Quotes (${(quickRef.quotes || []).length})`, activeCls: 'bg-cyan-500/25 border-cyan-500/50 text-cyan-200' },
                 { id: 'exclamations', label: `Exclamations & Selah (${(quickRef.exclamations || []).length})`, activeCls: 'bg-fuchsia-500/25 border-fuchsia-500/50 text-fuchsia-200' }
               ]
+            : []),
+          ...(isExperiencedTrack
+            ? [
+                { id: 'poi', label: `Points of Interpretation (${(poiData.entries || []).length})`, activeCls: 'bg-amber-500/25 border-amber-500/50 text-amber-200' }
+              ]
             : [])
         ];
 
@@ -2545,8 +2610,154 @@ export default function StudyHubPage() {
               )
             )}
 
+            {/* POINTS OF INTERPRETATION (EXPERIENCED DIVISION) */}
+            {quickRefFilter === 'poi' && isExperiencedTrack && (() => {
+              const allEntries = poiData.entries || [];
+              const filteredPoi = qLower
+                ? allEntries.filter(
+                    (e) =>
+                      (e.reference || '').toLowerCase().includes(qLower) ||
+                      (e.title || '').toLowerCase().includes(qLower) ||
+                      (e.category || '').toLowerCase().includes(qLower) ||
+                      (e.ruling || '').toLowerCase().includes(qLower)
+                  )
+                : allEntries;
+              const verseIdByRef = new Map(
+                verses.map((v) => [String(v.reference || '').toLowerCase(), v.id])
+              );
+              const openPoiDoc = (docObj, inline = false) => {
+                const token = getAuthToken();
+                const url = `/api/poi/documents/${docObj.id}/download?${inline ? 'inline=1&' : ''}${token ? `token=${encodeURIComponent(token)}` : ''}`;
+                if (inline) window.open(url, '_blank', 'noopener,noreferrer');
+                else window.location.href = url;
+              };
+
+              return (
+                <div className="space-y-4">
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    {(poiData.seasons || []).map((s) => (
+                      <div key={s.season} className="rounded-xl bg-[#111827] border border-amber-500/30 p-4 space-y-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-sm font-extrabold text-white">
+                            {s.season} Season (&ldquo;{s.theme}&rdquo;)
+                          </span>
+                          <span className="px-2 py-0.5 rounded-full bg-amber-500/15 border border-amber-500/35 text-amber-200 text-[10px] font-bold">
+                            {s.status}
+                          </span>
+                        </div>
+                        <p className="text-xs text-slate-300 leading-relaxed">{s.summary}</p>
+                        <div className="flex flex-wrap gap-2">
+                          {(s.links || []).map((lnk) => (
+                            <a
+                              key={lnk.url}
+                              href={lnk.url}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#0b0f19] hover:bg-slate-800 border border-slate-700 text-[11px] font-bold text-indigo-300"
+                            >
+                              {lnk.label} <ExternalLink className="w-3 h-3" />
+                            </a>
+                          ))}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+
+                  {(poiData.documents || []).length > 0 && (
+                    <div className="rounded-xl bg-[#111827] border border-slate-800 p-4 space-y-2">
+                      <div className="text-xs font-extrabold uppercase tracking-wider text-slate-300">
+                        Uploaded PoI Documents
+                      </div>
+                      <div className="space-y-2">
+                        {poiData.documents.map((docObj) => (
+                          <div
+                            key={docObj.id}
+                            className="rounded-lg bg-[#0b0f19] border border-slate-800 p-3 flex flex-wrap items-center justify-between gap-2"
+                          >
+                            <div className="min-w-0">
+                              <div className="text-xs font-bold text-white truncate">
+                                {docObj.title || docObj.filename} ({docObj.season})
+                              </div>
+                              <div className="text-[10px] text-slate-400">
+                                {docObj.filename} • {docObj.format.toUpperCase()}
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-1.5">
+                              {docObj.format === 'pdf' && (
+                                <button
+                                  type="button"
+                                  onClick={() => openPoiDoc(docObj, true)}
+                                  className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] font-bold text-slate-200"
+                                >
+                                  View
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => openPoiDoc(docObj, false)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-sky-600 hover:bg-sky-500 text-[11px] font-bold text-white"
+                              >
+                                <Download className="w-3 h-3" /> Download
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="space-y-2.5">
+                    {filteredPoi.length === 0 ? (
+                      <div className="rounded-xl bg-[#111827] border border-slate-800 p-6 text-center text-xs text-slate-500">
+                        No Points of Interpretation matched your search.
+                      </div>
+                    ) : (
+                      filteredPoi.map((entry) => {
+                        const matchedVid = entry.reference
+                          ? verseIdByRef.get(String(entry.reference).toLowerCase())
+                          : null;
+                        return (
+                          <div
+                            key={entry.id}
+                            className="rounded-xl bg-[#111827] border border-slate-800 p-4 space-y-1.5"
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                {entry.reference && (
+                                  <span className="px-2 py-0.5 rounded bg-indigo-500/20 border border-indigo-500/40 text-indigo-200 text-[10px] font-extrabold">
+                                    {entry.reference}
+                                  </span>
+                                )}
+                                <span className="px-2 py-0.5 rounded bg-amber-500/15 border border-amber-500/35 text-amber-200 text-[10px] font-bold">
+                                  {entry.category}
+                                </span>
+                                <span className="px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 text-[10px] font-semibold">
+                                  {entry.season}
+                                </span>
+                              </div>
+                              {matchedVid && (
+                                <button
+                                  type="button"
+                                  onClick={() => jumpToMemorizeVerseId(matchedVid)}
+                                  className="px-2.5 py-1 rounded-lg bg-indigo-500/20 hover:bg-indigo-500/30 border border-indigo-500/40 text-indigo-200 text-[11px] font-bold"
+                                >
+                                  Study Verse
+                                </button>
+                              )}
+                            </div>
+                            <div className="text-xs sm:text-sm font-extrabold text-white">{entry.title}</div>
+                            <p className="text-xs text-slate-300 leading-relaxed">{entry.ruling}</p>
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+                </div>
+              );
+            })()}
+
             {/* CHART WORK CATEGORIES (NUMBERS, PEOPLE, PLACES, LISTS, SENIOR QUESTIONS/QUOTES/EXCLAMATIONS) */}
-            {quickRefFilter !== 'uniqueBeginnings' && !['oneX', 'twoX', 'threeX'].includes(quickRefFilter) && (
+            {quickRefFilter !== 'uniqueBeginnings' && quickRefFilter !== 'poi' && !['oneX', 'twoX', 'threeX'].includes(quickRefFilter) && (
               chartViewMode === 'folders' ? (
                 <div className="space-y-3">
                   {refChapterFolders.length === 0 ? (

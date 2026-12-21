@@ -467,5 +467,6 @@ module.exports = {
   pullCustomKjvReferences,
   verseMatchesDivision,
   computeCountsByDivision,
-  fetchKjvBook
+  fetchKjvBook,
+  normalizeBookName
 };

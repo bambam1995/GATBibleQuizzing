@@ -498,7 +498,7 @@ function parseQuestionsFromText(rawText) {
   return parsed;
 }
 
-async function extractQuestionSetFromBuffer(buffer, format) {
+async function extractDocumentText(buffer, format) {
   let extractedText = '';
   let warning = null;
 
@@ -506,7 +506,7 @@ async function extractQuestionSetFromBuffer(buffer, format) {
     if (format === 'pdf') {
       extractedText = await extractPdfText(buffer);
       if (!extractedText) {
-        warning = 'PDF uploaded successfully, but no selectable text was found (it may be a scanned/image PDF). Team members can still view/download it, or you can paste questions manually.';
+        warning = 'File uploaded successfully, but no selectable text was found (it may be a scanned/image PDF). Team members can still view/download it, or you can enter entries manually.';
       }
     } else if (format === 'docx') {
       extractedText = extractDocxText(buffer);
@@ -515,11 +515,11 @@ async function extractQuestionSetFromBuffer(buffer, format) {
     } else if (format === 'doc') {
       extractedText = extractLegacyDocText(buffer);
       if (!extractedText) {
-        warning = 'Legacy .doc file uploaded successfully! No plain text could be extracted automatically — team members can still download it, or paste questions to enable Quiz Drill & Mock Quiz.';
+        warning = 'Legacy .doc file uploaded successfully! No plain text could be extracted automatically — team members can still download it, or add entries manually.';
       }
     }
   } catch (err) {
-    warning = `File saved for download, but automatic text extraction failed (${err.message}). You can still paste/edit questions manually.`;
+    warning = `File saved for download, but automatic text extraction failed (${err.message}). You can still add entries manually.`;
     extractedText = '';
   }
 
@@ -527,11 +527,17 @@ async function extractQuestionSetFromBuffer(buffer, format) {
     extractedText = extractedText.slice(0, MAX_EXTRACTED_CHARS);
   }
 
+  return { extractedText, warning };
+}
+
+async function extractQuestionSetFromBuffer(buffer, format) {
+  const { extractedText, warning } = await extractDocumentText(buffer, format);
   const questions = extractedText ? parseQuestionsFromText(extractedText) : [];
   return { extractedText, questions, warning };
 }
 
 module.exports = {
+  extractDocumentText,
   extractQuestionSetFromBuffer,
   parseQuestionsFromText,
   extractDocxText,

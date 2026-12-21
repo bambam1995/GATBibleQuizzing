@@ -14,6 +14,7 @@ const {
   writeAtomicBackupJson,
   generateTeamCode,
   createDefaultTeamChannels,
+  ensureDefaultPointsOfInterpretation,
   syncNtxUpci2027ForTeam
 } = require('../db');
 const {
@@ -24,7 +25,14 @@ const {
 } = require('../officialMaterial');
 const { extractQuickReference, tokenize, computeUniqueWordsMap, buildWordConcordance, buildUniqueBeginnings } = require('../uniqueWords');
 const { getRuleManualData, generateRuleManualPdfBuffer, generateRuleManualDocxBuffer } = require('../ruleManual');
-const { extractQuestionSetFromBuffer, parseQuestionsFromText } = require('../questionParser');
+const { extractDocumentText, extractQuestionSetFromBuffer, parseQuestionsFromText } = require('../questionParser');
+const {
+  POI_SEASONS,
+  POI_GENERAL_RULES,
+  POI_CATEGORIES,
+  normalizePoiReference,
+  parsePoiEntriesFromText
+} = require('../poiData');
 const { getPublicVapidKey, sendPausedSessionNotifications, sendChatChannelNotifications } = require('../push');
 const { hashPassword, verifyPassword, generateSessionToken, sanitizeUser } = require('../auth');
 
@@ -261,6 +269,7 @@ function createApiRouter(io, getNetworkInfo, port) {
       `).run(teamId, String(name).trim(), cleanUsername, hash, salt, validDivs[validDivs.length - 1]).lastInsertRowid;
 
       createDefaultTeamChannels(teamId, coachId, String(name).trim(), String(teamName).trim());
+      ensureDefaultPointsOfInterpretation(teamId);
       syncNtxUpci2027ForTeam(db, teamId, { replaceLegacy: false });
 
       db.prepare(`
@@ -1521,6 +1530,31 @@ function createApiRouter(io, getNetworkInfo, port) {
     `).all(teamId);
   }
 
+  function listPoiEntries(teamId, { season = '', reference = '' } = {}) {
+    ensureDefaultPointsOfInterpretation(teamId);
+    let sql = 'SELECT * FROM points_of_interpretation WHERE team_id = ?';
+    const params = [teamId];
+    if (season && String(season).trim() && String(season).trim().toLowerCase() !== 'all') {
+      sql += ' AND season = ?';
+      params.push(String(season).trim());
+    }
+    if (reference && String(reference).trim()) {
+      sql += ' AND LOWER(reference) = LOWER(?)';
+      params.push(normalizePoiReference(reference));
+    }
+    sql += " ORDER BY CASE WHEN reference = '' THEN 0 ELSE 1 END, season DESC, reference ASC, id ASC";
+    return db.prepare(sql).all(...params);
+  }
+
+  function listPoiDocuments(teamId) {
+    return db.prepare(`
+      SELECT id, team_id, division, season, title, filename, format, mime_type, size_bytes, uploaded_by, uploaded_at
+      FROM poi_documents
+      WHERE team_id = ?
+      ORDER BY uploaded_at DESC, id DESC
+    `).all(teamId);
+  }
+
   function buildTeamRuleManual(req, divisionParam) {
     const presets = db
       .prepare("SELECT * FROM division_presets ORDER BY CASE id WHEN 'junior' THEN 1 WHEN 'senior' THEN 2 ELSE 3 END")
@@ -1532,15 +1566,19 @@ function createApiRouter(io, getNetworkInfo, port) {
       if (rawSeason) activeSeason = JSON.parse(rawSeason);
     } catch (_) {}
     const coachNotes = getAppConfig(`rule_notes_team_${req.user.team_id}`) || '';
+    const poiEntries = listPoiEntries(req.user.team_id);
     const manual = getRuleManualData({
       division: divisionParam || req.user.division || 'junior',
       presets,
       teamName: team?.name || 'UPCI Quiz Team',
       activeSeason,
-      coachNotes
+      coachNotes,
+      poiEntries
     });
     return {
       ...manual,
+      poiEntries,
+      poiDocuments: listPoiDocuments(req.user.team_id),
       officialFiles: listOfficialManualFiles(req.user.team_id),
       officialPortals: {
         pph: 'https://pentecostalpublishing.com',
@@ -1675,6 +1713,238 @@ function createApiRouter(io, getNetworkInfo, port) {
     } catch (err) {
       return res.status(500).json({ error: `Failed to generate rule manual: ${err.message}` });
     }
+  });
+
+  // =========================================================================
+  // POINTS OF INTERPRETATION (PoI) — EXPERIENCED DIVISION (UPCI SBQ)
+  // =========================================================================
+  router.get('/poi', (req, res) => {
+    const season = String(req.query.season || '').trim();
+    const reference = String(req.query.reference || '').trim();
+    res.json({
+      seasons: POI_SEASONS,
+      generalRules: POI_GENERAL_RULES,
+      categories: POI_CATEGORIES,
+      entries: listPoiEntries(req.user.team_id, { season, reference }),
+      documents: listPoiDocuments(req.user.team_id)
+    });
+  });
+
+  router.post('/poi/entries', requireRole('coach'), async (req, res) => {
+    const {
+      season = '2027',
+      category = 'General Rule',
+      reference = '',
+      title = '',
+      ruling = ''
+    } = req.body || {};
+
+    const cleanTitle = String(title || '').trim();
+    const cleanRuling = String(ruling || '').trim();
+    if (!cleanTitle || !cleanRuling) {
+      return res.status(400).json({ error: 'Title and ruling text are required.' });
+    }
+
+    const normRef = normalizePoiReference(reference);
+    const normSeason = String(season || '2027').trim() || '2027';
+    const normCategory = String(category || 'General Rule').trim() || 'General Rule';
+
+    const info = db.prepare(`
+      INSERT INTO points_of_interpretation (
+        team_id, division, season, category, reference, title, ruling, is_default, created_by
+      ) VALUES (?, 'Experienced', ?, ?, ?, ?, ?, 0, ?)
+    `).run(req.user.team_id, normSeason, normCategory, normRef, cleanTitle, cleanRuling, req.user.name);
+
+    await syncCloudDb();
+    io.to(`team:${req.user.team_id}`).emit('team:updated');
+
+    const created = db.prepare('SELECT * FROM points_of_interpretation WHERE id = ?').get(info.lastInsertRowid);
+    res.status(201).json(created);
+  });
+
+  router.put('/poi/entries/:id', requireRole('coach'), async (req, res) => {
+    const id = Number(req.params.id);
+    const existing = db.prepare(
+      'SELECT * FROM points_of_interpretation WHERE id = ? AND team_id = ?'
+    ).get(id, req.user.team_id);
+    if (!existing) {
+      return res.status(404).json({ error: 'Point of Interpretation entry not found.' });
+    }
+
+    const season = String(req.body?.season !== undefined ? req.body.season : existing.season).trim() || existing.season;
+    const category = String(req.body?.category !== undefined ? req.body.category : existing.category).trim() || existing.category;
+    const reference = req.body?.reference !== undefined ? normalizePoiReference(req.body.reference) : existing.reference;
+    const title = String(req.body?.title !== undefined ? req.body.title : existing.title).trim();
+    const ruling = String(req.body?.ruling !== undefined ? req.body.ruling : existing.ruling).trim();
+
+    if (!title || !ruling) {
+      return res.status(400).json({ error: 'Title and ruling text are required.' });
+    }
+
+    db.prepare(`
+      UPDATE points_of_interpretation
+      SET season = ?, category = ?, reference = ?, title = ?, ruling = ?, updated_at = datetime('now')
+      WHERE id = ? AND team_id = ?
+    `).run(season, category, reference, title, ruling, id, req.user.team_id);
+
+    await syncCloudDb();
+    io.to(`team:${req.user.team_id}`).emit('team:updated');
+
+    res.json(db.prepare('SELECT * FROM points_of_interpretation WHERE id = ?').get(id));
+  });
+
+  router.delete('/poi/entries/:id', requireRole('coach'), async (req, res) => {
+    const id = Number(req.params.id);
+    const existing = db.prepare(
+      'SELECT id FROM points_of_interpretation WHERE id = ? AND team_id = ?'
+    ).get(id, req.user.team_id);
+    if (!existing) {
+      return res.status(404).json({ error: 'Point of Interpretation entry not found.' });
+    }
+    db.prepare('DELETE FROM points_of_interpretation WHERE id = ? AND team_id = ?').run(id, req.user.team_id);
+    await syncCloudDb();
+    io.to(`team:${req.user.team_id}`).emit('team:updated');
+    res.json({ ok: true });
+  });
+
+  router.post('/poi/documents', requireRole('coach'), async (req, res) => {
+    const {
+      title = '',
+      season = '2027',
+      filename = '',
+      mime_type = '',
+      content_base64 = '',
+      auto_parse = true
+    } = req.body || {};
+
+    const rawName = String(filename || '').trim();
+    if (!rawName || !content_base64) {
+      return res.status(400).json({ error: 'File name and contents are required.' });
+    }
+
+    const lowerName = rawName.toLowerCase();
+    const lowerMime = String(mime_type || '').toLowerCase();
+    let format = null;
+    let resolvedMime = mime_type;
+    if (lowerName.endsWith('.pdf') || lowerMime.includes('pdf')) {
+      format = 'pdf';
+      resolvedMime = 'application/pdf';
+    } else if (lowerName.endsWith('.docx') || lowerMime.includes('wordprocessingml')) {
+      format = 'docx';
+      resolvedMime = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+    } else if (lowerName.endsWith('.doc') || lowerMime.includes('msword')) {
+      format = 'doc';
+      resolvedMime = 'application/msword';
+    } else if (lowerName.endsWith('.rtf') || lowerMime.includes('rtf')) {
+      format = 'rtf';
+      resolvedMime = 'application/rtf';
+    } else {
+      return res.status(400).json({ error: 'Only PDF (.pdf), Word (.docx / .doc), or RTF (.rtf) files are supported.' });
+    }
+
+    const cleanB64 = String(content_base64).replace(/^data:[^;]+;base64,/, '').trim();
+    const buf = Buffer.from(cleanB64, 'base64');
+    if (buf.length === 0) {
+      return res.status(400).json({ error: 'Uploaded file is empty.' });
+    }
+    if (buf.length > 12 * 1024 * 1024) {
+      return res.status(400).json({ error: 'File exceeds the 12 MB upload limit.' });
+    }
+
+    const safeFilename = path.basename(rawName).replace(/["\\/\r\n]/g, '_');
+    const normSeason = String(season || '2027').trim() || '2027';
+    const docTitle = String(title || '').trim() || safeFilename.replace(/\.[^.]+$/, '');
+
+    const { extractedText, warning } = await extractDocumentText(buf, format);
+
+    const docInfo = db.prepare(`
+      INSERT INTO poi_documents (
+        team_id, division, season, title, filename, format, mime_type, size_bytes, content_base64, extracted_text, uploaded_by
+      ) VALUES (?, 'Experienced', ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      req.user.team_id,
+      normSeason,
+      docTitle,
+      safeFilename,
+      format,
+      resolvedMime,
+      buf.length,
+      cleanB64,
+      extractedText || '',
+      req.user.name
+    );
+
+    let importedEntriesCount = 0;
+    if (auto_parse && extractedText) {
+      const parsed = parsePoiEntriesFromText(extractedText, normSeason);
+      if (parsed.length > 0) {
+        const existingRows = db.prepare(
+          'SELECT season, reference, ruling FROM points_of_interpretation WHERE team_id = ?'
+        ).all(req.user.team_id);
+        const existingKeys = new Set(
+          existingRows.map(
+            (r) => `${String(r.season || '').trim()}|${String(r.reference || '').toLowerCase()}|${String(r.ruling || '').toLowerCase()}`
+          )
+        );
+        const ins = db.prepare(`
+          INSERT INTO points_of_interpretation (
+            team_id, division, season, category, reference, title, ruling, is_default, created_by
+          ) VALUES (?, 'Experienced', ?, ?, ?, ?, ?, 0, ?)
+        `);
+        for (const item of parsed) {
+          const key = `${item.season}|${item.reference.toLowerCase()}|${item.ruling.toLowerCase()}`;
+          if (existingKeys.has(key)) continue;
+          existingKeys.add(key);
+          ins.run(req.user.team_id, item.season, item.category, item.reference, item.title, item.ruling, req.user.name);
+          importedEntriesCount++;
+        }
+      }
+    }
+
+    await syncCloudDb();
+    io.to(`team:${req.user.team_id}`).emit('team:updated');
+
+    const savedDoc = db.prepare(`
+      SELECT id, team_id, division, season, title, filename, format, mime_type, size_bytes, uploaded_by, uploaded_at
+      FROM poi_documents
+      WHERE id = ?
+    `).get(docInfo.lastInsertRowid);
+
+    res.status(201).json({
+      document: savedDoc,
+      importedEntriesCount,
+      warning
+    });
+  });
+
+  router.get('/poi/documents/:id/download', (req, res) => {
+    const id = Number(req.params.id);
+    const inline = req.query.inline === '1' || req.query.inline === 'true';
+    const row = db.prepare(
+      'SELECT * FROM poi_documents WHERE id = ? AND team_id = ?'
+    ).get(id, req.user.team_id);
+    if (!row) {
+      return res.status(404).json({ error: 'Points of Interpretation document not found.' });
+    }
+    const buf = Buffer.from(row.content_base64 || '', 'base64');
+    const safeFilename = String(row.filename || `UPCI_PoI_${row.season}.${row.format}`).replace(/["\\/\r\n]/g, '_');
+    res.setHeader('Content-Type', row.mime_type || 'application/octet-stream');
+    res.setHeader('Content-Disposition', `${inline ? 'inline' : 'attachment'}; filename="${safeFilename}"`);
+    res.send(buf);
+  });
+
+  router.delete('/poi/documents/:id', requireRole('coach'), async (req, res) => {
+    const id = Number(req.params.id);
+    const existing = db.prepare(
+      'SELECT id FROM poi_documents WHERE id = ? AND team_id = ?'
+    ).get(id, req.user.team_id);
+    if (!existing) {
+      return res.status(404).json({ error: 'Points of Interpretation document not found.' });
+    }
+    db.prepare('DELETE FROM poi_documents WHERE id = ? AND team_id = ?').run(id, req.user.team_id);
+    await syncCloudDb();
+    io.to(`team:${req.user.team_id}`).emit('team:updated');
+    res.json({ ok: true });
   });
 
   function hydrateMatch(matchRow) {
@@ -2236,6 +2506,21 @@ function createApiRouter(io, getNetworkInfo, port) {
     const ubMap = getUniqueBeginningsMapForDivision(quizzerDivision);
     let fallbackUbMap = null;
 
+    const poiByRef = new Map();
+    if (['Experienced', 'Senior'].includes(quizzerDivision)) {
+      const poiRows = db.prepare(`
+        SELECT id, season, category, reference, title, ruling
+        FROM points_of_interpretation
+        WHERE team_id = ? AND reference != ''
+        ORDER BY season DESC, id ASC
+      `).all(row.team_id);
+      for (const p of poiRows) {
+        const refKey = normalizePoiReference(p.reference).toLowerCase();
+        if (!poiByRef.has(refKey)) poiByRef.set(refKey, []);
+        poiByRef.get(refKey).push(p);
+      }
+    }
+
     const progRows = db.prepare(`
       SELECT verse_id, mastery_level, correct_streak, total_correct, total_errors, last_quizzed_at
       FROM quizzer_progress
@@ -2254,12 +2539,15 @@ function createApiRouter(io, getNetworkInfo, port) {
           if (!fallbackUbMap) fallbackUbMap = getUniqueBeginningsMapForDivision('All');
           ub = fallbackUbMap.get(v.id);
         }
+        const refStr = `${v.book} ${v.chapter}:${v.verse}`;
+        const poiNotes = poiByRef.get(refStr.toLowerCase()) || [];
         return [v.id, {
           ...v,
           unique_words: JSON.parse(v.unique_words || '[]'),
           unique_beginning_count: ub ? ub.wordCount : 0,
           unique_beginning: ub ? ub.uniqueBeginning : '',
-          reference: `${v.book} ${v.chapter}:${v.verse}`,
+          poi_notes: poiNotes,
+          reference: refStr,
           mastery_level: prog ? prog.mastery_level : 1,
           correct_streak: prog ? prog.correct_streak : 0,
           total_correct: prog ? prog.total_correct : 0,

@@ -13,6 +13,7 @@ const {
   ShadingType,
   AlignmentType
 } = require('docx');
+const { POI_SEASONS, POI_GENERAL_RULES, POI_CATEGORIES } = require('./poiData');
 
 const DEFAULT_JUNIOR = {
   id: 'junior',
@@ -120,7 +121,7 @@ function formatTeamBonuses(p) {
   return `+${b3} (3rd) / +${b4} (4th) / +${b5} (5th)`;
 }
 
-function getRuleManualData({ division, presets = [], teamName = 'UPCI Quiz Team', activeSeason = null, coachNotes = '' }) {
+function getRuleManualData({ division, presets = [], teamName = 'UPCI Quiz Team', activeSeason = null, coachNotes = '', poiEntries = [] }) {
   const divisionKey = normalizeDivisionKey(division);
   const meta = DIVISION_META[divisionKey];
 
@@ -130,6 +131,7 @@ function getRuleManualData({ division, presets = [], teamName = 'UPCI Quiz Team'
 
   const isAll = divisionKey === 'all';
   const isSeniorTrack = meta.presetId === 'senior';
+  const isExperiencedOrAll = divisionKey === 'experienced' || divisionKey === 'all';
 
   const comparisonTable = [
     { metric: 'Regular Questions per Match', junior: `${junior.question_count} Questions (+20pt OT)`, senior: `${senior.question_count} Questions (+20pt / 10pt OT)` },
@@ -331,11 +333,37 @@ function getRuleManualData({ division, presets = [], teamName = 'UPCI Quiz Team'
     }
   ];
 
+  if (isExperiencedOrAll) {
+    const poiBullets = [
+      'Official Purpose: The UPCI Points of Interpretation (PoI) are official clarification documents published by UPCI Youth Ministries for Senior Bible Quizzing (SBQ). They establish standardized rules on wording, pronoun antecedents, grammar, and acceptable question/answer scopes for each competition season.',
+      ...POI_SEASONS.map((s) => `${s.season} Season ("${s.theme}"): ${s.summary}`),
+      ...POI_GENERAL_RULES.map((r) => `${r.title}: ${r.ruling}`)
+    ];
+    const customPoiEntries = (Array.isArray(poiEntries) ? poiEntries : []).filter(
+      (e) => (e.reference && String(e.reference).trim()) || !e.is_default
+    );
+    const maxExported = 40;
+    for (const entry of customPoiEntries.slice(0, maxExported)) {
+      const refPart = entry.reference ? `${entry.reference} — ` : '';
+      poiBullets.push(`[${entry.season || '2027'}] ${refPart}${entry.title}: ${entry.ruling}`);
+    }
+    if (customPoiEntries.length > maxExported) {
+      poiBullets.push(`...and ${customPoiEntries.length - maxExported} additional verse rulings available inside Sword Drills.`);
+    }
+
+    sections.push({
+      id: 'points-of-interpretation',
+      title: `${sections.length + 1}. Points of Interpretation (PoI) — Experienced Division (UPCI SBQ)`,
+      summary: 'Official UPCI Youth Ministries SBQ wording, pronoun antecedent, and grammar rulings',
+      bullets: poiBullets
+    });
+  }
+
   const trimmedNotes = String(coachNotes || '').trim();
   if (trimmedNotes) {
     sections.push({
       id: 'coach-notes',
-      title: '8. Team / District Coach Notes',
+      title: `${sections.length + 1}. Team / District Coach Notes`,
       summary: 'Custom guidelines added by your Head Coach',
       bullets: trimmedNotes.split(/\r?\n/).map((l) => l.trim()).filter(Boolean)
     });
@@ -343,7 +371,7 @@ function getRuleManualData({ division, presets = [], teamName = 'UPCI Quiz Team'
 
   sections.push({
     id: 'authority',
-    title: trimmedNotes ? '9. Official UPCI Authority Note' : '8. Official UPCI Authority Note',
+    title: `${sections.length + 1}. Official UPCI Authority Note`,
     summary: 'Rulebook precedence & live team preset sync',
     bullets: [
       'Scoring numbers, timer durations, and thresholds in this manual reflect your team\'s live Coach Preset configuration in Sword Drills.',
@@ -367,6 +395,12 @@ function getRuleManualData({ division, presets = [], teamName = 'UPCI Quiz Team'
     coachNotes: trimmedNotes,
     isAll,
     isSeniorTrack,
+    poiSummary: {
+      enabled: isExperiencedOrAll,
+      seasons: POI_SEASONS,
+      generalRules: POI_GENERAL_RULES,
+      categories: POI_CATEGORIES
+    },
     quickStats,
     comparisonTable,
     sections

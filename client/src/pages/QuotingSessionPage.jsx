@@ -1757,6 +1757,21 @@ export default function QuotingSessionPage() {
                           );
                         })}
                       </div>
+                      {Array.isArray(currentVerse?.poi_notes) && currentVerse.poi_notes.length > 0 && (
+                        <div className="rounded-xl bg-amber-950/25 border border-amber-500/35 p-3 space-y-1.5">
+                          <div className="text-[11px] font-extrabold uppercase tracking-wider text-amber-300">
+                            UPCI Points of Interpretation ({currentVerse.reference})
+                          </div>
+                          {currentVerse.poi_notes.map((p) => (
+                            <div key={p.id} className="text-xs text-amber-100/95 leading-relaxed">
+                              <span className="inline-block px-1.5 py-0.5 mr-1.5 rounded bg-amber-500/20 border border-amber-500/35 text-[10px] font-bold text-amber-200">
+                                {p.category}
+                              </span>
+                              <strong className="text-white">{p.title}:</strong> {p.ruling}
+                            </div>
+                          ))}
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>

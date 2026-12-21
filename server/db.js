@@ -3,6 +3,7 @@ const fs = require('fs');
 const { computeUniqueWordsMap } = require('./uniqueWords');
 const { hashPassword } = require('./auth');
 const { syncNtxUpci2027ForTeam } = require('./ntxCalendar');
+const { POI_GENERAL_RULES } = require('./poiData');
 
 const DATA_DIR = process.env.DATA_DIR
   ? path.resolve(process.env.DATA_DIR)
@@ -587,6 +588,39 @@ function initSchema() {
       updated_at TEXT DEFAULT (datetime('now'))
     );
     CREATE INDEX IF NOT EXISTS idx_question_sets_team ON question_sets(team_id);
+
+    CREATE TABLE IF NOT EXISTS points_of_interpretation (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      team_id INTEGER NOT NULL DEFAULT 1,
+      division TEXT NOT NULL DEFAULT 'Experienced',
+      season TEXT NOT NULL DEFAULT '2027',
+      category TEXT NOT NULL DEFAULT 'General Rule',
+      reference TEXT NOT NULL DEFAULT '',
+      title TEXT NOT NULL,
+      ruling TEXT NOT NULL,
+      is_default INTEGER NOT NULL DEFAULT 0,
+      created_by TEXT NOT NULL DEFAULT 'UPCI Youth Ministries',
+      created_at TEXT DEFAULT (datetime('now')),
+      updated_at TEXT DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_poi_team ON points_of_interpretation(team_id);
+
+    CREATE TABLE IF NOT EXISTS poi_documents (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      team_id INTEGER NOT NULL DEFAULT 1,
+      division TEXT NOT NULL DEFAULT 'Experienced',
+      season TEXT NOT NULL DEFAULT '2027',
+      title TEXT NOT NULL,
+      filename TEXT NOT NULL,
+      format TEXT NOT NULL CHECK(format IN ('pdf', 'doc', 'docx', 'rtf')),
+      mime_type TEXT NOT NULL,
+      size_bytes INTEGER NOT NULL DEFAULT 0,
+      content_base64 TEXT NOT NULL DEFAULT '',
+      extracted_text TEXT NOT NULL DEFAULT '',
+      uploaded_by TEXT NOT NULL,
+      uploaded_at TEXT DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_poi_docs_team ON poi_documents(team_id);
   `);
   if (!IS_CLOUD_SYNC) {
     try {
@@ -877,6 +911,23 @@ function generateTeamCode(prefix = 'TEAM') {
   return `${clean}-${Date.now().toString().slice(-5)}`;
 }
 
+function ensureDefaultPointsOfInterpretation(teamId) {
+  const tid = Number(teamId) || 1;
+  const row = db.prepare(
+    'SELECT COUNT(*) AS c FROM points_of_interpretation WHERE team_id = ? AND is_default = 1'
+  ).get(tid);
+  if (row && Number(row.c) > 0) return;
+
+  const ins = db.prepare(`
+    INSERT INTO points_of_interpretation (
+      team_id, division, season, category, reference, title, ruling, is_default, created_by
+    ) VALUES (?, 'Experienced', '2027', ?, '', ?, ?, 1, 'UPCI Youth Ministries')
+  `);
+  for (const rule of POI_GENERAL_RULES) {
+    ins.run(tid, rule.category, rule.title, rule.ruling);
+  }
+}
+
 function createDefaultTeamChannels(teamId, coachId, coachName, teamName) {
   const insertChannel = db.prepare(
     'INSERT INTO channels (team_id, slug, name, description, allowed_roles_json) VALUES (?, ?, ?, ?, ?)'
@@ -990,6 +1041,8 @@ function seedDatabase(forceReset = false) {
       DELETE FROM auth_sessions;
       DELETE FROM rule_manual_files;
       DELETE FROM question_sets;
+      DELETE FROM points_of_interpretation;
+      DELETE FROM poi_documents;
       DELETE FROM channel_notification_prefs;
       DELETE FROM daily_assignments;
       DELETE FROM parent_quizzer_links;
@@ -1017,13 +1070,18 @@ function seedDatabase(forceReset = false) {
   }
 
   const userCount = db.prepare('SELECT COUNT(*) as c FROM users').get().c;
-  if (userCount > 0 && !forceReset) return;
+  if (userCount > 0 && !forceReset) {
+    const existingTeams = db.prepare('SELECT id FROM teams').all();
+    for (const t of existingTeams) ensureDefaultPointsOfInterpretation(t.id);
+    return;
+  }
 
   // 0. Ensure Default Team #1
   db.prepare(`
     INSERT OR IGNORE INTO teams (id, name, join_code, coach_code, active_divisions_json)
     VALUES (1, 'GAT Bible Quizzing', 'GAT-2026', 'COACH-2026', ?)
   `).run(JSON.stringify(['Beginner', 'Junior', 'Intermediate', 'Experienced']));
+  ensureDefaultPointsOfInterpretation(1);
 
   // 1. Seed Official UPCI Division Presets (Junior & Senior only)
   const insertPreset = db.prepare(`
@@ -1335,7 +1393,7 @@ function seedDatabase(forceReset = false) {
 
 function exportFullSnapshot() {
   const tables = [
-    'teams', 'rule_manual_files', 'question_sets', 'users', 'parent_quizzer_links', 'verses', 'quizzer_progress', 'daily_assignments', 'verse_context_notes', 'division_presets',
+    'teams', 'rule_manual_files', 'question_sets', 'points_of_interpretation', 'poi_documents', 'users', 'parent_quizzer_links', 'verses', 'quizzer_progress', 'daily_assignments', 'verse_context_notes', 'division_presets',
     'matches', 'match_events', 'quoting_sessions', 'channels', 'channel_notification_prefs',
     'messages', 'message_reactions', 'tournaments', 'weekly_goals', 'notifications',
     'game_scores', 'verse_climb_progress'
@@ -1369,7 +1427,7 @@ function importFullSnapshot(snapshot) {
   writeAtomicBackupJson();
 
   const order = [
-    'division_presets', 'teams', 'rule_manual_files', 'question_sets', 'users', 'parent_quizzer_links', 'verses', 'quizzer_progress', 'daily_assignments', 'verse_context_notes',
+    'division_presets', 'teams', 'rule_manual_files', 'question_sets', 'points_of_interpretation', 'poi_documents', 'users', 'parent_quizzer_links', 'verses', 'quizzer_progress', 'daily_assignments', 'verse_context_notes',
     'channels', 'channel_notification_prefs', 'messages', 'message_reactions', 'tournaments', 'weekly_goals',
     'matches', 'match_events', 'quoting_sessions', 'notifications',
     'game_scores', 'verse_climb_progress'
@@ -1470,6 +1528,7 @@ module.exports = {
   writeAtomicBackupJson,
   generateTeamCode,
   createDefaultTeamChannels,
+  ensureDefaultPointsOfInterpretation,
   migrateGameScoresConstraint,
   migrateDivisionPresetsToJuniorSenior,
   migrateSeniorSubDivisionToExperienced,
