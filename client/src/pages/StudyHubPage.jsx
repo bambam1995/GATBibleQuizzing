@@ -35,6 +35,41 @@ import {
 import { useApp } from '../context/AppContext';
 import { apiFetch, getAuthToken, MASTERY_META } from '../utils/api';
 
+const STUDY_LEVEL_OPTIONS = [
+  {
+    level: 1,
+    short: 'L1',
+    label: 'Exposed',
+    hint: 'First time / rough',
+    cls: 'border-rose-500/40 bg-rose-500/10 hover:bg-rose-500/20 text-rose-200',
+    activeCls: 'border-rose-400 bg-rose-500/25 text-white ring-1 ring-rose-400'
+  },
+  {
+    level: 2,
+    short: 'L2',
+    label: 'Familiar',
+    hint: 'Needs prompts',
+    cls: 'border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/20 text-amber-200',
+    activeCls: 'border-amber-400 bg-amber-500/25 text-white ring-1 ring-amber-400'
+  },
+  {
+    level: 3,
+    short: 'L3',
+    label: 'Recitable',
+    hint: 'Full verse, pauses',
+    cls: 'border-sky-500/40 bg-sky-500/10 hover:bg-sky-500/20 text-sky-200',
+    activeCls: 'border-sky-400 bg-sky-500/25 text-white ring-1 ring-sky-400'
+  },
+  {
+    level: 4,
+    short: 'L4',
+    label: 'Quiz-Ready',
+    hint: 'Automatic',
+    cls: 'border-emerald-500/40 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-200',
+    activeCls: 'border-emerald-400 bg-emerald-500/25 text-white ring-1 ring-emerald-400'
+  }
+];
+
 function cleanTokenClient(token) {
   return String(token || '')
     .replace(/[.,;:!?"()—–-]/g, '')
@@ -244,6 +279,7 @@ export default function StudyHubPage() {
 
   // Flashcards quick flip
   const [cardFlipped, setCardFlipped] = useState(false);
+  const [savingLevel, setSavingLevel] = useState(false);
 
   const effectiveQuizzerId =
     defaultQuizzerId || (currentUser?.role === 'quizzer' ? currentUser.id : null);
@@ -693,7 +729,41 @@ export default function StudyHubPage() {
     }
   };
 
-  // Method 1: Phrase-Chaining rep handler
+  const recordStudyLevel = async (level, { advanceNext = false, completeAssignment = true } = {}) => {
+    if (!currentVerse || !effectiveQuizzerId || savingLevel) return;
+    setSavingLevel(true);
+    try {
+      const res = await apiFetch('/api/progress/update', {
+        method: 'POST',
+        body: JSON.stringify({
+          quizzer_id: effectiveQuizzerId,
+          verse_id: currentVerse.id,
+          mastery_level: Number(level),
+          complete_assignment: completeAssignment
+        })
+      });
+      setProgressMap((prev) => {
+        const next = new Map(prev);
+        next.set(currentVerse.id, res.newLevel);
+        return next;
+      });
+      addToast({
+        type: 'success',
+        title: `${currentVerse.reference} Saved`,
+        body: `Mastery set to ${MASTERY_META[res.newLevel]?.label || `Level ${res.newLevel}`}`,
+        duration: 3000
+      });
+      if (advanceNext) {
+        setSelectedIdx((i) => (i + 1) % Math.max(1, studyVerses.length));
+      }
+    } catch (err) {
+      addToast({ type: 'error', title: 'Update Failed', body: err.message });
+    } finally {
+      setSavingLevel(false);
+    }
+  };
+
+  // Method 1: Phrase-Chaining rep handler (lets user pick L1–L4 instead of auto-bumping)
   const handlePhraseRep = () => {
     const nextRep = phraseReps + 1;
     if (nextRep >= targetReps) {
@@ -708,7 +778,6 @@ export default function StudyHubPage() {
         });
       } else {
         setPhraseReps(targetReps);
-        recordStudyReview('got_it');
       }
     } else {
       setPhraseReps(nextRep);
@@ -1384,26 +1453,69 @@ export default function StudyHubPage() {
                   );
                 })()}
 
-                {/* Rep Tap Button */}
-                <div className="flex flex-col sm:flex-row items-center gap-3">
-                  <button
-                    onClick={handlePhraseRep}
-                    className="w-full sm:flex-1 py-4 rounded-2xl bg-gradient-to-r from-indigo-600 to-emerald-600 hover:from-indigo-500 hover:to-emerald-500 active:scale-[0.99] text-white font-black text-base shadow-xl transition"
-                  >
-                    {phraseStage === phrases.length && phraseReps >= targetReps
-                      ? 'Verse Locked! Tap to Record Mastery ✓'
-                      : `Say Aloud & Tap Rep (${phraseReps} / ${targetReps})`}
-                  </button>
-                  <button
-                    onClick={() => {
-                      setPhraseStage(1);
-                      setPhraseReps(0);
-                    }}
-                    className="px-4 py-4 rounded-2xl bg-slate-800 hover:bg-slate-700 text-xs font-bold text-slate-300"
-                  >
-                    Reset Chain
-                  </button>
-                </div>
+                {/* Rep Tap Button / Level Picker Once Chain Is Complete */}
+                {phraseStage === phrases.length && phraseReps >= targetReps ? (
+                  <div className="rounded-2xl bg-[#0b0f19] border border-emerald-500/40 p-4 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <div className="text-sm font-extrabold text-emerald-300">
+                          Chain Complete! Choose the mastery level to save:
+                        </div>
+                        <p className="text-[11px] text-slate-400">
+                          Pick where {currentVerse.reference} truly is today (learning it for the first time is usually L1 or L2).
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPhraseStage(1);
+                          setPhraseReps(0);
+                        }}
+                        className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-[11px] font-bold text-slate-300"
+                      >
+                        Reset Chain
+                      </button>
+                    </div>
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                      {STUDY_LEVEL_OPTIONS.map((opt) => {
+                        const isNow = (progressMap.get(currentVerse.id) ?? 1) === opt.level;
+                        return (
+                          <button
+                            key={opt.level}
+                            type="button"
+                            disabled={savingLevel || !effectiveQuizzerId}
+                            onClick={() => recordStudyLevel(opt.level)}
+                            className={`rounded-xl border px-3 py-2.5 text-left transition disabled:opacity-50 ${isNow ? opt.activeCls : opt.cls}`}
+                          >
+                            <div className="text-xs font-black flex items-center justify-between gap-1">
+                              <span>{opt.short} • {opt.label}</span>
+                              {isNow && <span className="text-[10px] opacity-90">now</span>}
+                            </div>
+                            <div className="text-[10px] opacity-80 mt-0.5">{opt.hint}</div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ) : (
+                  <div className="flex flex-col sm:flex-row items-center gap-3">
+                    <button
+                      onClick={handlePhraseRep}
+                      className="w-full sm:flex-1 py-4 rounded-2xl bg-gradient-to-r from-indigo-600 to-emerald-600 hover:from-indigo-500 hover:to-emerald-500 active:scale-[0.99] text-white font-black text-base shadow-xl transition"
+                    >
+                      {`Say Aloud & Tap Rep (${phraseReps} / ${targetReps})`}
+                    </button>
+                    <button
+                      onClick={() => {
+                        setPhraseStage(1);
+                        setPhraseReps(0);
+                      }}
+                      className="px-4 py-4 rounded-2xl bg-slate-800 hover:bg-slate-700 text-xs font-bold text-slate-300"
+                    >
+                      Reset Chain
+                    </button>
+                  </div>
+                )}
               </div>
             )}
 
@@ -1492,17 +1604,17 @@ export default function StudyHubPage() {
 
                 {wholeStep === 'verify' && wholeVerifyResult && (
                   <div className="space-y-4">
-                    <div className="flex items-center justify-between p-4 rounded-xl bg-slate-900 border border-slate-800">
-                      <div>
-                        <div className="text-xs text-slate-400">Exact Word + Punctuation Accuracy</div>
-                        <div className="text-2xl font-black text-white">
-                          {wholeVerifyResult.accuracy}%{' '}
-                          <span className="text-xs font-normal text-slate-400">
-                            ({wholeVerifyResult.exactMatches}/{wholeVerifyResult.total} exact)
-                          </span>
+                    <div className="p-4 rounded-xl bg-slate-900 border border-slate-800 space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <div className="text-xs text-slate-400">Exact Word + Punctuation Accuracy</div>
+                          <div className="text-2xl font-black text-white">
+                            {wholeVerifyResult.accuracy}%{' '}
+                            <span className="text-xs font-normal text-slate-400">
+                              ({wholeVerifyResult.exactMatches}/{wholeVerifyResult.total} exact)
+                            </span>
+                          </div>
                         </div>
-                      </div>
-                      <div className="flex gap-2">
                         <button
                           onClick={() => {
                             setWholeTyped('');
@@ -1512,12 +1624,28 @@ export default function StudyHubPage() {
                         >
                           Try Again
                         </button>
-                        <button
-                          onClick={() => recordStudyReview(wholeVerifyResult.accuracy >= 90 ? 'got_it' : 'missed')}
-                          className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs font-bold text-white"
-                        >
-                          Save Result
-                        </button>
+                      </div>
+                      <div className="space-y-1.5">
+                        <div className="text-[11px] font-bold text-slate-300">
+                          Choose Level to Save:
+                        </div>
+                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                          {STUDY_LEVEL_OPTIONS.map((opt) => {
+                            const isNow = (progressMap.get(currentVerse.id) ?? 1) === opt.level;
+                            return (
+                              <button
+                                key={opt.level}
+                                type="button"
+                                disabled={savingLevel || !effectiveQuizzerId}
+                                onClick={() => recordStudyLevel(opt.level)}
+                                className={`rounded-xl border px-3 py-2 text-left transition disabled:opacity-50 ${isNow ? opt.activeCls : opt.cls}`}
+                              >
+                                <div className="text-xs font-black">{opt.short} • {opt.label}</div>
+                                <div className="text-[10px] opacity-80">{opt.hint}</div>
+                              </button>
+                            );
+                          })}
+                        </div>
                       </div>
                     </div>
 
@@ -2033,28 +2161,69 @@ export default function StudyHubPage() {
                   )}
                 </div>
 
-                <div className="grid grid-cols-2 gap-3">
-                  <button
-                    onClick={() => {
-                      recordStudyReview('missed');
-                      setSelectedIdx((i) => (i + 1) % Math.max(1, studyVerses.length));
-                    }}
-                    className="py-3 rounded-xl bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/40 text-rose-300 font-extrabold text-sm flex items-center justify-center gap-2"
-                  >
-                    <X className="w-4 h-4" /> Missed (Level 1/2)
-                  </button>
-                  <button
-                    onClick={() => {
-                      recordStudyReview('got_it');
-                      setSelectedIdx((i) => (i + 1) % Math.max(1, studyVerses.length));
-                    }}
-                    className="py-3 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/40 text-emerald-300 font-extrabold text-sm flex items-center justify-center gap-2"
-                  >
-                    <Check className="w-4 h-4" /> Got It! (Level 3/4)
-                  </button>
+                <div className="space-y-2">
+                  <div className="text-center text-xs font-semibold text-slate-300">
+                    Tap the mastery level to save &amp; go to next card:
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                    {STUDY_LEVEL_OPTIONS.map((opt) => {
+                      const isNow = (progressMap.get(currentVerse.id) ?? 1) === opt.level;
+                      return (
+                        <button
+                          key={opt.level}
+                          type="button"
+                          disabled={savingLevel || !effectiveQuizzerId}
+                          onClick={() => recordStudyLevel(opt.level, { advanceNext: true })}
+                          className={`rounded-xl border px-3 py-3 text-left transition disabled:opacity-50 ${isNow ? opt.activeCls : opt.cls}`}
+                        >
+                          <div className="text-xs font-black flex items-center justify-between gap-1">
+                            <span>{opt.short} • {opt.label}</span>
+                            {isNow && <span className="text-[10px] opacity-90">now</span>}
+                          </div>
+                          <div className="text-[10px] opacity-80 mt-0.5">{opt.hint}</div>
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
               </div>
             )}
+
+            {/* Universal Quick-Level Bar (always lets you choose L1–L4 while learning) */}
+            {effectiveQuizzerId &&
+              memMethod !== 'flashcards' &&
+              !(memMethod === 'phrase-chain' && phraseStage === phrases.length && phraseReps >= targetReps) && (
+                <div className="mt-5 pt-4 border-t border-slate-800 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span className="font-bold text-slate-300">
+                      Record Mastery Level for <strong className="text-white">{currentVerse.reference}</strong>
+                    </span>
+                    <span className="text-[11px] text-slate-400">
+                      Current: <strong className="text-white">L{progressMap.get(currentVerse.id) ?? 1}</strong>
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                    {STUDY_LEVEL_OPTIONS.map((opt) => {
+                      const isNow = (progressMap.get(currentVerse.id) ?? 1) === opt.level;
+                      return (
+                        <button
+                          key={opt.level}
+                          type="button"
+                          disabled={savingLevel}
+                          onClick={() => recordStudyLevel(opt.level)}
+                          className={`rounded-xl border px-3 py-2 text-left transition disabled:opacity-50 ${isNow ? opt.activeCls : opt.cls}`}
+                        >
+                          <div className="text-xs font-black flex items-center justify-between gap-1">
+                            <span>{opt.short} • {opt.label}</span>
+                            {isNow && <span className="text-[10px] opacity-90">now</span>}
+                          </div>
+                          <div className="text-[10px] opacity-80">{opt.hint}</div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
           </div>
         </div>
       )}

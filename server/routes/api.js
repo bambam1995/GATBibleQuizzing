@@ -1588,8 +1588,8 @@ function createApiRouter(io, getNetworkInfo, port) {
     res.json(rows);
   });
 
-  router.post('/progress/update', (req, res) => {
-    const { quizzer_id, verse_id, mastery_level, self_grade } = req.body;
+  router.post('/progress/update', async (req, res) => {
+    const { quizzer_id, verse_id, mastery_level, self_grade, complete_assignment = false } = req.body || {};
     const targetQuizzerId = Number(quizzer_id);
     if (!targetQuizzerId || !verse_id) {
       return res.status(400).json({ error: 'quizzer_id and verse_id are required' });
@@ -1626,6 +1626,16 @@ function createApiRouter(io, getNetworkInfo, port) {
     } else if (self_grade === 'reviewed') {
       totalCorrect += 1;
       newLevel = prevLevel < 2 ? 2 : prevLevel;
+    } else if (mastery_level !== undefined && mastery_level !== null && mastery_level !== '') {
+      if (newLevel >= 3) {
+        totalCorrect += 1;
+        streak += 1;
+      } else if (newLevel === 2) {
+        totalCorrect += 1;
+        streak = 0;
+      } else {
+        streak = 0;
+      }
     }
 
     db.prepare(`
@@ -1643,10 +1653,11 @@ function createApiRouter(io, getNetworkInfo, port) {
     const verse = db.prepare('SELECT book, chapter, verse FROM verses WHERE id = ?').get(verse_id);
     const verseRef = verse ? `${verse.book} ${verse.chapter}:${verse.verse}` : `Verse #${verse_id}`;
 
-    if (newLevel >= 3) {
+    if (newLevel >= 3 || Boolean(complete_assignment)) {
       autoCompleteTodayAssignment(targetQuizzerId, verse_id, req.user.team_id);
     }
 
+    await syncCloudDb();
     io.to(`team:${req.user.team_id}`).emit('progress:updated', { quizzer_id: targetQuizzerId, verse_id, prevLevel, newLevel, verseRef });
     res.json({ ok: true, prevLevel, newLevel, correct_streak: streak, verseRef });
   });
@@ -4248,7 +4259,7 @@ function createApiRouter(io, getNetworkInfo, port) {
     res.json(getDailyPlanPayload(qRow, req.user.team_id, payload.date));
   });
 
-  router.patch('/daily-assignments/item/:id', (req, res) => {
+  router.patch('/daily-assignments/item/:id', async (req, res) => {
     const item = db.prepare('SELECT * FROM daily_assignments WHERE id = ?').get(req.params.id);
     if (!item || item.team_id !== req.user.team_id) {
       return res.status(404).json({ error: 'Assignment not found' });
@@ -4256,30 +4267,64 @@ function createApiRouter(io, getNetworkInfo, port) {
     const qRow = authorizeQuizzerAccess(req, res, item.quizzer_id, false);
     if (!qRow) return;
 
-    const nextStatus = item.status === 'completed' ? 'pending' : 'completed';
+    const rawLevel = req.body?.mastery_level;
+    const hasExplicitLevel = rawLevel !== undefined && rawLevel !== null && rawLevel !== '' && Number(rawLevel) >= 1 && Number(rawLevel) <= 4;
+    const chosenLevel = hasExplicitLevel ? Math.max(1, Math.min(4, Number(rawLevel))) : null;
+    const requestedStatus = req.body?.status;
+
+    const nextStatus =
+      requestedStatus === 'pending' || requestedStatus === 'completed'
+        ? requestedStatus
+        : hasExplicitLevel
+        ? 'completed'
+        : item.status === 'completed'
+        ? 'pending'
+        : 'completed';
+
     db.prepare(`
       UPDATE daily_assignments
       SET status = ?, completed_at = CASE WHEN ? = 'completed' THEN datetime('now') ELSE NULL END
       WHERE id = ?
     `).run(nextStatus, nextStatus, item.id);
 
+    let appliedLevel = null;
     if (nextStatus === 'completed') {
       const prog = db.prepare('SELECT * FROM quizzer_progress WHERE quizzer_id = ? AND verse_id = ?').get(item.quizzer_id, item.verse_id);
       const curLvl = prog ? prog.mastery_level : 1;
-      const nextLvl = curLvl < 2 ? 2 : curLvl;
-      db.prepare(`
-        INSERT INTO quizzer_progress (quizzer_id, verse_id, mastery_level, total_correct, last_quizzed_at, updated_at)
-        VALUES (?, ?, ?, 1, datetime('now'), datetime('now'))
-        ON CONFLICT(quizzer_id, verse_id) DO UPDATE SET
-          mastery_level = MAX(quizzer_progress.mastery_level, excluded.mastery_level),
-          last_quizzed_at = datetime('now'),
-          updated_at = datetime('now')
-      `).run(item.quizzer_id, item.verse_id, nextLvl);
-      io.to(`team:${req.user.team_id}`).emit('progress:updated', { quizzer_id: item.quizzer_id, verse_id: item.verse_id });
+      const curCorrect = prog ? Number(prog.total_correct) || 0 : 0;
+      const curStreak = prog ? Number(prog.correct_streak) || 0 : 0;
+
+      if (hasExplicitLevel) {
+        appliedLevel = chosenLevel;
+        const nextCorrect = chosenLevel >= 2 ? curCorrect + 1 : curCorrect;
+        const nextStreak = chosenLevel >= 3 ? curStreak + 1 : 0;
+        db.prepare(`
+          INSERT INTO quizzer_progress (quizzer_id, verse_id, mastery_level, correct_streak, total_correct, last_quizzed_at, updated_at)
+          VALUES (?, ?, ?, ?, ?, datetime('now'), datetime('now'))
+          ON CONFLICT(quizzer_id, verse_id) DO UPDATE SET
+            mastery_level = excluded.mastery_level,
+            correct_streak = excluded.correct_streak,
+            total_correct = excluded.total_correct,
+            last_quizzed_at = datetime('now'),
+            updated_at = datetime('now')
+        `).run(item.quizzer_id, item.verse_id, appliedLevel, nextStreak, nextCorrect);
+      } else {
+        appliedLevel = curLvl < 2 ? 2 : curLvl;
+        db.prepare(`
+          INSERT INTO quizzer_progress (quizzer_id, verse_id, mastery_level, total_correct, last_quizzed_at, updated_at)
+          VALUES (?, ?, ?, 1, datetime('now'), datetime('now'))
+          ON CONFLICT(quizzer_id, verse_id) DO UPDATE SET
+            mastery_level = MAX(quizzer_progress.mastery_level, excluded.mastery_level),
+            last_quizzed_at = datetime('now'),
+            updated_at = datetime('now')
+        `).run(item.quizzer_id, item.verse_id, appliedLevel);
+      }
+      io.to(`team:${req.user.team_id}`).emit('progress:updated', { quizzer_id: item.quizzer_id, verse_id: item.verse_id, newLevel: appliedLevel });
     }
 
+    await syncCloudDb();
     io.to(`team:${req.user.team_id}`).emit('assignments:updated', { quizzer_id: item.quizzer_id });
-    res.json({ ok: true, status: nextStatus });
+    res.json({ ok: true, status: nextStatus, mastery_level: appliedLevel });
   });
 
   router.delete('/daily-assignments/item/:id', requireRole('parent', 'coach'), (req, res) => {

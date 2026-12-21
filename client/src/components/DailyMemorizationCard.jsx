@@ -32,6 +32,8 @@ export default function DailyMemorizationCard({ quizzerId, canManage = false }) 
   const [search, setSearch] = useState('');
   const [onlyUnmemorized, setOnlyUnmemorized] = useState(true);
   const [savingPicker, setSavingPicker] = useState(false);
+  const [levelPickerItemId, setLevelPickerItemId] = useState(null);
+  const [savingItemId, setSavingItemId] = useState(null);
 
   const loadPlan = useCallback(async () => {
     if (!quizzerId) {
@@ -140,12 +142,45 @@ export default function DailyMemorizationCard({ quizzerId, canManage = false }) 
     }
   };
 
-  const handleToggleItem = async (itemId) => {
+  const handleToggleItem = async (item) => {
+    if (item.status !== 'completed') {
+      setLevelPickerItemId((prev) => (prev === item.id ? null : item.id));
+      return;
+    }
+    setSavingItemId(item.id);
     try {
-      await apiFetch(`/api/daily-assignments/item/${itemId}`, { method: 'PATCH' });
+      await apiFetch(`/api/daily-assignments/item/${item.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ status: 'pending' })
+      });
+      setLevelPickerItemId(null);
       loadPlan();
     } catch (err) {
       addToast({ type: 'error', title: 'Update Failed', body: err.message });
+    } finally {
+      setSavingItemId(null);
+    }
+  };
+
+  const handleCompleteWithLevel = async (item, level) => {
+    setSavingItemId(item.id);
+    try {
+      await apiFetch(`/api/daily-assignments/item/${item.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ status: 'completed', mastery_level: level })
+      });
+      setLevelPickerItemId(null);
+      loadPlan();
+      addToast({
+        type: 'success',
+        title: `${item.reference} Saved — Level ${level} (${MASTERY_META[level]?.short || `L${level}`})`,
+        body: 'Marked done in today\'s memorization plan.',
+        duration: 3000
+      });
+    } catch (err) {
+      addToast({ type: 'error', title: 'Update Failed', body: err.message });
+    } finally {
+      setSavingItemId(null);
     }
   };
 
@@ -313,63 +348,107 @@ export default function DailyMemorizationCard({ quizzerId, canManage = false }) 
               return (
                 <div
                   key={a.id}
-                  className={`rounded-xl border p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 transition ${
+                  className={`rounded-xl border p-3.5 space-y-3 transition ${
                     isDone
                       ? 'bg-emerald-500/10 border-emerald-500/35'
                       : 'bg-slate-900/90 border-slate-800 hover:border-slate-700'
                   }`}
                 >
-                  <div className="flex items-start gap-3 min-w-0">
-                    <button
-                      type="button"
-                      onClick={() => handleToggleItem(a.id)}
-                      className="mt-0.5 text-slate-400 hover:text-emerald-400 shrink-0"
-                      title={isDone ? 'Mark pending' : 'Mark completed'}
-                    >
-                      {isDone ? (
-                        <CheckCircle2 className="w-5 h-5 text-emerald-400" />
-                      ) : (
-                        <Circle className="w-5 h-5" />
-                      )}
-                    </button>
-                    <div className="min-w-0">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className={`font-extrabold text-sm ${isDone ? 'line-through text-slate-400' : 'text-white'}`}>
-                          {a.reference}
-                        </span>
-                        <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${meta.bg} ${meta.border} ${meta.color}`}>
-                          {meta.short}
-                        </span>
-                        <span className="text-[10px] text-slate-500">{a.division_tag}</span>
-                      </div>
-                      <p className="text-xs text-slate-300 mt-1 line-clamp-2">{a.text}</p>
-                      {a.notes && (
-                        <div className="text-[11px] text-amber-300/90 mt-1">
-                          Note ({a.assigned_by_name}): {a.notes}
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div className="flex items-start gap-3 min-w-0">
+                      <button
+                        type="button"
+                        disabled={savingItemId === a.id}
+                        onClick={() => handleToggleItem(a)}
+                        className="mt-0.5 text-slate-400 hover:text-emerald-400 disabled:opacity-50 shrink-0"
+                        title={isDone ? 'Mark pending' : 'Choose level & mark completed'}
+                      >
+                        {isDone ? (
+                          <CheckCircle2 className="w-5 h-5 text-emerald-400" />
+                        ) : (
+                          <Circle className="w-5 h-5" />
+                        )}
+                      </button>
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className={`font-extrabold text-sm ${isDone ? 'line-through text-slate-400' : 'text-white'}`}>
+                            {a.reference}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setLevelPickerItemId((prev) => (prev === a.id ? null : a.id))}
+                            className={`px-2 py-0.5 rounded-full text-[10px] font-bold border hover:opacity-90 cursor-pointer ${meta.bg} ${meta.border} ${meta.color}`}
+                            title="Tap to change mastery level"
+                          >
+                            {meta.short}
+                          </button>
+                          <span className="text-[10px] text-slate-500">{a.division_tag}</span>
                         </div>
+                        <p className="text-xs text-slate-300 mt-1 line-clamp-2">{a.text}</p>
+                        {a.notes && (
+                          <div className="text-[11px] text-amber-300/90 mt-1">
+                            Note ({a.assigned_by_name}): {a.notes}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-2 shrink-0 self-end sm:self-center">
+                      <button
+                        type="button"
+                        onClick={() => openStudyForVerse(a.verse_id)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600/20 hover:bg-indigo-600/30 border border-indigo-500/40 text-indigo-300 text-xs font-bold"
+                      >
+                        <BookOpen className="w-3.5 h-3.5" /> Study Now
+                      </button>
+                      {canManage && (
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveItem(a.id)}
+                          className="p-1.5 rounded-lg bg-slate-800 hover:bg-rose-500/20 text-slate-400 hover:text-rose-400"
+                          title="Remove from today's plan"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
                       )}
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-2 shrink-0 self-end sm:self-center">
-                    <button
-                      type="button"
-                      onClick={() => openStudyForVerse(a.verse_id)}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600/20 hover:bg-indigo-600/30 border border-indigo-500/40 text-indigo-300 text-xs font-bold"
-                    >
-                      <BookOpen className="w-3.5 h-3.5" /> Study Now
-                    </button>
-                    {canManage && (
-                      <button
-                        type="button"
-                        onClick={() => handleRemoveItem(a.id)}
-                        className="p-1.5 rounded-lg bg-slate-800 hover:bg-rose-500/20 text-slate-400 hover:text-rose-400"
-                        title="Remove from today's plan"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    )}
-                  </div>
+                  {levelPickerItemId === a.id && (
+                    <div className="rounded-xl bg-[#0b0f19] border border-slate-700/80 p-3 space-y-2">
+                      <div className="flex items-center justify-between gap-2 text-[11px]">
+                        <span className="font-bold text-slate-200">
+                          Choose mastery level to record &amp; mark done:
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setLevelPickerItemId(null)}
+                          className="text-slate-400 hover:text-white font-semibold"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                        {[
+                          { level: 1, label: 'L1 Exposed', sub: 'First time', cls: 'border-rose-500/40 bg-rose-500/10 hover:bg-rose-500/20 text-rose-200' },
+                          { level: 2, label: 'L2 Familiar', sub: 'Partial', cls: 'border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/20 text-amber-200' },
+                          { level: 3, label: 'L3 Recitable', sub: 'Full w/ pauses', cls: 'border-sky-500/40 bg-sky-500/10 hover:bg-sky-500/20 text-sky-200' },
+                          { level: 4, label: 'L4 Quiz-Ready', sub: 'Automatic', cls: 'border-emerald-500/40 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-200' }
+                        ].map((opt) => (
+                          <button
+                            key={opt.level}
+                            type="button"
+                            disabled={savingItemId === a.id}
+                            onClick={() => handleCompleteWithLevel(a, opt.level)}
+                            className={`rounded-lg border px-2.5 py-2 text-left transition disabled:opacity-50 ${opt.cls}`}
+                          >
+                            <div className="text-[11px] font-black">{opt.label}</div>
+                            <div className="text-[10px] opacity-80">{opt.sub}</div>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
                 </div>
               );
             })}
