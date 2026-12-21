@@ -89,29 +89,57 @@ function createApiRouter(io, getNetworkInfo, port) {
     return base;
   }
 
+  function isPlaceholderManagedQuizzer(userRow) {
+    if (!userRow || userRow.role !== 'quizzer') return false;
+    if (userRow.has_own_login !== undefined && userRow.has_own_login !== null && Number(userRow.has_own_login) === 0) {
+      return true;
+    }
+    if (/_[0-9a-f]{4}$/i.test(String(userRow.username || ''))) {
+      const sessCnt = db.prepare('SELECT COUNT(*) AS cnt FROM auth_sessions WHERE user_id = ?').get(userRow.id)?.cnt || 0;
+      const linkCnt = db.prepare('SELECT COUNT(*) AS cnt FROM parent_quizzer_links WHERE quizzer_id = ?').get(userRow.id)?.cnt || 0;
+      if (sessCnt === 0 && linkCnt > 0) return true;
+    }
+    return false;
+  }
+
   function hydrateUser(userRow) {
     if (!userRow) return null;
     const safe = sanitizeUser(userRow);
     const teamRow = db.prepare('SELECT * FROM teams WHERE id = ?').get(safe.team_id || 1);
+    const isUnclaimed = isPlaceholderManagedQuizzer(userRow);
 
     let linkedQuizzers = [];
     if (safe.role === 'parent') {
       linkedQuizzers = db.prepare(`
-        SELECT q.id, q.name, q.division, q.avatar_color
+        SELECT q.id, q.name, q.username, q.division, q.avatar_color, q.has_own_login
         FROM parent_quizzer_links l
         JOIN users q ON q.id = l.quizzer_id
         WHERE l.parent_id = ? AND q.team_id = ?
         ORDER BY q.name ASC
-      `).all(safe.id, safe.team_id || 1);
+      `).all(safe.id, safe.team_id || 1).map((q) => {
+        const unclaimed = isPlaceholderManagedQuizzer({ ...q, role: 'quizzer' });
+        return {
+          ...q,
+          is_unclaimed: unclaimed,
+          has_own_login: unclaimed ? 0 : 1
+        };
+      });
 
       if (linkedQuizzers.length === 0 && safe.linked_quizzer_id) {
-        const legacyQ = db.prepare('SELECT id, name, division, avatar_color FROM users WHERE id = ?').get(safe.linked_quizzer_id);
-        if (legacyQ) linkedQuizzers = [legacyQ];
+        const legacyQ = db.prepare(
+          'SELECT id, name, username, division, avatar_color, has_own_login FROM users WHERE id = ?'
+        ).get(safe.linked_quizzer_id);
+        if (legacyQ) {
+          const unclaimed = isPlaceholderManagedQuizzer({ ...legacyQ, role: 'quizzer' });
+          linkedQuizzers = [{ ...legacyQ, is_unclaimed: unclaimed, has_own_login: unclaimed ? 0 : 1 }];
+        }
       }
     }
 
     return {
       ...safe,
+      is_unclaimed: isUnclaimed,
+      has_own_login: isUnclaimed ? 0 : 1,
       team: hydrateTeamForRole(teamRow, safe.role),
       linked_quizzers: linkedQuizzers,
       linked_quizzer_ids: linkedQuizzers.map((q) => q.id),
@@ -197,12 +225,34 @@ function createApiRouter(io, getNetworkInfo, port) {
     }
 
     const codeType = team.coach_code.toUpperCase() === code ? 'coach' : 'member';
-    const quizzers = db.prepare(`
-      SELECT id, name, division
+    const rawQuizzers = db.prepare(`
+      SELECT id, name, username, division, has_own_login
       FROM users
       WHERE team_id = ? AND role = 'quizzer'
       ORDER BY name ASC
     `).all(team.id);
+
+    const parentLinks = db.prepare(`
+      SELECT l.quizzer_id, p.name
+      FROM parent_quizzer_links l
+      JOIN users p ON p.id = l.parent_id
+      WHERE p.team_id = ?
+      ORDER BY p.name ASC
+    `).all(team.id);
+    const parentNamesByQuizzer = new Map();
+    for (const pl of parentLinks) {
+      if (!parentNamesByQuizzer.has(pl.quizzer_id)) parentNamesByQuizzer.set(pl.quizzer_id, []);
+      parentNamesByQuizzer.get(pl.quizzer_id).push(pl.name);
+    }
+
+    // Never expose usernames or password fields publicly on lookup
+    const quizzers = rawQuizzers.map((q) => ({
+      id: q.id,
+      name: q.name,
+      division: q.division,
+      is_unclaimed: isPlaceholderManagedQuizzer({ ...q, role: 'quizzer' }),
+      parent_names: parentNamesByQuizzer.get(q.id) || []
+    }));
 
     res.json({
       team: {
@@ -283,7 +333,7 @@ function createApiRouter(io, getNetworkInfo, port) {
     res.status(201).json({ token, user: hydrateUser(coachRow) });
   });
 
-  router.post('/auth/join-team', (req, res) => {
+  router.post('/auth/join-team', async (req, res) => {
     const {
       code,
       role,
@@ -291,7 +341,10 @@ function createApiRouter(io, getNetworkInfo, port) {
       username,
       password,
       division,
-      linked_quizzer_ids = []
+      linked_quizzer_ids = [],
+      claim_quizzer_id = null,
+      parent_username = '',
+      confirm_new_duplicate = false
     } = req.body || {};
 
     const cleanCode = String(code || '').trim().toUpperCase();
@@ -312,11 +365,115 @@ function createApiRouter(io, getNetworkInfo, port) {
       return res.status(403).json({ error: 'Joining as a Coach requires the Coach Invite Code.' });
     }
 
+    const activeDivs = JSON.parse(team.active_divisions_json || '["Beginner","Junior","Intermediate","Experienced"]');
+
+    // CLAIM PATH: Attach an iPad/phone login to an existing parent-added quizzer profile
+    if (role === 'quizzer' && claim_quizzer_id) {
+      const targetId = Number(claim_quizzer_id);
+      const target = db.prepare(`
+        SELECT * FROM users WHERE id = ? AND team_id = ? AND role = 'quizzer'
+      `).get(targetId, team.id);
+      if (!target) {
+        return res.status(404).json({ error: 'Selected quizzer profile was not found on this team.' });
+      }
+      if (!isPlaceholderManagedQuizzer(target)) {
+        return res.status(409).json({
+          error: 'This quizzer already has an active login. Use Sign In instead, or ask your parent/coach.'
+        });
+      }
+
+      const isCoachCode = team.coach_code.toUpperCase() === cleanCode;
+      if (!isCoachCode) {
+        const cleanParentUname = String(parent_username || '').trim().toLowerCase();
+        if (!cleanParentUname) {
+          return res.status(403).json({
+            error: 'Please enter the username of a parent linked to this child (or use the Coach Invite Code) to verify and claim this profile.'
+          });
+        }
+        const linkedParentMatch = db.prepare(`
+          SELECT p.id
+          FROM parent_quizzer_links l
+          JOIN users p ON p.id = l.parent_id
+          WHERE l.quizzer_id = ? AND p.team_id = ? AND LOWER(p.username) = ?
+        `).get(target.id, team.id, cleanParentUname);
+        const coachMatch = db.prepare(`
+          SELECT id FROM users WHERE team_id = ? AND role = 'coach' AND LOWER(username) = ?
+        `).get(team.id, cleanParentUname);
+        if (!linkedParentMatch && !coachMatch) {
+          return res.status(403).json({
+            error: 'Parent or coach username did not match this child\'s linked account. Check with your parent or coach and try again.'
+          });
+        }
+      }
+
+      if (!username || !password) {
+        return res.status(400).json({ error: 'Choose a username and password for this device.' });
+      }
+      if (String(password).length < 4) {
+        return res.status(400).json({ error: 'Password must be at least 4 characters.' });
+      }
+      const cleanUsername = String(username).trim().toLowerCase().replace(/[^a-z0-9_.-]/g, '');
+      if (!cleanUsername) {
+        return res.status(400).json({ error: 'Username must contain letters or numbers.' });
+      }
+      const taken = db.prepare('SELECT id FROM users WHERE LOWER(username) = LOWER(?) AND id != ?').get(cleanUsername, target.id);
+      if (taken) {
+        return res.status(409).json({ error: `Username "${cleanUsername}" is already taken.` });
+      }
+
+      const { hash, salt } = hashPassword(password);
+      const token = generateSessionToken();
+      const tx = db.transaction(() => {
+        db.prepare(`
+          UPDATE users
+          SET username = ?, password_hash = ?, password_salt = ?, has_own_login = 1
+          WHERE id = ?
+        `).run(cleanUsername, hash, salt, target.id);
+        db.prepare(`
+          INSERT INTO auth_sessions (token, user_id, expires_at)
+          VALUES (?, ?, datetime('now', '+30 days'))
+        `).run(token, target.id);
+      });
+      tx();
+
+      await syncCloudDb();
+      io.to(`team:${team.id}`).emit('team:roster_updated', { childId: target.id });
+      const updatedRow = db.prepare('SELECT * FROM users WHERE id = ?').get(target.id);
+      return res.status(200).json({ token, user: hydrateUser(updatedRow), claimed: true });
+    }
+
     if (!name || !String(name).trim() || !username || !password) {
       return res.status(400).json({ error: 'Full name, username, and password are required.' });
     }
     if (String(password).length < 4) {
       return res.status(400).json({ error: 'Password must be at least 4 characters.' });
+    }
+
+    const cleanName = String(name).trim();
+    if (role === 'quizzer' && !confirm_new_duplicate) {
+      const existingMatch = db.prepare(`
+        SELECT id, name, username, division, has_own_login
+        FROM users
+        WHERE team_id = ? AND role = 'quizzer' AND LOWER(TRIM(name)) = LOWER(?)
+      `).get(team.id, cleanName);
+      if (existingMatch) {
+        const pNames = db.prepare(`
+          SELECT p.name
+          FROM parent_quizzer_links l
+          JOIN users p ON p.id = l.parent_id
+          WHERE l.quizzer_id = ? AND p.team_id = ?
+        `).all(existingMatch.id, team.id).map((r) => r.name);
+        return res.status(409).json({
+          error: `A quizzer named "${existingMatch.name}" already exists on this team. Claim their existing profile (or sign in) to keep their progress.`,
+          existingQuizzer: {
+            id: existingMatch.id,
+            name: existingMatch.name,
+            division: existingMatch.division,
+            is_unclaimed: isPlaceholderManagedQuizzer({ ...existingMatch, role: 'quizzer' }),
+            parent_names: pNames
+          }
+        });
+      }
     }
 
     const cleanUsername = String(username).trim().toLowerCase().replace(/[^a-z0-9_.-]/g, '');
@@ -327,7 +484,6 @@ function createApiRouter(io, getNetworkInfo, port) {
       return res.status(409).json({ error: `Username "${cleanUsername}" is already taken.` });
     }
 
-    const activeDivs = JSON.parse(team.active_divisions_json || '["Beginner","Junior","Intermediate","Experienced"]');
     const normDiv = String(division || '').toLowerCase() === 'senior' ? 'Experienced' : division;
     const assignedDivision = role === 'quizzer'
       ? (activeDivs.includes(normDiv) ? normDiv : activeDivs[0])
@@ -348,11 +504,11 @@ function createApiRouter(io, getNetworkInfo, port) {
       }
 
       newUserId = db.prepare(`
-        INSERT INTO users (team_id, name, username, password_hash, password_salt, role, linked_quizzer_id, division, avatar_color)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO users (team_id, name, username, password_hash, password_salt, role, linked_quizzer_id, division, avatar_color, has_own_login)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
       `).run(
         team.id,
-        String(name).trim(),
+        cleanName,
         cleanUsername,
         hash,
         salt,
@@ -381,6 +537,8 @@ function createApiRouter(io, getNetworkInfo, port) {
     });
     tx();
 
+    await syncCloudDb();
+    io.to(`team:${team.id}`).emit('team:roster_updated', { userId: newUserId });
     const createdRow = db.prepare('SELECT * FROM users WHERE id = ?').get(newUserId);
     res.status(201).json({ token, user: hydrateUser(createdRow) });
   });
@@ -655,17 +813,38 @@ function createApiRouter(io, getNetworkInfo, port) {
   });
 
   // Parent-managed child creation (works even when a young child has no phone or login)
-  router.post('/parent/children', requireRole('parent'), (req, res) => {
+  router.post('/parent/children', requireRole('parent'), async (req, res) => {
     const {
       name,
       division,
       username = '',
-      password = ''
+      password = '',
+      confirm_duplicate = false
     } = req.body || {};
 
     const cleanName = String(name || '').trim();
     if (!cleanName) {
       return res.status(400).json({ error: 'Child\'s name is required.' });
+    }
+
+    if (!confirm_duplicate) {
+      const existingMatch = db.prepare(`
+        SELECT id, name, username, division, has_own_login
+        FROM users
+        WHERE team_id = ? AND role = 'quizzer' AND LOWER(TRIM(name)) = LOWER(?)
+      `).get(req.user.team_id, cleanName);
+      if (existingMatch) {
+        return res.status(409).json({
+          error: `"${existingMatch.name}" already exists on your team. Open "Kids & Logins" to set up an iPad/phone login or "Link Existing" to link them instead of creating a duplicate.`,
+          existingChild: {
+            id: existingMatch.id,
+            name: existingMatch.name,
+            division: existingMatch.division,
+            is_unclaimed: isPlaceholderManagedQuizzer({ ...existingMatch, role: 'quizzer' }),
+            is_linked: isParentLinkedTo(req.user.id, existingMatch.id)
+          }
+        });
+      }
     }
 
     const teamRow = db.prepare('SELECT * FROM teams WHERE id = ?').get(req.user.team_id);
@@ -722,9 +901,9 @@ function createApiRouter(io, getNetworkInfo, port) {
     const tx = db.transaction(() => {
       newChildId = Number(
         db.prepare(`
-          INSERT INTO users (team_id, name, username, password_hash, password_salt, role, linked_quizzer_id, division, avatar_color)
-          VALUES (?, ?, ?, ?, ?, 'quizzer', NULL, ?, '#10b981')
-        `).run(req.user.team_id, cleanName, finalUsername, hash, salt, assignedDivision).lastInsertRowid
+          INSERT INTO users (team_id, name, username, password_hash, password_salt, role, linked_quizzer_id, division, avatar_color, has_own_login)
+          VALUES (?, ?, ?, ?, ?, 'quizzer', NULL, ?, '#10b981', ?)
+        `).run(req.user.team_id, cleanName, finalUsername, hash, salt, assignedDivision, hasOwnLogin ? 1 : 0).lastInsertRowid
       );
 
       db.prepare(`
@@ -744,6 +923,7 @@ function createApiRouter(io, getNetworkInfo, port) {
     });
     tx();
 
+    await syncCloudDb();
     io.to(`team:${req.user.team_id}`).emit('team:roster_updated', { childId: newChildId });
 
     const childRow = db.prepare('SELECT * FROM users WHERE id = ?').get(newChildId);
@@ -752,6 +932,51 @@ function createApiRouter(io, getNetworkInfo, port) {
       child: hydrateUser(childRow),
       user: hydrateUser(parentRow),
       hasOwnLogin
+    });
+  });
+
+  // Parent sets up or updates their linked child's own iPad / phone login
+  router.post('/parent/children/:childId/login', requireRole('parent'), async (req, res) => {
+    const childId = Number(req.params.childId);
+    const childRow = db.prepare(
+      "SELECT * FROM users WHERE id = ? AND team_id = ? AND role = 'quizzer'"
+    ).get(childId, req.user.team_id);
+    if (!childRow || !isParentLinkedTo(req.user.id, childId)) {
+      return res.status(403).json({ error: 'You can only manage logins for your linked children.' });
+    }
+
+    const rawUsername = String(req.body?.username || '').trim();
+    const rawPassword = String(req.body?.password || '');
+    const cleanUsername = rawUsername.toLowerCase().replace(/[^a-z0-9_.-]/g, '');
+    if (!cleanUsername) {
+      return res.status(400).json({ error: 'Username must contain letters or numbers.' });
+    }
+    if (rawPassword.length < 4) {
+      return res.status(400).json({ error: 'Password must be at least 4 characters.' });
+    }
+    const conflict = db.prepare(
+      'SELECT id FROM users WHERE LOWER(username) = LOWER(?) AND id != ?'
+    ).get(cleanUsername, childId);
+    if (conflict) {
+      return res.status(409).json({ error: `Username "${cleanUsername}" is already taken.` });
+    }
+
+    const { hash, salt } = hashPassword(rawPassword);
+    db.prepare(`
+      UPDATE users
+      SET username = ?, password_hash = ?, password_salt = ?, has_own_login = 1
+      WHERE id = ?
+    `).run(cleanUsername, hash, salt, childId);
+
+    await syncCloudDb();
+    io.to(`team:${req.user.team_id}`).emit('team:roster_updated', { childId });
+
+    const updatedChild = db.prepare('SELECT * FROM users WHERE id = ?').get(childId);
+    const parentRow = db.prepare('SELECT * FROM users WHERE id = ?').get(req.user.id);
+    res.json({
+      ok: true,
+      child: hydrateUser(updatedChild),
+      user: hydrateUser(parentRow)
     });
   });
 

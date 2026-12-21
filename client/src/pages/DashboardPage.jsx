@@ -22,7 +22,8 @@ import {
   RefreshCw,
   Link2,
   X,
-  ChevronDown
+  ChevronDown,
+  Smartphone
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { apiFetch, formatRelativeTime, MASTERY_META } from '../utils/api';
@@ -106,6 +107,11 @@ export default function DashboardPage() {
   });
   const [resetPwUser, setResetPwUser] = useState(null);
   const [resetPwValue, setResetPwValue] = useState('');
+
+  // Parent Child Login Setup State
+  const [editingChildLoginId, setEditingChildLoginId] = useState(null);
+  const [childLoginForm, setChildLoginForm] = useState({ username: '', password: '' });
+  const [savingChildLogin, setSavingChildLogin] = useState(false);
 
   useEffect(() => {
     setTeamNameDraft(currentUser.team?.name || '');
@@ -291,13 +297,46 @@ export default function DashboardPage() {
       addToast({
         type: 'success',
         title: `${res.child?.name || 'Child'} Added & Linked!`,
-        body: 'Coaches can now track their progress, and you can quiz or practice with them from your phone.',
+        body: res.hasOwnLogin
+          ? 'Their iPad/phone login is ready to use!'
+          : 'Coaches can now track their progress, and you can set up their iPad/phone login anytime under Child Logins.',
         duration: 4500
       });
     } catch (err) {
       addToast({ type: 'error', title: 'Could Not Add Child', body: err.message });
     } finally {
       setAddingChild(false);
+    }
+  };
+
+  const handleSaveChildLogin = async (e, childId) => {
+    e.preventDefault();
+    if (!childLoginForm.username.trim() || childLoginForm.password.length < 4) {
+      addToast({ type: 'error', title: 'Invalid Login', body: 'Enter a username and a password of at least 4 characters.' });
+      return;
+    }
+    setSavingChildLogin(true);
+    try {
+      const res = await apiFetch(`/api/parent/children/${childId}/login`, {
+        method: 'POST',
+        body: JSON.stringify({
+          username: childLoginForm.username.trim(),
+          password: childLoginForm.password
+        })
+      });
+      await Promise.all([refreshMe(), refreshUsers()]);
+      setEditingChildLoginId(null);
+      setChildLoginForm({ username: '', password: '' });
+      addToast({
+        type: 'success',
+        title: `Login Saved for ${res.child?.name || 'Child'}!`,
+        body: `They can now sign in on their iPad/phone with @${res.child?.username}.`,
+        duration: 5000
+      });
+    } catch (err) {
+      addToast({ type: 'error', title: 'Could Not Save Login', body: err.message });
+    } finally {
+      setSavingChildLogin(false);
     }
   };
 
@@ -434,6 +473,19 @@ export default function DashboardPage() {
             )}
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            {linkedQuizzers.length > 0 && (
+              <button
+                onClick={() => {
+                  setManageKidsTab('manage');
+                  setEditingChildLoginId(null);
+                  setLinkKidsDraft(currentUser.linked_quizzer_ids || []);
+                  setShowLinkKidsModal(true);
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-indigo-600/20 hover:bg-indigo-600/35 border border-indigo-500/40 text-indigo-200 text-xs font-bold"
+              >
+                <Smartphone className="w-3.5 h-3.5" /> Child Logins
+              </button>
+            )}
             <button
               onClick={() => {
                 setManageKidsTab('add');
@@ -1475,10 +1527,19 @@ export default function DashboardPage() {
         </div>
       )}
 
-      {/* Parent Add Child & Multi-Kid Link Modal */}
-      {showLinkKidsModal && (
+      {/* Parent Add Child & Login Setup Modal */}
+      {showLinkKidsModal && (() => {
+        const teamQuizzers = users.filter((u) => u.role === 'quizzer');
+        const newNameLower = newChildForm.name.trim().toLowerCase();
+        const addDupMatch =
+          newNameLower.length >= 2
+            ? teamQuizzers.find((q) => String(q.name || '').trim().toLowerCase() === newNameLower)
+            : null;
+        const addDupIsLinked = addDupMatch ? linkedQuizzers.some((q) => q.id === addDupMatch.id) : false;
+
+        return (
         <div className="fixed inset-0 bg-black/75 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-          <div className="bg-[#111827] border border-slate-700 rounded-2xl w-full max-w-md p-5 space-y-4">
+          <div className="bg-[#111827] border border-slate-700 rounded-2xl w-full max-w-lg max-h-[90vh] overflow-y-auto p-5 space-y-4">
             <div className="flex items-center justify-between">
               <h3 className="font-bold text-white text-base flex items-center gap-2">
                 <Users className="w-4 h-4 text-emerald-400" /> My Children
@@ -1488,31 +1549,130 @@ export default function DashboardPage() {
               </button>
             </div>
 
-            <div className="grid grid-cols-2 gap-1.5 bg-[#0b0f19] p-1 rounded-xl border border-slate-800">
+            <div className="grid grid-cols-3 gap-1.5 bg-[#0b0f19] p-1 rounded-xl border border-slate-800">
+              <button
+                type="button"
+                onClick={() => setManageKidsTab('manage')}
+                className={`py-2 px-1 rounded-lg text-[11px] font-bold transition ${
+                  manageKidsTab === 'manage' ? 'bg-indigo-600 text-white shadow' : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                Kids &amp; Logins
+              </button>
               <button
                 type="button"
                 onClick={() => setManageKidsTab('add')}
-                className={`py-2 rounded-lg text-xs font-bold transition ${
+                className={`py-2 px-1 rounded-lg text-[11px] font-bold transition ${
                   manageKidsTab === 'add' ? 'bg-emerald-600 text-white shadow' : 'text-slate-400 hover:text-white'
                 }`}
               >
-                + Add New Child
+                + Add Child
               </button>
               <button
                 type="button"
                 onClick={() => setManageKidsTab('link')}
-                className={`py-2 rounded-lg text-xs font-bold transition ${
-                  manageKidsTab === 'link' ? 'bg-indigo-600 text-white shadow' : 'text-slate-400 hover:text-white'
+                className={`py-2 px-1 rounded-lg text-[11px] font-bold transition ${
+                  manageKidsTab === 'link' ? 'bg-sky-600 text-white shadow' : 'text-slate-400 hover:text-white'
                 }`}
               >
-                Link Existing Quizzer
+                Link Existing
               </button>
             </div>
 
-            {manageKidsTab === 'add' ? (
+            {manageKidsTab === 'manage' ? (
+              <div className="space-y-4">
+                {linkedQuizzers.length === 0 ? (
+                  <div className="p-3 rounded-xl bg-slate-900 border border-slate-800 text-xs text-slate-400">
+                    No children linked yet. Use <strong className="text-emerald-300">+ Add Child</strong> or <strong className="text-sky-300">Link Existing</strong>.
+                  </div>
+                ) : (
+                  <div className="space-y-2.5">
+                    {linkedQuizzers.map((q) => {
+                      const isEditing = editingChildLoginId === q.id;
+                      const isUnclaimed = Boolean(q.is_unclaimed) || Number(q.has_own_login) === 0;
+                      return (
+                        <div key={q.id} className="rounded-xl bg-[#0b0f19] border border-slate-800 p-3.5 space-y-2.5">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div>
+                              <div className="text-sm font-extrabold text-white flex items-center gap-2">
+                                {q.name}
+                                <span className="px-2 py-0.5 rounded bg-slate-800 text-slate-300 text-[10px] font-bold">
+                                  {q.division}
+                                </span>
+                              </div>
+                              <div className="text-[11px] text-slate-400 mt-0.5">
+                                {isUnclaimed ? (
+                                  <span className="text-amber-300 font-semibold">Parent-managed — no iPad/phone login yet</span>
+                                ) : (
+                                  <span>iPad/Phone login: <strong className="font-mono text-emerald-300">@{q.username}</strong></span>
+                                )}
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (isEditing) {
+                                  setEditingChildLoginId(null);
+                                } else {
+                                  setEditingChildLoginId(q.id);
+                                  setChildLoginForm({
+                                    username: isUnclaimed ? '' : (q.username || ''),
+                                    password: ''
+                                  });
+                                }
+                              }}
+                              className="px-3 py-1.5 rounded-lg bg-indigo-600/25 hover:bg-indigo-600/40 border border-indigo-500/40 text-indigo-200 text-[11px] font-bold"
+                            >
+                              {isEditing ? 'Cancel' : isUnclaimed ? 'Set Up iPad/Phone Login' : 'Change Login'}
+                            </button>
+                          </div>
+
+                          {isEditing && (
+                            <form
+                              onSubmit={(e) => handleSaveChildLogin(e, q.id)}
+                              className="pt-2 border-t border-slate-800 space-y-2"
+                            >
+                              <p className="text-[11px] text-slate-400">
+                                Creates a login for {q.name} on their own iPad/phone while keeping all of their leveled verses &amp; progress.
+                              </p>
+                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                                <input
+                                  type="text"
+                                  placeholder="Child Username"
+                                  value={childLoginForm.username}
+                                  onChange={(e) => setChildLoginForm((p) => ({ ...p, username: e.target.value }))}
+                                  className="bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-xs text-white"
+                                  required
+                                />
+                                <input
+                                  type="password"
+                                  placeholder="Password (min 4 chars)"
+                                  value={childLoginForm.password}
+                                  onChange={(e) => setChildLoginForm((p) => ({ ...p, password: e.target.value }))}
+                                  className="bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-xs text-white"
+                                  required
+                                  minLength={4}
+                                />
+                              </div>
+                              <button
+                                type="submit"
+                                disabled={savingChildLogin}
+                                className="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-bold"
+                              >
+                                {savingChildLogin ? 'Saving...' : 'Save Child Login'}
+                              </button>
+                            </form>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            ) : manageKidsTab === 'add' ? (
               <form onSubmit={handleAddChild} className="space-y-3">
                 <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-xs text-emerald-200 leading-relaxed">
-                  Child doesn't have a phone? Just enter their name and division. Coaches will immediately see their progress, and you can quiz, set daily verses, and play review games with them on your phone.
+                  Child doesn't have a phone? Just enter their name and division. Coaches will immediately see their progress, and you can set up their iPad/phone login later without making a duplicate.
                 </div>
 
                 <div>
@@ -1526,6 +1686,36 @@ export default function DashboardPage() {
                     required
                   />
                 </div>
+
+                {addDupMatch && (
+                  <div className="p-3 rounded-xl bg-amber-500/15 border border-amber-500/40 text-xs text-amber-200 space-y-2">
+                    <div>
+                      <strong className="text-amber-300">{addDupMatch.name}</strong> ({addDupMatch.division}) already exists on your team!
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      {addDupIsLinked ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setManageKidsTab('manage');
+                            setEditingChildLoginId(addDupMatch.id);
+                          }}
+                          className="px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-[11px] font-bold"
+                        >
+                          Set Up Login on {addDupMatch.name}
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setManageKidsTab('link')}
+                          className="px-2.5 py-1 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-[11px] font-bold"
+                        >
+                          Link Existing {addDupMatch.name}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
 
                 <div>
                   <label className="block text-xs font-bold text-slate-300 mb-1">Division</label>
@@ -1595,19 +1785,20 @@ export default function DashboardPage() {
                   If the other parent or coach already added your child, check their name below to sync quoting sessions across devices.
                 </p>
                 <div className="space-y-2 max-h-60 overflow-y-auto">
-                  {users.filter((u) => u.role === 'quizzer').length === 0 ? (
+                  {teamQuizzers.length === 0 ? (
                     <div className="p-3 rounded-xl bg-slate-900 border border-slate-800 text-xs text-slate-400">
-                      No quizzers on your team yet — switch to the <strong className="text-emerald-300">+ Add New Child</strong> tab to add yours now.
+                      No quizzers on your team yet — switch to the <strong className="text-emerald-300">+ Add Child</strong> tab to add yours now.
                     </div>
                   ) : (
-                    users.filter((u) => u.role === 'quizzer').map((q) => {
+                    teamQuizzers.map((q) => {
                       const checked = linkKidsDraft.includes(q.id);
+                      const isUnclaimed = Boolean(q.is_unclaimed) || Number(q.has_own_login) === 0;
                       return (
                         <label
                           key={q.id}
-                          className="flex items-center justify-between p-3 rounded-xl bg-slate-900 border border-slate-800 cursor-pointer text-xs"
+                          className="flex items-center justify-between gap-2 p-3 rounded-xl bg-slate-900 border border-slate-800 cursor-pointer text-xs"
                         >
-                          <span className="flex items-center gap-2.5 font-bold text-white">
+                          <span className="flex items-center gap-2.5 font-bold text-white min-w-0">
                             <input
                               type="checkbox"
                               checked={checked}
@@ -1616,11 +1807,16 @@ export default function DashboardPage() {
                                   prev.includes(q.id) ? prev.filter((id) => id !== q.id) : [...prev, q.id]
                                 )
                               }
-                              className="rounded border-slate-600 text-indigo-500 bg-slate-900"
+                              className="rounded border-slate-600 text-indigo-500 bg-slate-900 shrink-0"
                             />
-                            {q.name}
+                            <span className="truncate">{q.name}</span>
                           </span>
-                          <span className="text-slate-400">{q.division}</span>
+                          <span className="flex items-center gap-1.5 shrink-0">
+                            <span className="px-1.5 py-0.5 rounded bg-slate-800 text-[10px] font-mono text-slate-300">
+                              {isUnclaimed ? 'No login yet' : `@${q.username}`}
+                            </span>
+                            <span className="text-slate-400">{q.division}</span>
+                          </span>
                         </label>
                       );
                     })
@@ -1647,7 +1843,8 @@ export default function DashboardPage() {
             )}
           </div>
         </div>
-      )}
+        );
+      })()}
 
       {/* Coach Quizzer Daily Plan Modal */}
       {coachPlanQuizzer && (

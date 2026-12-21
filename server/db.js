@@ -291,6 +291,7 @@ function initSchema() {
       linked_quizzer_id INTEGER,
       division TEXT DEFAULT 'Intermediate',
       avatar_color TEXT DEFAULT '#6366f1',
+      has_own_login INTEGER NOT NULL DEFAULT 1,
       notification_webhook_url TEXT,
       push_subscription_json TEXT,
       created_at TEXT DEFAULT (datetime('now'))
@@ -982,6 +983,22 @@ function migrateExistingUsers() {
   }
   if (!cols.includes('password_salt')) {
     db.exec('ALTER TABLE users ADD COLUMN password_salt TEXT');
+  }
+  if (!cols.includes('has_own_login')) {
+    db.exec('ALTER TABLE users ADD COLUMN has_own_login INTEGER NOT NULL DEFAULT 1');
+    // Backfill legacy parent-created placeholder profiles (e.g. name_a1b2 with no auth sessions and linked to a parent)
+    try {
+      const candidates = db.prepare("SELECT id, username FROM users WHERE role = 'quizzer'").all();
+      const markPlaceholder = db.prepare('UPDATE users SET has_own_login = 0 WHERE id = ?');
+      for (const c of candidates) {
+        if (!/_[0-9a-f]{4}$/i.test(String(c.username || ''))) continue;
+        const sessCnt = db.prepare('SELECT COUNT(*) AS cnt FROM auth_sessions WHERE user_id = ?').get(c.id)?.cnt || 0;
+        const linkCnt = db.prepare('SELECT COUNT(*) AS cnt FROM parent_quizzer_links WHERE quizzer_id = ?').get(c.id)?.cnt || 0;
+        if (sessCnt === 0 && linkCnt > 0) {
+          markPlaceholder.run(c.id);
+        }
+      }
+    } catch (_) {}
   }
 
   const defaults = {
