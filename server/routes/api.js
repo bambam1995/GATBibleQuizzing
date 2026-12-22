@@ -1780,7 +1780,7 @@ function createApiRouter(io, getNetworkInfo, port) {
     });
   });
 
-  router.post('/games/score', (req, res) => {
+  router.post('/games/score', async (req, res) => {
     const {
       game_type,
       score = 0,
@@ -1814,11 +1814,12 @@ function createApiRouter(io, getNetworkInfo, port) {
       creditReviewedVerses(targetQuizzerId, reviewed_verse_ids, req.user.team_id);
     });
     tx();
+    await syncCloudDb();
 
     res.status(201).json({ ok: true, id: Number(insertedId) });
   });
 
-  router.post('/games/climb/stop', (req, res) => {
+  router.post('/games/climb/stop', async (req, res) => {
     const { stop_key, stars = 1, score = 0, reviewed_verse_ids = [] } = req.body || {};
     if (!stop_key) return res.status(400).json({ error: 'stop_key is required' });
 
@@ -1839,6 +1840,7 @@ function createApiRouter(io, getNetworkInfo, port) {
       creditReviewedVerses(targetQuizzerId, reviewed_verse_ids, req.user.team_id);
     });
     tx();
+    await syncCloudDb();
 
     const climbStops = db.prepare('SELECT * FROM verse_climb_progress WHERE user_id = ?').all(scoreUserId);
     res.json({ ok: true, climbStops });

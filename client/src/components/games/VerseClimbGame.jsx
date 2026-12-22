@@ -1,9 +1,12 @@
-import React, { useMemo, useState } from 'react';
-import { Lock, Star, Flag, Tent, ArrowLeft, CheckCircle2 } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Lock, Star, Flag, Tent, ArrowLeft, ArrowRight, CheckCircle2 } from 'lucide-react';
 import { gameSound } from '../../utils/sound';
 
 export default function VerseClimbGame({ verses, climbStops = [], soundEnabled, onSaveStop }) {
   const [activeStop, setActiveStop] = useState(null);
+  const [localStopsMap, setLocalStopsMap] = useState({});
+  const currentStopRef = useRef(null);
+  const hasInteractedRef = useRef(false);
 
   // Regular stop state (scrambled word builder)
   const [placedIdx, setPlacedIdx] = useState(0);
@@ -49,8 +52,20 @@ export default function VerseClimbGame({ verses, climbStops = [], soundEnabled, 
     climbStops.forEach((s) => {
       m[s.stop_key] = s;
     });
+    Object.values(localStopsMap).forEach((s) => {
+      const prev = m[s.stop_key];
+      if (!prev) {
+        m[s.stop_key] = s;
+      } else {
+        m[s.stop_key] = {
+          ...prev,
+          stars: Math.max(prev.stars || 0, s.stars || 0),
+          best_score: Math.max(prev.best_score || 0, s.best_score || 0)
+        };
+      }
+    });
     return m;
-  }, [climbStops]);
+  }, [climbStops, localStopsMap]);
 
   const totalStarsEarned = stops.reduce((acc, s) => acc + (progressMap[s.key]?.stars || 0), 0);
   const maxStars = stops.length * 3;
@@ -64,6 +79,15 @@ export default function VerseClimbGame({ verses, climbStops = [], soundEnabled, 
       break;
     }
   }
+
+  useEffect(() => {
+    if (!activeStop && (hasInteractedRef.current || unlockedUntil > 0)) {
+      const raf = requestAnimationFrame(() => {
+        currentStopRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      });
+      return () => cancelAnimationFrame(raf);
+    }
+  }, [activeStop, unlockedUntil]);
 
   const buildChoicesForWord = (v, wordIndex) => {
     const words = v.text.split(/\s+/).filter(Boolean);
@@ -82,6 +106,7 @@ export default function VerseClimbGame({ verses, climbStops = [], soundEnabled, 
   };
 
   const launchStop = (stop) => {
+    hasInteractedRef.current = true;
     setStopResult(null);
     setActiveStop(stop);
     if (stop.type === 'verse') {
@@ -118,6 +143,17 @@ export default function VerseClimbGame({ verses, climbStops = [], soundEnabled, 
         const stars = mistakes === 0 ? 3 : mistakes <= 2 ? 2 : 1;
         const pts = stars * 100 - mistakes * 10;
         setStopResult({ stars, score: pts, passed: true });
+        setLocalStopsMap((prev) => {
+          const existing = prev[activeStop.key];
+          return {
+            ...prev,
+            [activeStop.key]: {
+              stop_key: activeStop.key,
+              stars: Math.max(existing?.stars || 0, stars),
+              best_score: Math.max(existing?.best_score || 0, pts)
+            }
+          };
+        });
         await onSaveStop?.({
           stop_key: activeStop.key,
           stars,
@@ -151,6 +187,17 @@ export default function VerseClimbGame({ verses, climbStops = [], soundEnabled, 
       if (passed) gameSound.victory(soundEnabled);
       setStopResult({ stars, score: pts, passed, correctCount: nextCorrect, total: bossQuestions.length });
       if (passed) {
+        setLocalStopsMap((prev) => {
+          const existing = prev[activeStop.key];
+          return {
+            ...prev,
+            [activeStop.key]: {
+              stop_key: activeStop.key,
+              stars: Math.max(existing?.stars || 0, stars),
+              best_score: Math.max(existing?.best_score || 0, pts)
+            }
+          };
+        });
         await onSaveStop?.({
           stop_key: activeStop.key,
           stars,
@@ -166,6 +213,8 @@ export default function VerseClimbGame({ verses, climbStops = [], soundEnabled, 
   // Active Stop Gameplay Screen
   if (activeStop) {
     const words = activeStop.type === 'verse' ? activeStop.verse.text.split(/\s+/).filter(Boolean) : [];
+    const activeStopIdx = stops.findIndex((s) => s.key === activeStop.key);
+    const nextStop = activeStopIdx >= 0 ? stops[activeStopIdx + 1] : null;
     return (
       <div className="max-w-2xl mx-auto rounded-2xl bg-[#111827] border border-slate-800 p-6 space-y-5">
         <div className="flex items-center justify-between">
@@ -198,7 +247,7 @@ export default function VerseClimbGame({ verses, climbStops = [], soundEnabled, 
                 ? `Answered ${stopResult.correctCount}/${stopResult.total} Boss questions.`
                 : `Completed with ${mistakes} mistake(s).`}
             </p>
-            <div className="flex justify-center gap-3">
+            <div className="flex flex-wrap justify-center gap-3">
               <button
                 onClick={() => launchStop(activeStop)}
                 className="px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-bold text-white"
@@ -207,10 +256,22 @@ export default function VerseClimbGame({ verses, climbStops = [], soundEnabled, 
               </button>
               <button
                 onClick={() => setActiveStop(null)}
-                className="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs font-extrabold text-white"
+                className={`px-5 py-2.5 rounded-xl text-xs font-extrabold text-white ${
+                  stopResult.passed && nextStop
+                    ? 'bg-slate-700 hover:bg-slate-600'
+                    : 'bg-emerald-600 hover:bg-emerald-500'
+                }`}
               >
-                Continue Trail
+                {stopResult.passed && nextStop ? 'Back to Trail' : 'Continue Trail'}
               </button>
+              {stopResult.passed && nextStop && (
+                <button
+                  onClick={() => launchStop(nextStop)}
+                  className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs font-extrabold text-white"
+                >
+                  Next: {nextStop.label} <ArrowRight className="w-4 h-4" />
+                </button>
+              )}
             </div>
           </div>
         ) : activeStop.type === 'verse' ? (
@@ -267,27 +328,36 @@ export default function VerseClimbGame({ verses, climbStops = [], soundEnabled, 
   // Mountain Trail Map View
   return (
     <div className="max-w-2xl mx-auto space-y-5">
-      <div className="rounded-2xl bg-[#111827] border border-slate-800 p-5 flex items-center justify-between">
+      <div className="rounded-2xl bg-[#111827] border border-slate-800 p-5 flex flex-wrap items-center justify-between gap-3">
         <div>
           <h3 className="text-lg font-black text-white flex items-center gap-2">⛰️ Verse Climb</h3>
           <p className="text-xs text-slate-400">
             Stop {Math.min(unlockedUntil + 1, stops.length)} of {stops.length} • Beat Boss stops to unlock the summit!
           </p>
         </div>
-        <div className="px-3.5 py-2 rounded-xl bg-amber-500/15 border border-amber-500/40 text-amber-300 font-black text-sm flex items-center gap-1.5">
-          <Star className="w-4 h-4 fill-amber-400" /> {totalStarsEarned} / {maxStars}
+        <div className="flex flex-wrap items-center gap-2.5">
+          {stops[unlockedUntil] && (
+            <button
+              onClick={() => launchStop(stops[unlockedUntil])}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold text-xs transition"
+            >
+              Climb Stop #{unlockedUntil + 1} <ArrowRight className="w-3.5 h-3.5" />
+            </button>
+          )}
+          <div className="px-3.5 py-2 rounded-xl bg-amber-500/15 border border-amber-500/40 text-amber-300 font-black text-sm flex items-center gap-1.5">
+            <Star className="w-4 h-4 fill-amber-400" /> {totalStarsEarned} / {maxStars}
+          </div>
         </div>
       </div>
 
       <div className="rounded-2xl bg-[#111827] border border-slate-800 p-5 space-y-3">
-        <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-emerald-400 pb-2 border-b border-slate-800">
-          <Flag className="w-4 h-4" /> Summit Goal
+        <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-sky-400 pb-2 border-b border-slate-800">
+          <Tent className="w-4 h-4" /> Base Camp
         </div>
 
-        {/* Display trail from top down or bottom up — bottom-up feels like climbing! */}
+        {/* Top-to-bottom progression so Base Camp & Stop #1 start at the top and auto-scroll tracks progress */}
         <div className="space-y-2.5">
-          {[...stops].reverse().map((stop, revIdx) => {
-            const idx = stops.length - 1 - revIdx;
+          {stops.map((stop, idx) => {
             const stars = progressMap[stop.key]?.stars || 0;
             const isUnlocked = idx <= unlockedUntil;
             const isCurrent = idx === unlockedUntil;
@@ -295,6 +365,7 @@ export default function VerseClimbGame({ verses, climbStops = [], soundEnabled, 
             return (
               <button
                 key={stop.key}
+                ref={isCurrent ? currentStopRef : null}
                 disabled={!isUnlocked}
                 onClick={() => launchStop(stop)}
                 className={`w-full rounded-xl p-3.5 border flex items-center justify-between gap-3 text-left transition ${
@@ -336,8 +407,8 @@ export default function VerseClimbGame({ verses, climbStops = [], soundEnabled, 
           })}
         </div>
 
-        <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-sky-400 pt-2 border-t border-slate-800">
-          <Tent className="w-4 h-4" /> Base Camp
+        <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-emerald-400 pt-2 border-t border-slate-800">
+          <Flag className="w-4 h-4" /> Summit Goal
         </div>
       </div>
     </div>

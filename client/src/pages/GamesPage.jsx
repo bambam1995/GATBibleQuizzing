@@ -103,6 +103,7 @@ export default function GamesPage() {
   }, [currentUser?.role, currentUser?.division, activeChildObj?.division]);
 
   const [activeGame, setActiveGame] = useState(null); // null | 'rush' | 'climb' | 'clock' | 'snake' | 'jumpword' | 'crossref'
+  const [climbSessionVerses, setClimbSessionVerses] = useState([]);
   const [soundEnabled, setSoundEnabled] = useState(true);
   const [scope, setScope] = useState('all'); // 'all' | 'reached' | chapter number
   const [verses, setVerses] = useState([]);
@@ -214,13 +215,21 @@ export default function GamesPage() {
   const handleSaveClimbStop = async (payload) => {
     try {
       const qs = defaultQuizzerId ? `?quizzerId=${defaultQuizzerId}` : '';
-      await apiFetch(`/api/games/climb/stop${qs}`, {
+      const res = await apiFetch(`/api/games/climb/stop${qs}`, {
         method: 'POST',
         body: JSON.stringify({
           ...payload,
           quizzer_id: defaultQuizzerId || undefined
         })
       });
+      if (Array.isArray(res?.climbStops)) {
+        const totalClimbStars = res.climbStops.reduce((acc, s) => acc + (s.stars || 0), 0);
+        setSummary((prev) => ({
+          ...prev,
+          climbStops: res.climbStops,
+          totalClimbStars
+        }));
+      }
       await loadAll();
     } catch {}
   };
@@ -234,6 +243,7 @@ export default function GamesPage() {
             <button
               onClick={() => {
                 setActiveGame(null);
+                setClimbSessionVerses([]);
                 loadAll();
               }}
               className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-xs font-bold text-slate-200"
@@ -242,7 +252,8 @@ export default function GamesPage() {
             </button>
             <span className="px-2.5 py-1.5 rounded-xl bg-indigo-500/15 border border-indigo-500/30 text-indigo-300 text-xs font-bold">
               {currentUser?.role === 'parent' && activeChildObj ? `${activeChildObj.name} • ` : ''}
-              {divisionScope === 'All' ? 'All Material' : `${divisionScope} Division`} • {scopedVerses.length}v
+              {divisionScope === 'All' ? 'All Material' : `${divisionScope} Division`} •{' '}
+              {(activeGame === 'climb' && climbSessionVerses.length > 0 ? climbSessionVerses : scopedVerses).length}v
             </span>
           </div>
 
@@ -279,7 +290,7 @@ export default function GamesPage() {
         )}
         {activeGame === 'climb' && (
           <VerseClimbGame
-            verses={scopedVerses}
+            verses={climbSessionVerses.length > 0 ? climbSessionVerses : scopedVerses}
             climbStops={summary.climbStops}
             soundEnabled={soundEnabled}
             onSaveStop={handleSaveClimbStop}
@@ -478,7 +489,12 @@ export default function GamesPage() {
           return (
             <button
               key={g.id}
-              onClick={() => setActiveGame(g.id)}
+              onClick={() => {
+                if (g.id === 'climb') {
+                  setClimbSessionVerses(scopedVerses);
+                }
+                setActiveGame(g.id);
+              }}
               className={`rounded-2xl bg-gradient-to-br ${g.accent} border bg-[#111827] p-6 text-left transition group flex flex-col justify-between gap-4 shadow-xl`}
             >
               <div className="space-y-2">
