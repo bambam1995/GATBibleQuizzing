@@ -292,6 +292,7 @@ function initSchema() {
       division TEXT DEFAULT 'Intermediate',
       avatar_color TEXT DEFAULT '#6366f1',
       has_own_login INTEGER NOT NULL DEFAULT 1,
+      default_mem_method TEXT NOT NULL DEFAULT 'phrase-chain',
       notification_webhook_url TEXT,
       push_subscription_json TEXT,
       created_at TEXT DEFAULT (datetime('now'))
@@ -999,6 +1000,9 @@ function migrateExistingUsers() {
         }
       }
     } catch (_) {}
+  }
+  if (!cols.includes('default_mem_method')) {
+    db.exec("ALTER TABLE users ADD COLUMN default_mem_method TEXT NOT NULL DEFAULT 'phrase-chain'");
   }
 
   const defaults = {

@@ -29,10 +29,11 @@ import {
   Menu,
   ChevronRight,
   UserPlus,
-  ClipboardList
+  ClipboardList,
+  Layers
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
-import { apiFetch, downloadWithAuth, formatRelativeTime, urlBase64ToUint8Array } from '../utils/api';
+import { apiFetch, downloadWithAuth, formatRelativeTime, urlBase64ToUint8Array, MEMORIZATION_METHODS } from '../utils/api';
 
 const NAV_GROUPS = [
   {
@@ -114,6 +115,7 @@ export default function Layout({ children }) {
   const [webhookUrl, setWebhookUrl] = useState(currentUser?.notification_webhook_url || '');
   const [pushBusy, setPushBusy] = useState(false);
   const [savingSettings, setSavingSettings] = useState(false);
+  const [savingDefaultMethodId, setSavingDefaultMethodId] = useState(null);
 
   // Update Username / Password State (Coaches)
   const [pwForm, setPwForm] = useState({ newUsername: '', currentPassword: '', newPassword: '', confirmPassword: '' });
@@ -258,6 +260,27 @@ export default function Layout({ children }) {
       addToast({ type: 'error', title: 'Update Failed', body: err.message });
     } finally {
       setPwBusy(false);
+    }
+  };
+
+  const handleSaveDefaultMethod = async (targetUserId, methodId, targetName = '') => {
+    setSavingDefaultMethodId(targetUserId);
+    try {
+      await apiFetch(`/api/users/${targetUserId}/settings`, {
+        method: 'PATCH',
+        body: JSON.stringify({ default_mem_method: methodId })
+      });
+      await Promise.all([refreshMe(), refreshUsers()]);
+      const meta = MEMORIZATION_METHODS.find((m) => m.id === methodId);
+      addToast({
+        type: 'success',
+        title: 'Default Method Saved',
+        body: `${targetName ? `${targetName} will` : 'Study Hub will'} now open to ${meta?.shortLabel || methodId} by default.`
+      });
+    } catch (err) {
+      addToast({ type: 'error', title: 'Save Failed', body: err.message });
+    } finally {
+      setSavingDefaultMethodId(null);
     }
   };
 
@@ -452,21 +475,18 @@ export default function Layout({ children }) {
       </aside>
 
       {/* Main Content Area */}
-      <div className="flex-1 md:pl-64 flex flex-col min-h-screen pb-20 md:pb-0">
+      <div className="flex-1 md:pl-64 flex flex-col min-h-screen pb-[calc(5rem+env(safe-area-inset-bottom))] md:pb-0">
         {/* Clean Sticky Top Header */}
-        <header className="sticky top-0 z-20 bg-[#0b0f19]/90 backdrop-blur-md border-b border-slate-800/80 px-3 sm:px-6 h-14 flex items-center justify-between gap-2">
+        <header className="sticky top-0 z-20 bg-[#0b0f19]/95 backdrop-blur-md border-b border-slate-800/80 px-3 sm:px-6 h-14 flex items-center justify-between gap-2">
           <div className="flex items-center gap-2.5 min-w-0">
-            <button
-              type="button"
-              onClick={() => setMobileMenuOpen(true)}
-              className="md:hidden p-2 -ml-1 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-200 shrink-0"
-              aria-label="Open navigation menu"
-            >
-              <Menu className="w-4 h-4" />
-            </button>
+            <img
+              src="/icon-512.png?v=2"
+              alt="Sword Drills"
+              className="md:hidden w-7 h-7 rounded-lg object-cover border border-slate-700/60 shrink-0"
+            />
             {activeNavMeta?.icon && (() => {
               const ActiveIcon = activeNavMeta.icon;
-              return <ActiveIcon className="w-4 h-4 text-indigo-400 shrink-0 hidden sm:block" />;
+              return <ActiveIcon className="w-4 h-4 text-indigo-400 shrink-0 hidden md:block" />;
             })()}
             <div className="flex items-center gap-2 min-w-0">
               {activeNavGroup && (
@@ -575,6 +595,16 @@ export default function Layout({ children }) {
             <button
               type="button"
               onClick={openSettingsModal}
+              className="sm:hidden w-8 h-8 rounded-full flex items-center justify-center text-xs font-extrabold text-white border border-slate-700/80 shrink-0"
+              style={{ backgroundColor: currentUser.avatar_color || '#6366f1' }}
+              aria-label="Open Account Settings"
+            >
+              {currentUser.name.slice(0, 1).toUpperCase()}
+            </button>
+
+            <button
+              type="button"
+              onClick={openSettingsModal}
               className={`hidden sm:inline-flex items-center gap-2 pl-1.5 pr-2.5 py-1 rounded-full text-xs font-semibold border transition hover:brightness-110 ${ROLE_BADGE[currentUser.role]}`}
               title="Open Account Settings"
             >
@@ -620,7 +650,7 @@ export default function Layout({ children }) {
         )}
 
         {/* Page Body */}
-        <main className="flex-1 p-4 sm:p-6 max-w-7xl w-full mx-auto">{children}</main>
+        <main className="flex-1 px-3 py-3.5 sm:p-5 lg:p-6 max-w-7xl w-full mx-auto overflow-x-hidden">{children}</main>
 
         {/* Clean Desktop Footer */}
         <footer className="hidden md:flex items-center justify-between px-6 py-3.5 border-t border-slate-800/70 text-[11px] text-slate-500 max-w-7xl w-full mx-auto">
@@ -665,8 +695,8 @@ export default function Layout({ children }) {
             <button
               key={item.id}
               onClick={() => handleSelectTab(item.id)}
-              className={`flex flex-col items-center justify-center py-1 rounded-lg text-[10px] font-semibold relative transition ${
-                active ? 'text-indigo-400' : 'text-slate-400 hover:text-slate-200'
+              className={`flex flex-col items-center justify-center min-h-[48px] py-1.5 rounded-xl text-[10px] font-semibold relative transition ${
+                active ? 'bg-indigo-500/15 text-indigo-300' : 'text-slate-400 hover:text-slate-200'
               }`}
             >
               <Icon className="w-4 h-4 mb-0.5" />
@@ -682,9 +712,9 @@ export default function Layout({ children }) {
         <button
           type="button"
           onClick={() => setMobileMenuOpen(true)}
-          className={`flex flex-col items-center justify-center py-1 rounded-lg text-[10px] font-semibold relative transition ${
+          className={`flex flex-col items-center justify-center min-h-[48px] py-1.5 rounded-xl text-[10px] font-semibold relative transition ${
             mobileMenuOpen || isOverflowTabActive
-              ? 'text-indigo-400'
+              ? 'bg-indigo-500/15 text-indigo-300'
               : 'text-slate-400 hover:text-slate-200'
           }`}
         >
@@ -895,6 +925,58 @@ export default function Layout({ children }) {
                 <div className="rounded-xl bg-slate-900/80 border border-slate-800 p-4 flex items-center gap-2.5 text-xs text-slate-400">
                   <KeyRound className="w-4 h-4 text-slate-500 shrink-0" />
                   Need a username or password reset? Ask your team Coach to reset your login from the Coach Dashboard.
+                </div>
+              )}
+
+              {/* Default Memorization Method (Quizzers & Parents for Linked Children) */}
+              {(currentUser.role === 'quizzer' || currentUser.role === 'parent') && (
+                <div className="rounded-xl bg-slate-900/80 border border-slate-800 p-4 space-y-3">
+                  <div>
+                    <div className="text-sm font-bold text-white flex items-center gap-2">
+                      <Layers className="w-4 h-4 text-emerald-400" />
+                      Default Memorization Method
+                    </div>
+                    <p className="text-xs text-slate-400 mt-0.5">
+                      Choose which method opens first in Study Hub whenever practicing a verse.
+                    </p>
+                  </div>
+
+                  {currentUser.role === 'parent' && currentUser.linked_quizzers?.length > 0 ? (
+                    <div className="space-y-2">
+                      {currentUser.linked_quizzers.map((child) => (
+                        <div
+                          key={child.id}
+                          className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 px-3 py-2.5 rounded-lg bg-[#0b0f19] border border-slate-800"
+                        >
+                          <div className="min-w-0">
+                            <div className="text-xs font-bold text-white truncate">{child.name}</div>
+                            <div className="text-[11px] text-slate-400">{child.division} Division</div>
+                          </div>
+                          <select
+                            value={child.default_mem_method || 'phrase-chain'}
+                            disabled={savingDefaultMethodId === child.id}
+                            onChange={(e) => handleSaveDefaultMethod(child.id, e.target.value, child.name)}
+                            className="bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-2 text-xs font-semibold text-white w-full sm:w-auto disabled:opacity-50"
+                          >
+                            {MEMORIZATION_METHODS.map((m) => (
+                              <option key={m.id} value={m.id}>{m.label}</option>
+                            ))}
+                          </select>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <select
+                      value={currentUser.default_mem_method || 'phrase-chain'}
+                      disabled={savingDefaultMethodId === currentUser.id}
+                      onChange={(e) => handleSaveDefaultMethod(currentUser.id, e.target.value)}
+                      className="w-full bg-[#0b0f19] border border-slate-700 rounded-lg px-3 py-2.5 text-xs font-semibold text-white disabled:opacity-50"
+                    >
+                      {MEMORIZATION_METHODS.map((m) => (
+                        <option key={m.id} value={m.id}>{m.label} — {m.desc}</option>
+                      ))}
+                    </select>
+                  )}
                 </div>
               )}
 

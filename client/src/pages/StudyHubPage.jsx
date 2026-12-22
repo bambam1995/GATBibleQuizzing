@@ -30,10 +30,11 @@ import {
   List,
   ExternalLink,
   Scale,
-  Download
+  Download,
+  Star
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
-import { apiFetch, getAuthToken, MASTERY_META } from '../utils/api';
+import { apiFetch, getAuthToken, MASTERY_META, MEMORIZATION_METHODS } from '../utils/api';
 
 const STUDY_LEVEL_OPTIONS = [
   {
@@ -145,6 +146,8 @@ function verifyExactVerse(expectedText, typedText) {
 export default function StudyHubPage() {
   const {
     currentUser,
+    refreshMe,
+    refreshUsers,
     activeDivisions,
     linkedQuizzers,
     defaultQuizzerId,
@@ -222,9 +225,46 @@ export default function StudyHubPage() {
   const loopRef = useRef(false);
   loopRef.current = audioLoop;
 
+  const prefTargetUser =
+    currentUser?.role === 'parent' && activeChildObj ? activeChildObj : currentUser;
+  const savedDefaultMethod = prefTargetUser?.default_mem_method || 'phrase-chain';
+
   // Memorization Methods State (5 core methods + Flashcards)
-  const [memMethod, setMemMethod] = useState('phrase-chain');
+  const [memMethod, setMemMethod] = useState(() => savedDefaultMethod);
+  const [savingDefaultMethod, setSavingDefaultMethod] = useState(false);
+  const lastPrefOwnerKeyRef = useRef(`${prefTargetUser?.id || ''}:${savedDefaultMethod}`);
   const [selectedIdx, setSelectedIdx] = useState(0);
+
+  useEffect(() => {
+    const nextKey = `${prefTargetUser?.id || ''}:${savedDefaultMethod}`;
+    if (lastPrefOwnerKeyRef.current !== nextKey) {
+      lastPrefOwnerKeyRef.current = nextKey;
+      setMemMethod(savedDefaultMethod);
+    }
+  }, [prefTargetUser?.id, savedDefaultMethod]);
+
+  const handleSetDefaultMethod = async (methodId) => {
+    if (!prefTargetUser?.id) return;
+    setSavingDefaultMethod(true);
+    try {
+      await apiFetch(`/api/users/${prefTargetUser.id}/settings`, {
+        method: 'PATCH',
+        body: JSON.stringify({ default_mem_method: methodId })
+      });
+      await Promise.all([refreshMe(), refreshUsers()]);
+      const meta = MEMORIZATION_METHODS.find((m) => m.id === methodId);
+      addToast({
+        type: 'success',
+        title: 'Default Method Saved',
+        body: `${currentUser?.role === 'parent' && activeChildObj ? `${activeChildObj.name} will` : 'Study Hub will'} now open to ${meta?.shortLabel || methodId} by default.`,
+        duration: 3000
+      });
+    } catch (err) {
+      addToast({ type: 'error', title: 'Save Failed', body: err.message });
+    } finally {
+      setSavingDefaultMethod(false);
+    }
+  };
 
   // 1. Phrase-Chaining (10x–15x)
   const [phraseStage, setPhraseStage] = useState(1);
@@ -310,7 +350,11 @@ export default function StudyHubPage() {
     clearStudyLevelPreset();
   }, [studyLevelPreset, clearStudyLevelPreset]);
 
+  const studyFocusVerseIdRef = useRef(studyFocusVerseId);
+  studyFocusVerseIdRef.current = studyFocusVerseId;
+
   useEffect(() => {
+    let cancelled = false;
     const divParam = encodeURIComponent(divisionScope);
     Promise.all([
       apiFetch(`/api/verses?division=${divParam}`),
@@ -318,34 +362,7 @@ export default function StudyHubPage() {
       apiFetch(`/api/concordance?division=${divParam}`),
       apiFetch(`/api/unique-beginnings?division=${divParam}`)
     ]).then(([v, qr, conc, ub]) => {
-      if (studyFocusVerseId) {
-        const idx = v.findIndex((x) => x.id === studyFocusVerseId);
-        if (idx >= 0) {
-          setVerses(v);
-          setQuickRef({
-            numbers: [],
-            people: [],
-            places: [],
-            lists: [],
-            questions: [],
-            quotes: [],
-            exclamations: [],
-            ...qr
-          });
-          setConcordance(conc);
-          setUniqueBeginnings(ub || { totalVerses: v.length, items: [] });
-          setLevelFilter('all');
-          setSelectedIdx(idx);
-          setSubTab('memorize');
-          setStudyFocusVerseId(null);
-          return;
-        }
-        if (currentUser?.role === 'coach' && divisionScope !== 'All') {
-          setDivisionScope('All');
-          return;
-        }
-        setStudyFocusVerseId(null);
-      }
+      if (cancelled) return;
       setVerses(v);
       setQuickRef({
         numbers: [],
@@ -359,13 +376,54 @@ export default function StudyHubPage() {
       });
       setConcordance(conc);
       setUniqueBeginnings(ub || { totalVerses: v.length, items: [] });
+
+      const targetFocusId = studyFocusVerseIdRef.current;
+      if (targetFocusId) {
+        const idx = v.findIndex((x) => Number(x.id) === Number(targetFocusId));
+        if (idx >= 0) {
+          setLevelFilter('all');
+          setChapterFilter('all');
+          setSearch('');
+          setSelectedIdx(idx);
+          setSubTab('memorize');
+          setStudyFocusVerseId(null);
+          window.scrollTo(0, 0);
+          return;
+        }
+        if (divisionScope !== 'All') {
+          setDivisionScope('All');
+          return;
+        }
+        setStudyFocusVerseId(null);
+        setSelectedIdx(0);
+        return;
+      }
       setSelectedIdx(0);
     });
     return () => {
+      cancelled = true;
       if ('speechSynthesis' in window) window.speechSynthesis.cancel();
       clearInterval(partnerTimerRef.current);
     };
-  }, [versesVersion, divisionScope, studyFocusVerseId, setStudyFocusVerseId]);
+  }, [versesVersion, divisionScope]);
+
+  useEffect(() => {
+    if (!studyFocusVerseId || verses.length === 0) return;
+    const idx = verses.findIndex((x) => Number(x.id) === Number(studyFocusVerseId));
+    if (idx >= 0) {
+      setLevelFilter('all');
+      setChapterFilter('all');
+      setSearch('');
+      setSelectedIdx(idx);
+      setSubTab('memorize');
+      setStudyFocusVerseId(null);
+      window.scrollTo(0, 0);
+    } else if (divisionScope !== 'All') {
+      setDivisionScope('All');
+    } else {
+      setStudyFocusVerseId(null);
+    }
+  }, [studyFocusVerseId, verses, divisionScope, setStudyFocusVerseId]);
 
   const isSeniorTrack = ['Intermediate', 'Experienced', 'Senior', 'All'].includes(divisionScope);
   const isExperiencedTrack = ['Experienced', 'Senior', 'All'].includes(divisionScope);
@@ -813,34 +871,36 @@ export default function StudyHubPage() {
   const writeTypedWords = writeInput.trim() ? writeInput.trim().split(/\s+/) : [];
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-3.5 sm:space-y-5">
       {/* Sub-Navigation Pills */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="inline-flex bg-[#111827] border border-slate-800 rounded-xl p-1 gap-1">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+        <div className="grid grid-cols-3 sm:inline-flex w-full sm:w-auto bg-[#111827] border border-slate-800 rounded-xl p-1 gap-1">
           {[
-            { id: 'reader', label: 'Verse Reader', icon: BookOpen },
-            { id: 'memorize', label: '5 Memorization Methods', icon: Layers },
-            { id: 'quickref', label: 'Chart Work & 1x/2x/3x', icon: ListChecks }
+            { id: 'reader', label: 'Verse Reader', short: 'Reader', icon: BookOpen },
+            { id: 'memorize', label: '5 Memorization Methods', short: 'Memorize', icon: Layers },
+            { id: 'quickref', label: 'Chart Work & 1x/2x/3x', short: 'Charts', icon: ListChecks }
           ].map((t) => {
             const Icon = t.icon;
             return (
               <button
                 key={t.id}
                 onClick={() => setSubTab(t.id)}
-                className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-bold transition ${
+                className={`inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3.5 py-2 rounded-lg text-xs font-bold transition ${
                   subTab === t.id
                     ? 'bg-indigo-600 text-white shadow'
                     : 'text-slate-400 hover:text-white'
                 }`}
               >
-                <Icon className="w-3.5 h-3.5" /> {t.label}
+                <Icon className="w-3.5 h-3.5 shrink-0" />
+                <span className="sm:hidden">{t.short}</span>
+                <span className="hidden sm:inline">{t.label}</span>
               </button>
             );
           })}
         </div>
 
         {/* Audio Speed & Loop Controls */}
-        <div className="flex items-center gap-2 text-xs">
+        <div className="flex items-center justify-end gap-2 text-xs">
           <label className="flex items-center gap-1.5 text-slate-400 bg-[#111827] border border-slate-800 px-2.5 py-1.5 rounded-lg">
             <span>Speed</span>
             <select
@@ -854,24 +914,24 @@ export default function StudyHubPage() {
               <option value={1.35} className="bg-slate-900">1.35x</option>
             </select>
           </label>
-            <button
-              onClick={() => setAudioLoop((v) => !v)}
-              className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border font-semibold ${
-                audioLoop
-                  ? 'bg-emerald-500/20 border-emerald-500/40 text-emerald-300'
-                  : 'bg-[#111827] border-slate-800 text-slate-400'
-              }`}
-            >
-              <Repeat className="w-3.5 h-3.5" /> Loop
-            </button>
-          </div>
+          <button
+            onClick={() => setAudioLoop((v) => !v)}
+            className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border font-semibold ${
+              audioLoop
+                ? 'bg-emerald-500/20 border-emerald-500/40 text-emerald-300'
+                : 'bg-[#111827] border-slate-800 text-slate-400'
+            }`}
+          >
+            <Repeat className="w-3.5 h-3.5" /> Loop
+          </button>
+        </div>
       </div>
 
       {/* Division Scope Selector (Coaches can switch divisions; Quizzers/Parents see their division only) */}
-      <div className="rounded-2xl bg-[#111827] border border-slate-800 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-1.5">
-          <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400 mr-1">
-            Material Scope:
+      <div className="rounded-2xl bg-[#111827] border border-slate-800 px-3 py-2 sm:px-4 sm:py-2.5 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar sm:flex-wrap min-w-0 max-w-full">
+          <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400 mr-1 shrink-0">
+            Scope:
           </span>
           {currentUser?.role === 'coach' ? (
             ['All', ...(activeDivisions || ['Beginner', 'Junior', 'Intermediate', 'Experienced'])].map((div) => (
@@ -883,7 +943,7 @@ export default function StudyHubPage() {
                   setChapterFilter('all');
                   setShowAllConcordance(false);
                 }}
-                className={`px-2.5 py-1 rounded-lg text-xs font-bold border transition ${
+                className={`px-2.5 py-1 rounded-lg text-xs font-bold border transition shrink-0 ${
                   divisionScope === div
                     ? 'bg-indigo-600 text-white border-indigo-500'
                     : 'bg-[#0b0f19] border-slate-800 text-slate-400 hover:text-white'
@@ -893,12 +953,12 @@ export default function StudyHubPage() {
               </button>
             ))
           ) : (
-            <span className="px-2.5 py-1 rounded-lg bg-indigo-500/20 border border-indigo-500/40 text-indigo-200 text-xs font-bold">
+            <span className="px-2.5 py-1 rounded-lg bg-indigo-500/20 border border-indigo-500/40 text-indigo-200 text-xs font-bold shrink-0">
               {divisionScope === 'All' ? 'All Material' : `${divisionScope} Division Material`}
             </span>
           )}
         </div>
-        <div className="flex flex-wrap items-center gap-2 text-[11px] font-semibold">
+        <div className={`${subTab === 'memorize' ? 'hidden sm:flex' : 'flex'} flex-wrap items-center gap-1.5 sm:gap-2 text-[11px] font-semibold`}>
           <span className="text-slate-400">{verses.length} verses</span>
           <span className="px-2 py-0.5 rounded-md bg-amber-500/15 text-amber-300 border border-amber-500/30">
             1x: {concordance.counts?.oneX || 0}
@@ -914,8 +974,8 @@ export default function StudyHubPage() {
 
       {/* Mastery Level Filter Strip */}
       {progressMap.size > 0 && (
-        <div className="rounded-2xl bg-[#111827] border border-slate-800 px-4 py-2.5 flex flex-wrap items-center gap-1.5">
-          <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400 mr-1">
+        <div className="rounded-2xl bg-[#111827] border border-slate-800 px-3 py-2 sm:px-4 sm:py-2.5 flex items-center gap-1.5 overflow-x-auto no-scrollbar sm:flex-wrap">
+          <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400 mr-1 shrink-0">
             Level Filter:
           </span>
           <button
@@ -925,7 +985,7 @@ export default function StudyHubPage() {
               setChapterFilter('all');
               setSelectedIdx(0);
             }}
-            className={`px-2.5 py-1 rounded-lg text-xs font-bold border transition ${
+            className={`px-2.5 py-1 rounded-lg text-xs font-bold border transition shrink-0 ${
               levelFilter === 'all'
                 ? 'bg-sky-500/20 text-sky-200 border-sky-500/50'
                 : 'bg-[#0b0f19] border-slate-800 text-slate-400 hover:text-white'
@@ -945,7 +1005,7 @@ export default function StudyHubPage() {
                   setChapterFilter('all');
                   setSelectedIdx(0);
                 }}
-                className={`px-2.5 py-1 rounded-lg text-xs font-bold border transition ${
+                className={`px-2.5 py-1 rounded-lg text-xs font-bold border transition shrink-0 ${
                   active
                     ? `${meta.bg} ${meta.border} ${meta.color}`
                     : 'bg-[#0b0f19] border-slate-800 text-slate-400 hover:text-white'
@@ -1015,8 +1075,8 @@ export default function StudyHubPage() {
       {/* TAB 1: VERSE READER & REFERENCE LOOKUP */}
       {subTab === 'reader' && (
         <div className="space-y-4">
-          <div className="rounded-2xl bg-[#111827] border border-slate-800 p-4 flex flex-wrap items-center gap-3">
-            <div className="relative flex-1 min-w-[200px]">
+          <div className="rounded-2xl bg-[#111827] border border-slate-800 p-3 sm:p-4 flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-2.5 sm:gap-3">
+            <div className="relative w-full sm:flex-1 sm:min-w-[200px]">
               <Search className="w-4 h-4 text-slate-500 absolute left-3 top-2.5" />
               <input
                 type="text"
@@ -1027,63 +1087,65 @@ export default function StudyHubPage() {
               />
             </div>
 
-            <select
-              value={chapterFilter}
-              onChange={(e) => setChapterFilter(e.target.value)}
-              className="bg-[#0b0f19] border border-slate-700 rounded-xl px-3 py-2 text-xs text-white"
-            >
-              <option value="all">All Chapters</option>
-              {chapters.map((c) => (
-                <option key={c} value={c}>Chapter {c}</option>
-              ))}
-            </select>
-
-            <button
-              onClick={() => setShowVerseNums((v) => !v)}
-              className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-semibold ${
-                showVerseNums
-                  ? 'bg-sky-500/20 border-sky-500/40 text-sky-300'
-                  : 'bg-slate-900 border-slate-700 text-slate-400'
-              }`}
-            >
-              {showVerseNums ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
-              Verse #s
-            </button>
-
-            <div className="flex flex-wrap items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => setShow1x((v) => !v)}
-                className={`inline-flex items-center gap-1 px-2.5 py-2 rounded-xl border text-xs font-bold ${
-                  show1x
-                    ? 'bg-amber-500/20 border-amber-500/40 text-amber-300'
-                    : 'bg-slate-900 border-slate-700 text-slate-500'
-                }`}
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                value={chapterFilter}
+                onChange={(e) => setChapterFilter(e.target.value)}
+                className="flex-1 sm:flex-none bg-[#0b0f19] border border-slate-700 rounded-xl px-3 py-2 text-xs text-white"
               >
-                <Sparkles className="w-3 h-3" /> 1x
-              </button>
+                <option value="all">All Chapters</option>
+                {chapters.map((c) => (
+                  <option key={c} value={c}>Chapter {c}</option>
+                ))}
+              </select>
+
               <button
-                type="button"
-                onClick={() => setShow2x((v) => !v)}
-                className={`inline-flex items-center gap-1 px-2.5 py-2 rounded-xl border text-xs font-bold ${
-                  show2x
+                onClick={() => setShowVerseNums((v) => !v)}
+                className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-semibold shrink-0 ${
+                  showVerseNums
                     ? 'bg-sky-500/20 border-sky-500/40 text-sky-300'
-                    : 'bg-slate-900 border-slate-700 text-slate-500'
+                    : 'bg-slate-900 border-slate-700 text-slate-400'
                 }`}
               >
-                2x
+                {showVerseNums ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
+                Verse #s
               </button>
-              <button
-                type="button"
-                onClick={() => setShow3x((v) => !v)}
-                className={`inline-flex items-center gap-1 px-2.5 py-2 rounded-xl border text-xs font-bold ${
-                  show3x
-                    ? 'bg-violet-500/20 border-violet-500/40 text-violet-300'
-                    : 'bg-slate-900 border-slate-700 text-slate-500'
-                }`}
-              >
-                3x
-              </button>
+
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setShow1x((v) => !v)}
+                  className={`inline-flex items-center gap-1 px-2.5 py-2 rounded-xl border text-xs font-bold ${
+                    show1x
+                      ? 'bg-amber-500/20 border-amber-500/40 text-amber-300'
+                      : 'bg-slate-900 border-slate-700 text-slate-500'
+                  }`}
+                >
+                  <Sparkles className="w-3 h-3" /> 1x
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShow2x((v) => !v)}
+                  className={`inline-flex items-center gap-1 px-2.5 py-2 rounded-xl border text-xs font-bold ${
+                    show2x
+                      ? 'bg-sky-500/20 border-sky-500/40 text-sky-300'
+                      : 'bg-slate-900 border-slate-700 text-slate-500'
+                  }`}
+                >
+                  2x
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShow3x((v) => !v)}
+                  className={`inline-flex items-center gap-1 px-2.5 py-2 rounded-xl border text-xs font-bold ${
+                    show3x
+                      ? 'bg-violet-500/20 border-violet-500/40 text-violet-300'
+                      : 'bg-slate-900 border-slate-700 text-slate-500'
+                  }`}
+                >
+                  3x
+                </button>
+              </div>
             </div>
           </div>
 
@@ -1240,33 +1302,106 @@ export default function StudyHubPage() {
       {/* TAB 2: ALL 5 REQUESTED MEMORIZATION METHODS (+ FLASHCARDS) */}
       {subTab === 'memorize' && currentVerse && (
         <div className="space-y-4">
-          {/* Method Selector + Verse Picker */}
-          <div className="rounded-2xl bg-[#111827] border border-slate-800 p-4 flex flex-col xl:flex-row xl:items-center justify-between gap-3">
-            <div className="flex flex-wrap gap-1.5">
-              {[
-                { id: 'phrase-chain', label: '1. Phrase-Chaining (10–15x)' },
-                { id: 'whole-verse', label: '2. Whole-Verse Drill' },
-                { id: 'write-erase', label: '3. Write & Erase / First-Letter' },
-                { id: 'audio-partner', label: '4. Audio & Call-Response' },
-                { id: 'context-first', label: '5. Context-First Pass' },
-                { id: 'flashcards', label: 'Flashcards' }
-              ].map((m) => (
-                <button
-                  key={m.id}
-                  onClick={() => setMemMethod(m.id)}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition ${
-                    memMethod === m.id
-                      ? 'bg-emerald-600/25 border-emerald-500/50 text-emerald-300'
-                      : 'bg-slate-900 border-slate-700 text-slate-400 hover:text-white'
-                  }`}
-                >
-                  {m.label}
-                </button>
-              ))}
+          {/* Method Selector + Verse Picker (Compact 2-Row on Mobile, Full Pills on Desktop) */}
+          <div className="md:hidden rounded-2xl bg-[#111827] border border-slate-800 p-3 space-y-2.5">
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setSelectedIdx((i) => (i - 1 + studyVerses.length) % Math.max(1, studyVerses.length))}
+                className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl bg-slate-900 border border-slate-700 text-slate-300 hover:text-white shrink-0"
+                aria-label="Previous verse"
+              >
+                <ChevronLeft className="w-4 h-4" />
+              </button>
+              <select
+                value={selectedIdx}
+                onChange={(e) => setSelectedIdx(Number(e.target.value))}
+                className="flex-1 min-w-0 min-h-[40px] bg-[#0b0f19] border border-slate-700 rounded-xl px-3 py-2 text-xs font-bold text-white"
+              >
+                {studyVerses.map((v, i) => (
+                  <option key={v.id} value={i}>
+                    {v.reference}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                onClick={() => setSelectedIdx((i) => (i + 1) % Math.max(1, studyVerses.length))}
+                className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl bg-slate-900 border border-slate-700 text-slate-300 hover:text-white shrink-0"
+                aria-label="Next verse"
+              >
+                <ChevronRight className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <select
+                value={memMethod}
+                onChange={(e) => setMemMethod(e.target.value)}
+                className="flex-1 min-w-0 min-h-[40px] bg-[#0b0f19] border border-slate-700 rounded-xl px-3 py-2 text-xs font-bold text-white"
+              >
+                {MEMORIZATION_METHODS.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.shortLabel}{m.id === savedDefaultMethod ? ' ★' : ''}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                disabled={savingDefaultMethod || memMethod === savedDefaultMethod}
+                onClick={() => handleSetDefaultMethod(memMethod)}
+                className={`min-h-[40px] px-3 rounded-xl border text-xs font-bold inline-flex items-center gap-1 shrink-0 transition ${
+                  memMethod === savedDefaultMethod
+                    ? 'bg-amber-500/20 border-amber-500/40 text-amber-300'
+                    : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-200'
+                } disabled:opacity-90`}
+                title={memMethod === savedDefaultMethod ? 'This is your default method' : 'Save as default method'}
+              >
+                <Star className={`w-3.5 h-3.5 ${memMethod === savedDefaultMethod ? 'fill-amber-400 text-amber-400' : 'text-slate-400'}`} />
+                {memMethod === savedDefaultMethod ? 'Default' : 'Set Default'}
+              </button>
+            </div>
+          </div>
+
+          <div className="hidden md:flex rounded-2xl bg-[#111827] border border-slate-800 p-4 flex-col xl:flex-row xl:items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {MEMORIZATION_METHODS.map((m) => {
+                const isDefault = m.id === savedDefaultMethod;
+                return (
+                  <button
+                    key={m.id}
+                    type="button"
+                    onClick={() => setMemMethod(m.id)}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold border transition ${
+                      memMethod === m.id
+                        ? 'bg-emerald-600/25 border-emerald-500/50 text-emerald-300'
+                        : 'bg-slate-900 border-slate-700 text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    {isDefault && <Star className="w-3 h-3 fill-amber-400 text-amber-400 shrink-0" />}
+                    {m.label}
+                  </button>
+                );
+              })}
+              <button
+                type="button"
+                disabled={savingDefaultMethod || memMethod === savedDefaultMethod}
+                onClick={() => handleSetDefaultMethod(memMethod)}
+                className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-bold border transition ${
+                  memMethod === savedDefaultMethod
+                    ? 'bg-amber-500/15 border-amber-500/40 text-amber-300'
+                    : 'bg-[#0b0f19] hover:bg-slate-800 border-slate-700 text-slate-300 hover:text-white'
+                } disabled:opacity-90`}
+                title={memMethod === savedDefaultMethod ? 'Saved as default method' : 'Make this the default method when Study Hub opens'}
+              >
+                <Star className={`w-3.5 h-3.5 ${memMethod === savedDefaultMethod ? 'fill-amber-400 text-amber-400' : 'text-slate-400'}`} />
+                {memMethod === savedDefaultMethod ? 'Default' : 'Set as Default'}
+              </button>
             </div>
 
             <div className="flex items-center gap-2 shrink-0">
               <button
+                type="button"
                 onClick={() => setSelectedIdx((i) => (i - 1 + studyVerses.length) % Math.max(1, studyVerses.length))}
                 className="p-2 rounded-lg bg-slate-900 border border-slate-700 text-slate-300 hover:text-white"
               >
@@ -1284,6 +1419,7 @@ export default function StudyHubPage() {
                 ))}
               </select>
               <button
+                type="button"
                 onClick={() => setSelectedIdx((i) => (i + 1) % Math.max(1, studyVerses.length))}
                 className="p-2 rounded-lg bg-slate-900 border border-slate-700 text-slate-300 hover:text-white"
               >
@@ -1293,7 +1429,7 @@ export default function StudyHubPage() {
           </div>
 
           {/* Interactive Memorization Canvas */}
-          <div className="rounded-2xl bg-[#111827] border border-slate-800 p-5 sm:p-7 space-y-6">
+          <div className="rounded-2xl bg-[#111827] border border-slate-800 p-4 sm:p-6 space-y-5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="px-3 py-1 rounded-full bg-indigo-500/20 border border-indigo-500/40 text-indigo-300 text-sm font-extrabold">
                 {currentVerse.reference}
@@ -1312,8 +1448,8 @@ export default function StudyHubPage() {
               const cb = concordance.byVerse?.[currentVerse.id];
               if (!cb || (!cb.oneX.length && !cb.twoX.length && !cb.threeX.length)) return null;
               return (
-                <div className="rounded-xl bg-[#0b0f19] border border-slate-800 p-3 flex flex-wrap items-center gap-1.5">
-                  <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 mr-1">
+                <div className="rounded-xl bg-[#0b0f19] border border-slate-800 p-2.5 sm:p-3 flex items-center gap-1.5 overflow-x-auto no-scrollbar sm:flex-wrap">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 mr-1 shrink-0">
                     {divisionScope} Word Refs:
                   </span>
                   {cb.oneX.map((w) => (
@@ -1321,7 +1457,7 @@ export default function StudyHubPage() {
                       key={`m1-${w}`}
                       type="button"
                       onClick={() => openCrossRef(w)}
-                      className="px-2 py-0.5 rounded-md bg-amber-500/15 border border-amber-500/30 text-amber-300 text-[11px] font-semibold hover:bg-amber-500/25"
+                      className="px-2 py-0.5 rounded-md bg-amber-500/15 border border-amber-500/30 text-amber-300 text-[11px] font-semibold hover:bg-amber-500/25 shrink-0"
                     >
                       1x: {wordEntryMap.get(w)?.display || w}
                     </button>
@@ -1331,7 +1467,7 @@ export default function StudyHubPage() {
                       key={`m2-${w}`}
                       type="button"
                       onClick={() => openCrossRef(w)}
-                      className="px-2 py-0.5 rounded-md bg-sky-500/15 border border-sky-500/30 text-sky-300 text-[11px] font-semibold hover:bg-sky-500/25"
+                      className="px-2 py-0.5 rounded-md bg-sky-500/15 border border-sky-500/30 text-sky-300 text-[11px] font-semibold hover:bg-sky-500/25 shrink-0"
                     >
                       2x: {wordEntryMap.get(w)?.display || w}
                     </button>
@@ -1341,7 +1477,7 @@ export default function StudyHubPage() {
                       key={`m3-${w}`}
                       type="button"
                       onClick={() => openCrossRef(w)}
-                      className="px-2 py-0.5 rounded-md bg-violet-500/15 border border-violet-500/30 text-violet-300 text-[11px] font-semibold hover:bg-violet-500/25"
+                      className="px-2 py-0.5 rounded-md bg-violet-500/15 border border-violet-500/30 text-violet-300 text-[11px] font-semibold hover:bg-violet-500/25 shrink-0"
                     >
                       3x: {wordEntryMap.get(w)?.display || w}
                     </button>

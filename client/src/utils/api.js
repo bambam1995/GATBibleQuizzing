@@ -113,6 +113,15 @@ export const MASTERY_META = {
   }
 };
 
+export const MEMORIZATION_METHODS = [
+  { id: 'phrase-chain', label: '1. Phrase-Chaining (10–15x)', shortLabel: 'Phrase-Chain', desc: 'Stack phrases aloud with looking & blind reps' },
+  { id: 'whole-verse', label: '2. Whole-Verse Drill', shortLabel: 'Whole-Verse', desc: 'Read whole verse aloud, recall blind, verify' },
+  { id: 'write-erase', label: '3. Write & Erase / First-Letter', shortLabel: 'Write & Erase', desc: 'Type or reveal first letters & fade words' },
+  { id: 'audio-partner', label: '4. Audio & Call-Response', shortLabel: 'Audio & Partner', desc: 'Record voice, car-ride loop, partner cues' },
+  { id: 'context-first', label: '5. Context-First Pass', shortLabel: 'Context-First', desc: '5W hooks & similar-verse comparisons' },
+  { id: 'flashcards', label: 'Flashcards', shortLabel: 'Flashcards', desc: 'Tap-to-flip reference & verse cards' }
+];
+
 export function urlBase64ToUint8Array(base64String) {
   const padding = '='.repeat((4 - (base64String.length % 4)) % 4);
   const base64 = (base64String + padding).replace(/-/g, '+').replace(/_/g, '/');

@@ -37,6 +37,7 @@ const { getPublicVapidKey, sendPausedSessionNotifications, sendChatChannelNotifi
 const { hashPassword, verifyPassword, generateSessionToken, sanitizeUser } = require('../auth');
 
 const ALL_DIVISIONS = ['Beginner', 'Junior', 'Intermediate', 'Experienced'];
+const VALID_MEM_METHODS = ['phrase-chain', 'whole-verse', 'write-erase', 'audio-partner', 'context-first', 'flashcards'];
 
 const CONTEXT_STOP_WORDS = new Set([
   'the', 'and', 'of', 'to', 'in', 'that', 'he', 'was', 'for', 'it', 'with',
@@ -111,7 +112,7 @@ function createApiRouter(io, getNetworkInfo, port) {
     let linkedQuizzers = [];
     if (safe.role === 'parent') {
       linkedQuizzers = db.prepare(`
-        SELECT q.id, q.name, q.username, q.division, q.avatar_color, q.has_own_login
+        SELECT q.id, q.name, q.username, q.division, q.avatar_color, q.has_own_login, q.default_mem_method
         FROM parent_quizzer_links l
         JOIN users q ON q.id = l.quizzer_id
         WHERE l.parent_id = ? AND q.team_id = ?
@@ -121,17 +122,23 @@ function createApiRouter(io, getNetworkInfo, port) {
         return {
           ...q,
           is_unclaimed: unclaimed,
-          has_own_login: unclaimed ? 0 : 1
+          has_own_login: unclaimed ? 0 : 1,
+          default_mem_method: q.default_mem_method || 'phrase-chain'
         };
       });
 
       if (linkedQuizzers.length === 0 && safe.linked_quizzer_id) {
         const legacyQ = db.prepare(
-          'SELECT id, name, username, division, avatar_color, has_own_login FROM users WHERE id = ?'
+          'SELECT id, name, username, division, avatar_color, has_own_login, default_mem_method FROM users WHERE id = ?'
         ).get(safe.linked_quizzer_id);
         if (legacyQ) {
           const unclaimed = isPlaceholderManagedQuizzer({ ...legacyQ, role: 'quizzer' });
-          linkedQuizzers = [{ ...legacyQ, is_unclaimed: unclaimed, has_own_login: unclaimed ? 0 : 1 }];
+          linkedQuizzers = [{
+            ...legacyQ,
+            is_unclaimed: unclaimed,
+            has_own_login: unclaimed ? 0 : 1,
+            default_mem_method: legacyQ.default_mem_method || 'phrase-chain'
+          }];
         }
       }
     }
@@ -140,6 +147,7 @@ function createApiRouter(io, getNetworkInfo, port) {
       ...safe,
       is_unclaimed: isUnclaimed,
       has_own_login: isUnclaimed ? 0 : 1,
+      default_mem_method: safe.default_mem_method || 'phrase-chain',
       team: hydrateTeamForRole(teamRow, safe.role),
       linked_quizzers: linkedQuizzers,
       linked_quizzer_ids: linkedQuizzers.map((q) => q.id),
@@ -1160,29 +1168,59 @@ function createApiRouter(io, getNetworkInfo, port) {
     res.json({ ok: true });
   });
 
-  router.patch('/users/:id/settings', (req, res) => {
+  router.patch('/users/:id/settings', async (req, res) => {
     const targetId = Number(req.params.id);
     const existing = db.prepare('SELECT * FROM users WHERE id = ?').get(targetId);
     if (!existing || existing.team_id !== req.user.team_id) {
       return res.status(404).json({ error: 'User not found' });
     }
-    if (req.user.role !== 'coach' && targetId !== req.user.id) {
+    const isSelf = targetId === req.user.id;
+    const isCoach = req.user.role === 'coach';
+    let isParentOfTarget = false;
+    if (req.user.role === 'parent' && !isSelf) {
+      const linkRow = db.prepare(
+        'SELECT 1 FROM parent_quizzer_links WHERE parent_id = ? AND quizzer_id = ?'
+      ).get(req.user.id, targetId);
+      isParentOfTarget = Boolean(linkRow) || Number(req.user.linked_quizzer_id) === targetId;
+    }
+    if (!isCoach && !isSelf && !isParentOfTarget) {
       return res.status(403).json({ error: 'Cannot modify another user\'s settings.' });
     }
-    const { notification_webhook_url, push_subscription_json, linked_quizzer_id } = req.body;
+    const {
+      notification_webhook_url,
+      push_subscription_json,
+      linked_quizzer_id,
+      default_mem_method
+    } = req.body || {};
 
-    db.prepare(`
-      UPDATE users
-      SET notification_webhook_url = ?,
-          push_subscription_json = ?,
-          linked_quizzer_id = ?
-      WHERE id = ?
-    `).run(
-      notification_webhook_url !== undefined ? notification_webhook_url : existing.notification_webhook_url,
-      push_subscription_json !== undefined ? push_subscription_json : existing.push_subscription_json,
-      req.user.role === 'coach' && linked_quizzer_id !== undefined ? linked_quizzer_id : existing.linked_quizzer_id,
-      targetId
-    );
+    let nextDefaultMethod = existing.default_mem_method || 'phrase-chain';
+    if (default_mem_method !== undefined) {
+      const candidate = String(default_mem_method);
+      if (!VALID_MEM_METHODS.includes(candidate)) {
+        return res.status(400).json({ error: 'Invalid default_mem_method' });
+      }
+      nextDefaultMethod = candidate;
+    }
+
+    if (isParentOfTarget && !isSelf && !isCoach) {
+      db.prepare('UPDATE users SET default_mem_method = ? WHERE id = ?').run(nextDefaultMethod, targetId);
+    } else {
+      db.prepare(`
+        UPDATE users
+        SET notification_webhook_url = ?,
+            push_subscription_json = ?,
+            linked_quizzer_id = ?,
+            default_mem_method = ?
+        WHERE id = ?
+      `).run(
+        notification_webhook_url !== undefined ? notification_webhook_url : existing.notification_webhook_url,
+        push_subscription_json !== undefined ? push_subscription_json : existing.push_subscription_json,
+        isCoach && linked_quizzer_id !== undefined ? linked_quizzer_id : existing.linked_quizzer_id,
+        nextDefaultMethod,
+        targetId
+      );
+    }
+    await syncCloudDb();
     const updated = db.prepare('SELECT * FROM users WHERE id = ?').get(targetId);
     res.json(hydrateUser(updated));
   });

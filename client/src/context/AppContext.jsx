@@ -401,8 +401,9 @@ export function AppProvider({ children }) {
     }
   }, []);
 
-  const openStudyForVerse = useCallback((verseId) => {
-    setStudyFocusVerseId(verseId);
+  const openStudyForVerse = useCallback((verseId, quizzerId = null) => {
+    if (quizzerId) setSelectedQuizzerId(Number(quizzerId));
+    setStudyFocusVerseId(Number(verseId));
     setActiveTab('study');
   }, []);
 

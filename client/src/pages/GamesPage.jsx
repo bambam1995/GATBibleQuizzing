@@ -319,11 +319,11 @@ export default function GamesPage() {
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 w-full sm:w-auto">
           <select
             value={scope}
             onChange={(e) => setScope(e.target.value)}
-            className="bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs font-bold text-white"
+            className="flex-1 sm:flex-none min-w-0 bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs font-bold text-white"
           >
             <option value="all">Full {divisionScope === 'All' ? 'Season' : divisionScope} ({verses.length} verses)</option>
             <option value="review">Need to Review ({needToReviewVerses.length} verses)</option>
@@ -410,7 +410,7 @@ export default function GamesPage() {
             </span>
           )}
         </div>
-        <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-semibold">
+        <div className="hidden sm:flex flex-wrap items-center gap-1.5 text-[11px] font-semibold">
           <span className="px-2 py-0.5 rounded-md bg-amber-500/15 text-amber-300 border border-amber-500/30">
             1x: {concordance.counts?.oneX || 0}
           </span>
