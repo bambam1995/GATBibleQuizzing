@@ -155,7 +155,10 @@ export default function StudyHubPage() {
     setStudyFocusVerseId,
     studyLevelPreset,
     clearStudyLevelPreset,
+    studyChapterPreset,
+    clearStudyChapterPreset,
     launchReviewWithQuoting,
+    launchAssignedGame,
     progressVersion,
     versesVersion,
     addToast
@@ -350,6 +353,17 @@ export default function StudyHubPage() {
     clearStudyLevelPreset();
   }, [studyLevelPreset, clearStudyLevelPreset]);
 
+  useEffect(() => {
+    if (!studyChapterPreset) return;
+    setChapterFilter(String(studyChapterPreset.chapter));
+    setLevelFilter('all');
+    setSearch('');
+    setSelectedIdx(0);
+    setSubTab(studyChapterPreset.subTab || 'memorize');
+    clearStudyChapterPreset();
+    window.scrollTo(0, 0);
+  }, [studyChapterPreset, clearStudyChapterPreset]);
+
   const studyFocusVerseIdRef = useRef(studyFocusVerseId);
   studyFocusVerseIdRef.current = studyFocusVerseId;
 
@@ -484,15 +498,38 @@ export default function StudyHubPage() {
     return c;
   }, [verses, progressMap]);
 
+  const allChapters = useMemo(
+    () => [...new Set(verses.map((v) => v.chapter))].sort((a, b) => a - b),
+    [verses]
+  );
+
+  const chapterCounts = useMemo(() => {
+    const map = new Map();
+    for (const v of verses) {
+      map.set(v.chapter, (map.get(v.chapter) || 0) + 1);
+    }
+    return map;
+  }, [verses]);
+
+  const uniqueBooksInSet = useMemo(() => [...new Set(verses.map((v) => v.book))], [verses]);
+  const chapterBookPrefix = uniqueBooksInSet.length === 1 ? `${uniqueBooksInSet[0]} ` : 'Chapter ';
+
   const studyVerses = useMemo(() => {
-    if (levelFilter === 'all' || progressMap.size === 0) return verses;
-    const target = Number(levelFilter);
-    return verses.filter((v) => (progressMap.get(v.id) ?? 1) === target);
-  }, [verses, levelFilter, progressMap]);
+    let list = verses;
+    if (chapterFilter !== 'all') {
+      const ch = Number(chapterFilter);
+      list = list.filter((v) => v.chapter === ch);
+    }
+    if (levelFilter !== 'all' && progressMap.size > 0) {
+      const target = Number(levelFilter);
+      list = list.filter((v) => (progressMap.get(v.id) ?? 1) === target);
+    }
+    return list;
+  }, [verses, chapterFilter, levelFilter, progressMap]);
 
   useEffect(() => {
     setSelectedIdx((prev) => (prev >= studyVerses.length ? 0 : prev));
-  }, [studyVerses.length, levelFilter]);
+  }, [studyVerses.length, levelFilter, chapterFilter]);
 
   const jumpToMemorizeVerseId = (verseId) => {
     const filteredIdx = studyVerses.findIndex((x) => x.id === verseId);
@@ -505,6 +542,7 @@ export default function StudyHubPage() {
     const allIdx = verses.findIndex((x) => x.id === verseId);
     if (allIdx >= 0) {
       setLevelFilter('all');
+      setChapterFilter('all');
       setSelectedIdx(allIdx);
       setSubTab('memorize');
       setXrefWord(null);
@@ -971,6 +1009,107 @@ export default function StudyHubPage() {
           </span>
         </div>
       </div>
+
+      {/* Study by Chapter Selector (applies to both Reader & Memorize tabs) */}
+      {allChapters.length > 0 && subTab !== 'quickref' && (
+        <div className="rounded-2xl bg-[#111827] border border-slate-800 px-3 py-2 sm:px-4 sm:py-2.5 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0 flex-1">
+            <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400 shrink-0 flex items-center gap-1">
+              <BookOpen className="w-3.5 h-3.5 text-emerald-400" />
+              Chapter:
+            </span>
+            <select
+              value={chapterFilter}
+              onChange={(e) => {
+                setChapterFilter(e.target.value);
+                setSelectedIdx(0);
+              }}
+              className="flex-1 sm:flex-none min-w-0 bg-[#0b0f19] border border-slate-700 rounded-xl px-3 py-1.5 text-xs font-bold text-white"
+            >
+              <option value="all">All Chapters ({verses.length}v)</option>
+              {allChapters.map((c) => (
+                <option key={c} value={String(c)}>
+                  {chapterBookPrefix}{c} ({chapterCounts.get(c) || 0}v)
+                </option>
+              ))}
+            </select>
+            {chapterFilter !== 'all' && (
+              <button
+                type="button"
+                onClick={() => {
+                  setChapterFilter('all');
+                  setSelectedIdx(0);
+                }}
+                className="px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-[11px] font-bold text-slate-300 shrink-0"
+              >
+                All
+              </button>
+            )}
+          </div>
+          {chapterFilter !== 'all' && (
+            <span className="text-[11px] font-semibold text-emerald-300 hidden sm:inline">
+              Studying {chapterBookPrefix}{chapterFilter} ({studyVerses.length} verse{studyVerses.length === 1 ? '' : 's'})
+            </span>
+          )}
+        </div>
+      )}
+
+      {/* Active Chapter Focus Banner */}
+      {chapterFilter !== 'all' && subTab !== 'quickref' && (
+        <div className="rounded-2xl bg-emerald-500/10 border border-emerald-500/35 p-3.5 sm:p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+          <div>
+            <div className="text-sm font-extrabold text-emerald-200">
+              Studying {chapterBookPrefix}{chapterFilter} — {studyVerses.length} verse{studyVerses.length === 1 ? '' : 's'}
+            </div>
+            <div className="text-xs text-emerald-100/75 mt-0.5">
+              Reader and Memorization tools are focused on Chapter {chapterFilter}.
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {subTab === 'reader' && studyVerses.length > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedIdx(0);
+                  setSubTab('memorize');
+                }}
+                className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-extrabold"
+              >
+                Memorize Ch. {chapterFilter}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() =>
+                launchAssignedGame(
+                  {
+                    game_type: 'uniquebeg',
+                    scope: {
+                      scope: 'all',
+                      chapters: [Number(chapterFilter)],
+                      levels: levelFilter !== 'all' ? [Number(levelFilter)] : []
+                    }
+                  },
+                  effectiveQuizzerId
+                )
+              }
+              className="px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-extrabold"
+            >
+              Play Ch. {chapterFilter} Unique Beginnings
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setChapterFilter('all');
+                setSelectedIdx(0);
+              }}
+              className="px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 text-xs font-bold"
+            >
+              Show All
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Mastery Level Filter Strip */}
       {progressMap.size > 0 && (

@@ -330,7 +330,7 @@ function initSchema() {
     CREATE TABLE IF NOT EXISTS game_scores (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       user_id INTEGER NOT NULL,
-      game_type TEXT NOT NULL CHECK(game_type IN ('rush', 'climb', 'clock', 'snake', 'jumpword', 'crossref')),
+      game_type TEXT NOT NULL CHECK(game_type IN ('rush', 'climb', 'clock', 'snake', 'jumpword', 'crossref', 'uniquebeg')),
       score INTEGER NOT NULL DEFAULT 0,
       verses_completed INTEGER NOT NULL DEFAULT 0,
       max_streak INTEGER NOT NULL DEFAULT 0,
@@ -623,6 +623,26 @@ function initSchema() {
       uploaded_at TEXT DEFAULT (datetime('now'))
     );
     CREATE INDEX IF NOT EXISTS idx_poi_docs_team ON poi_documents(team_id);
+
+    CREATE TABLE IF NOT EXISTS daily_study_tasks (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      team_id INTEGER NOT NULL DEFAULT 1,
+      quizzer_id INTEGER NOT NULL,
+      assigned_date TEXT NOT NULL,
+      task_type TEXT NOT NULL CHECK(task_type IN ('chapter', 'game')),
+      title TEXT NOT NULL,
+      chapter INTEGER,
+      game_type TEXT,
+      scope_json TEXT NOT NULL DEFAULT '{}',
+      notes TEXT DEFAULT '',
+      assigned_by_id INTEGER NOT NULL,
+      assigned_by_name TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending', 'completed')),
+      completed_at TEXT,
+      created_at TEXT DEFAULT (datetime('now')),
+      FOREIGN KEY (quizzer_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS idx_daily_study_tasks_quizzer_date ON daily_study_tasks(quizzer_id, assigned_date);
   `);
   if (!IS_CLOUD_SYNC) {
     try {
@@ -848,7 +868,7 @@ function migrateDivisionPresetsToJuniorSenior(targetDb = db) {
 
 function migrateGameScoresConstraint(targetDb = db) {
   const row = targetDb.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'game_scores'").get();
-  if (!row || !row.sql || row.sql.includes("'jumpword'")) return;
+  if (!row || !row.sql || row.sql.includes("'uniquebeg'")) return;
 
   targetDb.pragma('foreign_keys = OFF');
   try {
@@ -856,7 +876,7 @@ function migrateGameScoresConstraint(targetDb = db) {
       CREATE TABLE game_scores_new (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         user_id INTEGER NOT NULL,
-        game_type TEXT NOT NULL CHECK(game_type IN ('rush', 'climb', 'clock', 'snake', 'jumpword', 'crossref')),
+        game_type TEXT NOT NULL CHECK(game_type IN ('rush', 'climb', 'clock', 'snake', 'jumpword', 'crossref', 'uniquebeg')),
         score INTEGER NOT NULL DEFAULT 0,
         verses_completed INTEGER NOT NULL DEFAULT 0,
         max_streak INTEGER NOT NULL DEFAULT 0,

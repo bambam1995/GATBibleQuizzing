@@ -8,11 +8,15 @@ import {
   CheckCircle2,
   Gamepad2,
   Layers,
-  RefreshCw
+  RefreshCw,
+  Filter,
+  BookOpen,
+  X
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
-import { apiFetch } from '../utils/api';
+import { apiFetch, MASTERY_META } from '../utils/api';
 import { getNeedToReviewVerses, getStudiedVerses } from '../utils/review';
+import UniqueBeginningsGame from '../components/games/UniqueBeginningsGame';
 import VerseRushGame from '../components/games/VerseRushGame';
 import VerseClimbGame from '../components/games/VerseClimbGame';
 import BeatTheClockGame from '../components/games/BeatTheClockGame';
@@ -21,6 +25,15 @@ import JumpWordBlitzGame from '../components/games/JumpWordBlitzGame';
 import CrossRefShowdownGame from '../components/games/CrossRefShowdownGame';
 
 const GAME_CARDS = [
+  {
+    id: 'uniquebeg',
+    emoji: '🔤',
+    title: 'Unique Beginnings Match',
+    badgeText: 'Unique Beginnings',
+    badgeCls: 'bg-amber-500/20 text-amber-200 border-amber-500/40',
+    desc: 'See the scripture location and pick the 1 right unique beginning out of 4. Filter by any chapter(s) or mastery level(s)!',
+    accent: 'from-amber-500/25 to-emerald-500/10 border-amber-500/40 hover:border-amber-400'
+  },
   {
     id: 'jumpword',
     emoji: '⚡',
@@ -102,11 +115,16 @@ export default function GamesPage() {
     }
   }, [currentUser?.role, currentUser?.division, activeChildObj?.division]);
 
-  const [activeGame, setActiveGame] = useState(null); // null | 'rush' | 'climb' | 'clock' | 'snake' | 'jumpword' | 'crossref'
+  const [activeGame, setActiveGame] = useState(null); // null | 'uniquebeg' | 'rush' | 'climb' | 'clock' | 'snake' | 'jumpword' | 'crossref'
   const [climbSessionVerses, setClimbSessionVerses] = useState([]);
   const [soundEnabled, setSoundEnabled] = useState(true);
-  const [scope, setScope] = useState('all'); // 'all' | 'reached' | chapter number
+  const [scope, setScope] = useState('all'); // 'all' | 'review' | 'studied' | 'reached' | chapter number
+  const [selectedChapters, setSelectedChapters] = useState([]); // multi-chapter filter
+  const [selectedLevels, setSelectedLevels] = useState([]); // multi-level filter
+  const [showPoolFilters, setShowPoolFilters] = useState(false);
+  const [activeAssignedTask, setActiveAssignedTask] = useState(null); // null | { id, title }
   const [verses, setVerses] = useState([]);
+  const [uniqueBeginnings, setUniqueBeginnings] = useState({ totalVerses: 0, items: [] });
   const [concordance, setConcordance] = useState({
     totalVerses: 0,
     counts: { oneX: 0, twoX: 0, threeX: 0 },
@@ -128,13 +146,15 @@ export default function GamesPage() {
   const loadAll = useCallback(async () => {
     try {
       const divParam = encodeURIComponent(divisionScope);
-      const [vList, conc, sum] = await Promise.all([
+      const [vList, conc, ub, sum] = await Promise.all([
         apiFetch(`/api/verses?division=${divParam}`),
         apiFetch(`/api/concordance?division=${divParam}`),
+        apiFetch(`/api/unique-beginnings?division=${divParam}`),
         apiFetch(`/api/games/summary${defaultQuizzerId ? `?quizzerId=${defaultQuizzerId}` : ''}`)
       ]);
       setVerses(vList);
       setConcordance(conc);
+      setUniqueBeginnings(ub || { totalVerses: vList.length, items: [] });
       setSummary(sum);
       if (defaultQuizzerId) {
         const prog = await apiFetch(`/api/progress/${defaultQuizzerId}`);
@@ -147,12 +167,13 @@ export default function GamesPage() {
     loadAll();
   }, [loadAll, versesVersion, progressVersion]);
 
-  useEffect(() => {
-    if (reviewLaunchPreset?.target === 'games') {
-      setScope(reviewLaunchPreset.filter === 'studied' ? 'studied' : 'review');
-      clearReviewLaunchPreset();
+  const progressLevelMap = useMemo(() => {
+    const m = new Map();
+    for (const r of Array.isArray(progressRows) ? progressRows : []) {
+      m.set(Number(r.verse_id), Number(r.mastery_level || 1));
     }
-  }, [reviewLaunchPreset, clearReviewLaunchPreset]);
+    return m;
+  }, [progressRows]);
 
   const needToReviewVerses = useMemo(() => getNeedToReviewVerses(progressRows), [progressRows]);
   const studiedVerses = useMemo(() => getStudiedVerses(progressRows), [progressRows]);
@@ -162,46 +183,134 @@ export default function GamesPage() {
     [verses]
   );
 
+  const chapterVerseCounts = useMemo(() => {
+    const map = new Map();
+    for (const v of verses) {
+      map.set(v.chapter, (map.get(v.chapter) || 0) + 1);
+    }
+    return map;
+  }, [verses]);
+
+  const levelVerseCounts = useMemo(() => {
+    const c = { 1: 0, 2: 0, 3: 0, 4: 0 };
+    for (const v of verses) {
+      if (selectedChapters.length > 0 && !selectedChapters.includes(v.chapter)) continue;
+      const lvl = progressLevelMap.get(Number(v.id)) ?? 1;
+      c[lvl] = (c[lvl] || 0) + 1;
+    }
+    return c;
+  }, [verses, progressLevelMap, selectedChapters]);
+
   const uniqueBooks = useMemo(() => [...new Set(verses.map((v) => v.book))], [verses]);
   const chapterPrefix = uniqueBooks.length === 1 ? `${uniqueBooks[0]} ` : 'Chapter ';
 
   const scopedVerses = useMemo(() => {
-    if (scope === 'all') return verses;
+    let base = verses;
     if (scope === 'review') {
       const reviewIds = new Set(needToReviewVerses.map((p) => p.verse_id));
       const reviewSub = verses.filter((v) => reviewIds.has(v.id));
-      if (reviewSub.length >= 1) return reviewSub;
+      if (reviewSub.length >= 1) base = reviewSub;
+      else {
+        const studiedIds = new Set(studiedVerses.map((p) => p.verse_id));
+        const studiedSub = verses.filter((v) => studiedIds.has(v.id));
+        base = studiedSub.length >= 1 ? studiedSub : verses;
+      }
+    } else if (scope === 'studied') {
       const studiedIds = new Set(studiedVerses.map((p) => p.verse_id));
       const studiedSub = verses.filter((v) => studiedIds.has(v.id));
-      return studiedSub.length >= 1 ? studiedSub : verses;
-    }
-    if (scope === 'studied') {
-      const studiedIds = new Set(studiedVerses.map((p) => p.verse_id));
-      const studiedSub = verses.filter((v) => studiedIds.has(v.id));
-      return studiedSub.length >= 1 ? studiedSub : verses;
-    }
-    if (scope === 'reached') {
+      base = studiedSub.length >= 1 ? studiedSub : verses;
+    } else if (scope === 'reached') {
       const reachedIds = new Set(progressRows.filter((p) => p.mastery_level >= 2).map((p) => p.verse_id));
       const subset = verses.filter((v) => reachedIds.has(v.id));
-      return subset.length >= 4 ? subset : verses;
+      base = subset.length >= 4 ? subset : verses;
+    } else if (scope !== 'all') {
+      const ch = Number(scope);
+      const subset = verses.filter((v) => v.chapter === ch);
+      base = subset.length >= 1 ? subset : verses;
     }
-    const ch = Number(scope);
-    const subset = verses.filter((v) => v.chapter === ch);
-    return subset.length >= 1 ? subset : verses;
-  }, [verses, progressRows, needToReviewVerses, studiedVerses, scope]);
+
+    if (selectedChapters.length > 0) {
+      base = base.filter((v) => selectedChapters.includes(v.chapter));
+    }
+    if (selectedLevels.length > 0) {
+      base = base.filter((v) => selectedLevels.includes(progressLevelMap.get(Number(v.id)) ?? 1));
+    }
+    return base;
+  }, [verses, progressRows, progressLevelMap, needToReviewVerses, studiedVerses, scope, selectedChapters, selectedLevels]);
+
+  useEffect(() => {
+    if (reviewLaunchPreset?.target !== 'games') return;
+    if (reviewLaunchPreset.filter) {
+      setScope(reviewLaunchPreset.filter);
+    }
+    const presetChapters = Array.isArray(reviewLaunchPreset.chapters)
+      ? reviewLaunchPreset.chapters.map(Number).filter((n) => n > 0)
+      : [];
+    const presetLevels = Array.isArray(reviewLaunchPreset.levels)
+      ? reviewLaunchPreset.levels.map(Number).filter((n) => n >= 1 && n <= 4)
+      : [];
+    setSelectedChapters(presetChapters);
+    setSelectedLevels(presetLevels);
+    if (presetChapters.length > 0 || presetLevels.length > 0) {
+      setShowPoolFilters(true);
+    }
+    if (reviewLaunchPreset.assignedTaskId) {
+      setActiveAssignedTask({
+        id: reviewLaunchPreset.assignedTaskId,
+        title: reviewLaunchPreset.assignedTaskTitle || 'Assigned Review Game'
+      });
+    } else {
+      setActiveAssignedTask(null);
+    }
+    if (reviewLaunchPreset.gameType) {
+      if (reviewLaunchPreset.gameType === 'climb') {
+        const subset = verses.filter((v) => {
+          if (presetChapters.length > 0 && !presetChapters.includes(v.chapter)) return false;
+          if (presetLevels.length > 0 && !presetLevels.includes(progressLevelMap.get(Number(v.id)) ?? 1)) return false;
+          return true;
+        });
+        setClimbSessionVerses(subset.length > 0 ? subset : verses);
+      }
+      setActiveGame(reviewLaunchPreset.gameType);
+    }
+    clearReviewLaunchPreset();
+  }, [reviewLaunchPreset, clearReviewLaunchPreset, verses, progressLevelMap]);
+
+  const toggleSelectedChapter = (ch) => {
+    setSelectedChapters((prev) =>
+      prev.includes(ch) ? prev.filter((x) => x !== ch) : [...prev, ch].sort((a, b) => a - b)
+    );
+  };
+
+  const toggleSelectedLevel = (lvl) => {
+    setSelectedLevels((prev) =>
+      prev.includes(lvl) ? prev.filter((x) => x !== lvl) : [...prev, lvl].sort((a, b) => a - b)
+    );
+  };
+
+  const activeFilterCount = selectedChapters.length + selectedLevels.length;
 
   const handleFinishGame = async (payload) => {
     try {
       const qs = defaultQuizzerId ? `?quizzerId=${defaultQuizzerId}` : '';
-      await apiFetch(`/api/games/score${qs}`, {
+      const res = await apiFetch(`/api/games/score${qs}`, {
         method: 'POST',
         body: JSON.stringify({
           ...payload,
-          quizzer_id: defaultQuizzerId || undefined
+          quizzer_id: defaultQuizzerId || undefined,
+          assigned_task_id: activeAssignedTask?.id || undefined
         })
       });
       await loadAll();
-      if (payload.reviewed_verse_ids?.length > 0) {
+      if (res?.taskCompleted) {
+        addToast({
+          type: 'success',
+          title: 'Assigned Game Completed! ✓',
+          body: `${activeAssignedTask?.title || 'Today\'s game'} has been checked off automatically.`,
+          duration: 4000
+        });
+        setActiveAssignedTask(null);
+      } else if (payload.reviewed_verse_ids?.length > 0) {
         addToast({
           type: 'success',
           title: 'Game Score & Review Saved!',
@@ -219,7 +328,8 @@ export default function GamesPage() {
         method: 'POST',
         body: JSON.stringify({
           ...payload,
-          quizzer_id: defaultQuizzerId || undefined
+          quizzer_id: defaultQuizzerId || undefined,
+          assigned_task_id: activeAssignedTask?.id || undefined
         })
       });
       if (Array.isArray(res?.climbStops)) {
@@ -229,6 +339,15 @@ export default function GamesPage() {
           climbStops: res.climbStops,
           totalClimbStars
         }));
+      }
+      if (res?.taskCompleted) {
+        addToast({
+          type: 'success',
+          title: 'Assigned Game Completed! ✓',
+          body: `${activeAssignedTask?.title || 'Today\'s Verse Climb'} has been checked off automatically.`,
+          duration: 4000
+        });
+        setActiveAssignedTask(null);
       }
       await loadAll();
     } catch {}
@@ -244,6 +363,7 @@ export default function GamesPage() {
               onClick={() => {
                 setActiveGame(null);
                 setClimbSessionVerses([]);
+                setActiveAssignedTask(null);
                 loadAll();
               }}
               className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-xs font-bold text-slate-200"
@@ -267,40 +387,80 @@ export default function GamesPage() {
           </button>
         </div>
 
-        {activeGame === 'jumpword' && (
-          <JumpWordBlitzGame
-            verses={scopedVerses}
-            concordance={concordance}
+        {activeAssignedTask && (
+          <div className="rounded-xl bg-emerald-500/10 border border-emerald-500/40 px-4 py-2.5 flex items-center justify-between gap-2 text-xs text-emerald-200">
+            <span className="font-bold">
+              Assigned Task: {activeAssignedTask.title} — finish the round to check it off automatically!
+            </span>
+          </div>
+        )}
+
+        {activeGame === 'uniquebeg' && (
+          <UniqueBeginningsGame
+            allVerses={verses}
+            uniqueBeginnings={uniqueBeginnings}
+            progressRows={progressRows}
             divisionScope={divisionScope}
+            initialChapters={selectedChapters}
+            initialLevels={selectedLevels}
             soundEnabled={soundEnabled}
             onFinishGame={handleFinishGame}
           />
         )}
-        {activeGame === 'crossref' && (
-          <CrossRefShowdownGame
-            verses={scopedVerses}
-            concordance={concordance}
-            divisionScope={divisionScope}
-            soundEnabled={soundEnabled}
-            onFinishGame={handleFinishGame}
-          />
-        )}
-        {activeGame === 'rush' && (
-          <VerseRushGame verses={scopedVerses} soundEnabled={soundEnabled} onFinishGame={handleFinishGame} />
-        )}
-        {activeGame === 'climb' && (
-          <VerseClimbGame
-            verses={climbSessionVerses.length > 0 ? climbSessionVerses : scopedVerses}
-            climbStops={summary.climbStops}
-            soundEnabled={soundEnabled}
-            onSaveStop={handleSaveClimbStop}
-          />
-        )}
-        {activeGame === 'clock' && (
-          <BeatTheClockGame verses={scopedVerses} soundEnabled={soundEnabled} onFinishGame={handleFinishGame} />
-        )}
-        {activeGame === 'snake' && (
-          <VerseSnakeGame verses={scopedVerses} soundEnabled={soundEnabled} onFinishGame={handleFinishGame} />
+        {activeGame !== 'uniquebeg' && scopedVerses.length === 0 ? (
+          <div className="max-w-xl mx-auto rounded-2xl bg-[#111827] border border-rose-500/35 p-6 text-center space-y-3">
+            <div className="text-sm font-bold text-white">No verses match your current chapter &amp; level filters</div>
+            <p className="text-xs text-slate-400">Clear the filters to practice across the full division material.</p>
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedChapters([]);
+                setSelectedLevels([]);
+                setScope('all');
+              }}
+              className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-xs font-bold text-white"
+            >
+              Clear Filters
+            </button>
+          </div>
+        ) : (
+          <>
+            {activeGame === 'jumpword' && (
+              <JumpWordBlitzGame
+                verses={scopedVerses}
+                concordance={concordance}
+                divisionScope={divisionScope}
+                soundEnabled={soundEnabled}
+                onFinishGame={handleFinishGame}
+              />
+            )}
+            {activeGame === 'crossref' && (
+              <CrossRefShowdownGame
+                verses={scopedVerses}
+                concordance={concordance}
+                divisionScope={divisionScope}
+                soundEnabled={soundEnabled}
+                onFinishGame={handleFinishGame}
+              />
+            )}
+            {activeGame === 'rush' && (
+              <VerseRushGame verses={scopedVerses} soundEnabled={soundEnabled} onFinishGame={handleFinishGame} />
+            )}
+            {activeGame === 'climb' && (
+              <VerseClimbGame
+                verses={climbSessionVerses.length > 0 ? climbSessionVerses : scopedVerses}
+                climbStops={summary.climbStops}
+                soundEnabled={soundEnabled}
+                onSaveStop={handleSaveClimbStop}
+              />
+            )}
+            {activeGame === 'clock' && (
+              <BeatTheClockGame verses={scopedVerses} soundEnabled={soundEnabled} onFinishGame={handleFinishGame} />
+            )}
+            {activeGame === 'snake' && (
+              <VerseSnakeGame verses={scopedVerses} soundEnabled={soundEnabled} onFinishGame={handleFinishGame} />
+            )}
+          </>
         )}
       </div>
     );
@@ -421,6 +581,123 @@ export default function GamesPage() {
             3x: {concordance.counts?.threeX || 0}
           </span>
         </div>
+      </div>
+
+      {/* Collapsible Multi-Chapter & Multi-Level Filter Panel (applies to all games) */}
+      <div className="rounded-2xl bg-[#111827] border border-slate-800 overflow-hidden">
+        <div className="px-3.5 py-2.5 sm:px-4 flex flex-wrap items-center justify-between gap-2">
+          <button
+            type="button"
+            onClick={() => setShowPoolFilters((v) => !v)}
+            className="inline-flex items-center gap-2 text-xs font-bold text-slate-200 hover:text-white"
+          >
+            <Filter className="w-3.5 h-3.5 text-emerald-400" />
+            Filter by Chapters &amp; Levels
+            {activeFilterCount > 0 && (
+              <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 text-[10px] font-extrabold">
+                {activeFilterCount} active • {scopedVerses.length}v
+              </span>
+            )}
+          </button>
+          <div className="flex items-center gap-2">
+            {activeFilterCount > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedChapters([]);
+                  setSelectedLevels([]);
+                }}
+                className="inline-flex items-center gap-1 text-[11px] font-bold text-slate-400 hover:text-white"
+              >
+                <X className="w-3 h-3" /> Clear
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setShowPoolFilters((v) => !v)}
+              className="text-[11px] font-bold text-indigo-400 hover:text-indigo-300"
+            >
+              {showPoolFilters ? 'Hide' : 'Choose'}
+            </button>
+          </div>
+        </div>
+
+        {showPoolFilters && (
+          <div className="px-3.5 pb-3.5 pt-2 sm:px-4 sm:pb-4 border-t border-slate-800 space-y-3 bg-[#0b0f19]/60">
+            <div className="space-y-1.5">
+              <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
+                <Layers className="w-3 h-3 text-sky-400" /> Levels (pick one or multiple)
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setSelectedLevels([])}
+                  className={`px-2.5 py-1.5 rounded-lg text-xs font-bold border transition ${
+                    selectedLevels.length === 0
+                      ? 'bg-indigo-600 border-indigo-400 text-white'
+                      : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-white'
+                  }`}
+                >
+                  All Levels
+                </button>
+                {[1, 2, 3, 4].map((lvl) => {
+                  const meta = MASTERY_META[lvl];
+                  const active = selectedLevels.includes(lvl);
+                  return (
+                    <button
+                      key={lvl}
+                      type="button"
+                      onClick={() => toggleSelectedLevel(lvl)}
+                      className={`px-2.5 py-1.5 rounded-lg text-xs font-bold border transition ${
+                        active
+                          ? `${meta.bg} ${meta.border} ${meta.color} ring-1 ring-current`
+                          : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      L{lvl} ({levelVerseCounts[lvl] || 0})
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
+                <BookOpen className="w-3 h-3 text-emerald-400" /> Whole Chapters (pick one or multiple)
+              </div>
+              <div className="flex flex-wrap gap-1.5 max-h-36 overflow-y-auto pr-1">
+                <button
+                  type="button"
+                  onClick={() => setSelectedChapters([])}
+                  className={`px-2.5 py-1.5 rounded-lg text-xs font-bold border transition ${
+                    selectedChapters.length === 0
+                      ? 'bg-emerald-600/25 border-emerald-500/50 text-emerald-200'
+                      : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-white'
+                  }`}
+                >
+                  All Chapters
+                </button>
+                {chapters.map((ch) => {
+                  const active = selectedChapters.includes(ch);
+                  return (
+                    <button
+                      key={ch}
+                      type="button"
+                      onClick={() => toggleSelectedChapter(ch)}
+                      className={`px-2.5 py-1.5 rounded-lg text-xs font-bold border transition ${
+                        active
+                          ? 'bg-emerald-600/30 border-emerald-400 text-white'
+                          : 'bg-slate-900 border-slate-800 text-slate-300 hover:border-slate-600'
+                      }`}
+                    >
+                      Ch. {ch} <span className="opacity-70">({chapterVerseCounts.get(ch) || 0})</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Review & Achievement Stats Strip */}

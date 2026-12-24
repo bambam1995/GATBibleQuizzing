@@ -14,6 +14,7 @@ export function AppProvider({ children }) {
   const [resumeSessionId, setResumeSessionId] = useState(null);
   const [studyFocusVerseId, setStudyFocusVerseId] = useState(null);
   const [studyLevelPreset, setStudyLevelPreset] = useState(null); // null | { level: number, quizzerId: number | null }
+  const [studyChapterPreset, setStudyChapterPreset] = useState(null); // null | { chapter: number, quizzerId: number | null, subTab: string }
   const [mockQuizQuestionSetId, setMockQuizQuestionSetId] = useState(null);
   const [selectedQuizzerId, setSelectedQuizzerId] = useState(null);
   const [reviewLaunchPreset, setReviewLaunchPreset] = useState(null);
@@ -417,6 +418,20 @@ export function AppProvider({ children }) {
     setStudyLevelPreset(null);
   }, []);
 
+  const openStudyForChapter = useCallback((chapter, quizzerId = null, subTab = 'memorize') => {
+    if (quizzerId) setSelectedQuizzerId(Number(quizzerId));
+    setStudyChapterPreset({
+      chapter: Number(chapter),
+      quizzerId: quizzerId ? Number(quizzerId) : null,
+      subTab: subTab || 'memorize'
+    });
+    setActiveTab('study');
+  }, []);
+
+  const clearStudyChapterPreset = useCallback(() => {
+    setStudyChapterPreset(null);
+  }, []);
+
   const openMockQuizWithQuestionSet = useCallback((setId) => {
     setMockQuizQuestionSetId(Number(setId));
     setActiveTab('mockquiz');
@@ -444,6 +459,21 @@ export function AppProvider({ children }) {
   const launchReviewWithGames = useCallback((filter = 'review', quizzerId = null) => {
     if (quizzerId) setSelectedQuizzerId(Number(quizzerId));
     setReviewLaunchPreset({ target: 'games', filter, quizzerId: quizzerId ? Number(quizzerId) : null });
+    setActiveTab('games');
+  }, []);
+
+  const launchAssignedGame = useCallback((task, quizzerId = null) => {
+    if (quizzerId) setSelectedQuizzerId(Number(quizzerId));
+    setReviewLaunchPreset({
+      target: 'games',
+      gameType: task.game_type,
+      filter: task.scope?.scope || 'all',
+      chapters: Array.isArray(task.scope?.chapters) ? task.scope.chapters.map(Number).filter(Boolean) : [],
+      levels: Array.isArray(task.scope?.levels) ? task.scope.levels.map(Number).filter(Boolean) : [],
+      assignedTaskId: task.id || null,
+      assignedTaskTitle: task.title || null,
+      quizzerId: quizzerId ? Number(quizzerId) : null
+    });
     setActiveTab('games');
   }, []);
 
@@ -484,6 +514,9 @@ export function AppProvider({ children }) {
         studyLevelPreset,
         openStudyForLevel,
         clearStudyLevelPreset,
+        studyChapterPreset,
+        openStudyForChapter,
+        clearStudyChapterPreset,
         mockQuizQuestionSetId,
         openMockQuizWithQuestionSet,
         clearMockQuizQuestionSetId,
@@ -491,6 +524,7 @@ export function AppProvider({ children }) {
         clearReviewLaunchPreset,
         launchReviewWithQuoting,
         launchReviewWithGames,
+        launchAssignedGame,
         socket: socketRef.current,
         socketConnected,
         notifications,

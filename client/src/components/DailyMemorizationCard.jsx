@@ -11,13 +11,32 @@ import {
   Search,
   X,
   TrendingUp,
-  ChevronDown
+  ChevronDown,
+  Gamepad2
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { apiFetch, MASTERY_META } from '../utils/api';
 
+const ASSIGNABLE_GAMES = [
+  { id: 'uniquebeg', label: '🔤 Unique Beginnings Match' },
+  { id: 'jumpword', label: '⚡ Jump Word Blitz (1x)' },
+  { id: 'crossref', label: '🔀 Cross-Ref Showdown (2x/3x)' },
+  { id: 'rush', label: '🌧️ Verse Rush' },
+  { id: 'climb', label: '⛰️ Verse Climb' },
+  { id: 'clock', label: '⏱️ Beat the Clock' },
+  { id: 'snake', label: '🐍 Verse Snake' }
+];
+
 export default function DailyMemorizationCard({ quizzerId, canManage = false }) {
-  const { socket, openStudyForVerse, progressVersion, versesVersion, addToast } = useApp();
+  const {
+    socket,
+    openStudyForVerse,
+    openStudyForChapter,
+    launchAssignedGame,
+    progressVersion,
+    versesVersion,
+    addToast
+  } = useApp();
 
   const [plan, setPlan] = useState(null);
   const [loading, setLoading] = useState(false);
@@ -34,6 +53,19 @@ export default function DailyMemorizationCard({ quizzerId, canManage = false }) 
   const [savingPicker, setSavingPicker] = useState(false);
   const [levelPickerItemId, setLevelPickerItemId] = useState(null);
   const [savingItemId, setSavingItemId] = useState(null);
+
+  // Assign Chapter / Game Modal State
+  const [taskModalOpen, setTaskModalOpen] = useState(false);
+  const [taskTab, setTaskTab] = useState('chapter'); // 'chapter' | 'game'
+  const [taskChapter, setTaskChapter] = useState('');
+  const [taskAlsoAddVerses, setTaskAlsoAddVerses] = useState(false);
+  const [taskGameType, setTaskGameType] = useState('uniquebeg');
+  const [taskGameScope, setTaskGameScope] = useState('all'); // 'all' | 'review'
+  const [taskGameChapters, setTaskGameChapters] = useState([]);
+  const [taskGameLevels, setTaskGameLevels] = useState([]);
+  const [taskNotes, setTaskNotes] = useState('');
+  const [savingTask, setSavingTask] = useState(false);
+  const [busyTaskId, setBusyTaskId] = useState(null);
 
   const loadPlan = useCallback(async () => {
     if (!quizzerId) {
@@ -193,6 +225,125 @@ export default function DailyMemorizationCard({ quizzerId, canManage = false }) 
     }
   };
 
+  const openAssignTaskModal = (initialTab = 'chapter') => {
+    setTaskTab(initialTab);
+    setTaskChapter(chapters[0] ? String(chapters[0]) : '');
+    setTaskAlsoAddVerses(false);
+    setTaskGameType('uniquebeg');
+    setTaskGameScope('all');
+    setTaskGameChapters([]);
+    setTaskGameLevels([]);
+    setTaskNotes('');
+    setTaskModalOpen(true);
+  };
+
+  const handleSaveTask = async (e) => {
+    e.preventDefault();
+    if (!plan) return;
+    setSavingTask(true);
+    try {
+      const book = plan.divisionVerses?.[0]?.book || '';
+      if (taskTab === 'chapter') {
+        const ch = Number(taskChapter);
+        if (!ch) throw new Error('Pick a chapter to assign.');
+        const updated = await apiFetch(`/api/daily-tasks/${quizzerId}`, {
+          method: 'POST',
+          body: JSON.stringify({
+            task_type: 'chapter',
+            chapter: ch,
+            book,
+            notes: taskNotes.trim(),
+            date: plan.date
+          })
+        });
+        setPlan(updated);
+
+        if (taskAlsoAddVerses) {
+          const chVerseIds = (plan.divisionVerses || [])
+            .filter((v) => v.chapter === ch)
+            .map((v) => v.verse_id);
+          const merged = [...new Set([...(updated.assignments || []).map((a) => a.verse_id), ...chVerseIds])];
+          const withVerses = await apiFetch(`/api/daily-assignments/${quizzerId}`, {
+            method: 'PUT',
+            body: JSON.stringify({ verse_ids: merged, date: plan.date, notes: taskNotes.trim() })
+          });
+          setPlan(withVerses);
+        }
+        addToast({
+          type: 'success',
+          title: `Chapter ${ch} Assigned!`,
+          body: `Added to ${plan.quizzer.name}'s plan for today.`
+        });
+      } else {
+        const updated = await apiFetch(`/api/daily-tasks/${quizzerId}`, {
+          method: 'POST',
+          body: JSON.stringify({
+            task_type: 'game',
+            game_type: taskGameType,
+            scope: {
+              scope: taskGameScope,
+              chapters: taskGameChapters,
+              levels: taskGameLevels,
+              book
+            },
+            notes: taskNotes.trim(),
+            date: plan.date
+          })
+        });
+        setPlan(updated);
+        addToast({
+          type: 'success',
+          title: 'Review Game Assigned!',
+          body: `Added to ${plan.quizzer.name}'s plan for today.`
+        });
+      }
+      setTaskModalOpen(false);
+      setPlanOpen(true);
+    } catch (err) {
+      addToast({ type: 'error', title: 'Assign Failed', body: err.message });
+    } finally {
+      setSavingTask(false);
+    }
+  };
+
+  const handleToggleTask = async (task) => {
+    setBusyTaskId(task.id);
+    try {
+      const nextStatus = task.status === 'completed' ? 'pending' : 'completed';
+      await apiFetch(`/api/daily-tasks/item/${task.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ status: nextStatus })
+      });
+      loadPlan();
+    } catch (err) {
+      addToast({ type: 'error', title: 'Update Failed', body: err.message });
+    } finally {
+      setBusyTaskId(null);
+    }
+  };
+
+  const handleRemoveTask = async (taskId) => {
+    try {
+      await apiFetch(`/api/daily-tasks/item/${taskId}`, { method: 'DELETE' });
+      loadPlan();
+    } catch (err) {
+      addToast({ type: 'error', title: 'Remove Failed', body: err.message });
+    }
+  };
+
+  const handleToggleWholeChapterInPicker = () => {
+    if (chapterFilter === 'all' || !plan?.divisionVerses) return;
+    const ch = Number(chapterFilter);
+    const chIds = plan.divisionVerses.filter((v) => v.chapter === ch).map((v) => v.verse_id);
+    if (!chIds.length) return;
+    const allSelected = chIds.every((id) => selectedIds.includes(id));
+    if (allSelected) {
+      setSelectedIds((prev) => prev.filter((id) => !chIds.includes(id)));
+    } else {
+      setSelectedIds((prev) => [...new Set([...prev, ...chIds])]);
+    }
+  };
+
   if (!quizzerId) return null;
   if (loading && !plan) {
     return (
@@ -203,8 +354,11 @@ export default function DailyMemorizationCard({ quizzerId, canManage = false }) 
   }
   if (!plan) return null;
 
-  const { pacing, firstTournament, assignments, quizzer } = plan;
-  const completedToday = assignments.filter((a) => a.status === 'completed').length;
+  const { pacing, firstTournament, assignments, tasks = [], quizzer } = plan;
+  const completedVersesToday = assignments.filter((a) => a.status === 'completed').length;
+  const completedTasksToday = tasks.filter((t) => t.status === 'completed').length;
+  const totalItemsToday = assignments.length + tasks.length;
+  const completedItemsToday = completedVersesToday + completedTasksToday;
 
   return (
     <div className="rounded-2xl bg-[#111827] border border-slate-800 p-3.5 sm:p-5 space-y-4 sm:space-y-5 shadow-xl">
@@ -284,15 +438,15 @@ export default function DailyMemorizationCard({ quizzerId, canManage = false }) 
                 <h3 className="text-sm sm:text-base font-extrabold text-white">
                   Today&apos;s Memorization Plan for {quizzer.name}
                 </h3>
-                {assignments.length > 0 ? (
+                {totalItemsToday > 0 ? (
                   <span
                     className={`px-2 py-0.5 rounded-full text-[11px] font-bold border ${
-                      completedToday >= assignments.length
+                      completedItemsToday >= totalItemsToday
                         ? 'bg-emerald-500/20 border-emerald-500/40 text-emerald-300'
                         : 'bg-amber-500/20 border-amber-500/40 text-amber-300'
                     }`}
                   >
-                    {completedToday}/{assignments.length} done{completedToday >= assignments.length ? ' ✓' : ''}
+                    {completedItemsToday}/{totalItemsToday} done{completedItemsToday >= totalItemsToday ? ' ✓' : ''}
                   </span>
                 ) : (
                   <span className="px-2 py-0.5 rounded-full bg-slate-800 border border-slate-700 text-[11px] font-semibold text-slate-400">
@@ -307,7 +461,7 @@ export default function DailyMemorizationCard({ quizzerId, canManage = false }) 
           </button>
 
           {canManage && (
-            <div className="grid grid-cols-2 sm:flex gap-2 w-full sm:w-auto shrink-0">
+            <div className="grid grid-cols-2 sm:flex flex-wrap gap-2 w-full sm:w-auto shrink-0">
               <button
                 type="button"
                 disabled={autoBusy || pacing.remainingTo80 === 0}
@@ -330,18 +484,125 @@ export default function DailyMemorizationCard({ quizzerId, canManage = false }) 
               >
                 <ListChecks className="w-3.5 h-3.5 shrink-0" /> Set Today&apos;s Verses
               </button>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  openAssignTaskModal('chapter');
+                }}
+                className="col-span-2 sm:col-span-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/40 text-emerald-300 text-xs font-bold"
+              >
+                <Gamepad2 className="w-3.5 h-3.5 shrink-0" /> Assign Chapter / Game
+              </button>
             </div>
           )}
         </div>
 
-        {planOpen && (assignments.length === 0 ? (
+        {planOpen && (totalItemsToday === 0 ? (
           <div className="p-4 rounded-xl bg-slate-900/70 border border-slate-800 text-center text-xs text-slate-400">
             {canManage
-              ? 'No verses assigned for today yet. Click "Auto-Pick Today" or "Set Today\'s Verses" above!'
-              : 'No verses assigned by your parent yet today. Check Needs Attention or Practice in Study Hub!'}
+              ? 'No verses, chapters, or games assigned for today yet. Use the buttons above to set today\'s plan!'
+              : 'No verses, chapters, or games assigned yet today. Check Needs Attention or Practice in Study Hub!'}
           </div>
         ) : (
           <div className="space-y-2.5">
+            {tasks.map((t) => {
+              const isDone = t.status === 'completed';
+              const isChapter = t.task_type === 'chapter';
+              return (
+                <div
+                  key={`task-${t.id}`}
+                  className={`rounded-xl border p-3.5 transition flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                    isDone
+                      ? 'bg-emerald-500/10 border-emerald-500/35'
+                      : isChapter
+                      ? 'bg-emerald-950/20 border-emerald-500/30 hover:border-emerald-400/50'
+                      : 'bg-indigo-950/25 border-indigo-500/30 hover:border-indigo-400/50'
+                  }`}
+                >
+                  <div className="flex items-start gap-3 min-w-0">
+                    <button
+                      type="button"
+                      disabled={busyTaskId === t.id}
+                      onClick={() => handleToggleTask(t)}
+                      className="mt-0.5 text-slate-400 hover:text-emerald-400 disabled:opacity-50 shrink-0"
+                      title={isDone ? 'Mark pending' : 'Mark completed'}
+                    >
+                      {isDone ? (
+                        <CheckCircle2 className="w-5 h-5 text-emerald-400" />
+                      ) : (
+                        <Circle className="w-5 h-5" />
+                      )}
+                    </button>
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className={`font-extrabold text-sm ${isDone ? 'line-through text-slate-400' : 'text-white'}`}>
+                          {isChapter ? '📖' : '🎮'} {t.title}
+                        </span>
+                        <span
+                          className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                            isChapter
+                              ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300'
+                              : 'bg-indigo-500/15 border-indigo-500/35 text-indigo-300'
+                          }`}
+                        >
+                          {isChapter ? 'Chapter Assignment' : 'Assigned Game'}
+                        </span>
+                      </div>
+                      {!isChapter && (t.scope?.chapters?.length > 0 || t.scope?.levels?.length > 0) && (
+                        <div className="flex flex-wrap items-center gap-1.5 mt-1">
+                          {t.scope?.chapters?.length > 0 && (
+                            <span className="px-2 py-0.5 rounded-md bg-slate-900 border border-slate-700 text-[10px] font-semibold text-emerald-300">
+                              Ch. {t.scope.chapters.join(', ')}
+                            </span>
+                          )}
+                          {t.scope?.levels?.length > 0 && (
+                            <span className="px-2 py-0.5 rounded-md bg-slate-900 border border-slate-700 text-[10px] font-semibold text-sky-300">
+                              {t.scope.levels.map((l) => `L${l}`).join(' + ')}
+                            </span>
+                          )}
+                        </div>
+                      )}
+                      {t.notes && (
+                        <div className="text-[11px] text-amber-300/90 mt-1">
+                          Note ({t.assigned_by_name}): {t.notes}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-2 shrink-0 w-full sm:w-auto">
+                    {isChapter ? (
+                      <button
+                        type="button"
+                        onClick={() => openStudyForChapter(t.chapter, quizzerId, 'memorize')}
+                        className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/40 text-emerald-300 text-xs font-bold"
+                      >
+                        <BookOpen className="w-3.5 h-3.5" /> Study Ch. {t.chapter}
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => launchAssignedGame(t, quizzerId)}
+                        className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-200 text-xs font-bold"
+                      >
+                        <Gamepad2 className="w-3.5 h-3.5" /> Play Game
+                      </button>
+                    )}
+                    {canManage && (
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveTask(t.id)}
+                        className="p-1.5 rounded-lg bg-slate-800 hover:bg-rose-500/20 text-slate-400 hover:text-rose-400"
+                        title="Remove assigned task"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
             {assignments.map((a) => {
               const isDone = a.status === 'completed';
               const meta = MASTERY_META[a.mastery_level] || MASTERY_META[1];
@@ -496,6 +757,24 @@ export default function DailyMemorizationCard({ quizzerId, canManage = false }) 
                     <option key={c} value={c}>Chapter {c}</option>
                   ))}
                 </select>
+                {chapterFilter !== 'all' && (() => {
+                  const chNum = Number(chapterFilter);
+                  const chIds = (plan.divisionVerses || []).filter((v) => v.chapter === chNum).map((v) => v.verse_id);
+                  const allChecked = chIds.length > 0 && chIds.every((id) => selectedIds.includes(id));
+                  return (
+                    <button
+                      type="button"
+                      onClick={handleToggleWholeChapterInPicker}
+                      className={`px-2.5 py-1.5 rounded-lg border text-xs font-bold ${
+                        allChecked
+                          ? 'bg-emerald-500/20 border-emerald-500/40 text-emerald-300'
+                          : 'bg-indigo-600/20 border-indigo-500/40 text-indigo-300 hover:bg-indigo-600/30'
+                      }`}
+                    >
+                      {allChecked ? `Uncheck Ch. ${chNum}` : `Select Whole Ch. ${chNum} (${chIds.length}v)`}
+                    </button>
+                  );
+                })()}
                 <label className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-xs text-slate-300 cursor-pointer">
                   <input
                     type="checkbox"
@@ -583,6 +862,227 @@ export default function DailyMemorizationCard({ quizzerId, canManage = false }) 
               </div>
             </div>
           </div>
+        </div>
+      )}
+
+      {/* ASSIGN CHAPTER / REVIEW GAME MODAL (Parent & Coach) */}
+      {taskModalOpen && (
+        <div className="fixed inset-0 bg-black/75 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+          <form
+            onSubmit={handleSaveTask}
+            className="bg-[#111827] border border-slate-700 rounded-2xl w-full max-w-lg overflow-hidden shadow-2xl flex flex-col max-h-[88vh]"
+          >
+            <div className="px-5 py-4 border-b border-slate-800 flex items-center justify-between">
+              <div>
+                <h3 className="font-bold text-white text-base">
+                  Assign Chapter or Game — {quizzer.name}
+                </h3>
+                <p className="text-xs text-slate-400">
+                  {quizzer.division} Division • Shows up with a 1-tap launch button in today&apos;s plan.
+                </p>
+              </div>
+              <button type="button" onClick={() => setTaskModalOpen(false)} className="text-slate-400 hover:text-white">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-4 sm:p-5 space-y-4 overflow-y-auto">
+              <div className="grid grid-cols-2 gap-1.5 bg-[#0b0f19] border border-slate-800 rounded-xl p-1">
+                <button
+                  type="button"
+                  onClick={() => setTaskTab('chapter')}
+                  className={`py-2 rounded-lg text-xs font-bold inline-flex items-center justify-center gap-1.5 transition ${
+                    taskTab === 'chapter' ? 'bg-emerald-600 text-white' : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  <BookOpen className="w-3.5 h-3.5" /> Assign Chapter
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTaskTab('game')}
+                  className={`py-2 rounded-lg text-xs font-bold inline-flex items-center justify-center gap-1.5 transition ${
+                    taskTab === 'game' ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  <Gamepad2 className="w-3.5 h-3.5" /> Assign Game
+                </button>
+              </div>
+
+              {taskTab === 'chapter' ? (
+                <div className="space-y-3">
+                  <label className="block space-y-1">
+                    <span className="text-xs font-bold text-slate-300">Which chapter should {quizzer.name} study?</span>
+                    <select
+                      value={taskChapter}
+                      onChange={(e) => setTaskChapter(e.target.value)}
+                      className="w-full bg-[#0b0f19] border border-slate-700 rounded-xl px-3 py-2.5 text-xs font-bold text-white"
+                      required
+                    >
+                      {chapters.map((c) => {
+                        const cnt = (plan.divisionVerses || []).filter((v) => v.chapter === c).length;
+                        return (
+                          <option key={c} value={String(c)}>
+                            Chapter {c} ({cnt} verses)
+                          </option>
+                        );
+                      })}
+                    </select>
+                  </label>
+                  <label className="flex items-start gap-2.5 p-3 rounded-xl bg-[#0b0f19] border border-slate-800 cursor-pointer text-xs text-slate-300">
+                    <input
+                      type="checkbox"
+                      checked={taskAlsoAddVerses}
+                      onChange={(e) => setTaskAlsoAddVerses(e.target.checked)}
+                      className="mt-0.5 rounded border-slate-600 text-emerald-500 bg-slate-900"
+                    />
+                    <span>
+                      <strong className="text-white">Also add all verses in Chapter {taskChapter || '—'}</strong> to today&apos;s individual verse checklist.
+                    </span>
+                  </label>
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  <label className="block space-y-1">
+                    <span className="text-xs font-bold text-slate-300">Choose Game</span>
+                    <select
+                      value={taskGameType}
+                      onChange={(e) => setTaskGameType(e.target.value)}
+                      className="w-full bg-[#0b0f19] border border-slate-700 rounded-xl px-3 py-2.5 text-xs font-bold text-white"
+                    >
+                      {ASSIGNABLE_GAMES.map((g) => (
+                        <option key={g.id} value={g.id}>{g.label}</option>
+                      ))}
+                    </select>
+                  </label>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setTaskGameScope('all')}
+                      className={`py-2 px-3 rounded-xl border text-xs font-bold ${
+                        taskGameScope === 'all'
+                          ? 'bg-indigo-600/25 border-indigo-400 text-white'
+                          : 'bg-[#0b0f19] border-slate-800 text-slate-400'
+                      }`}
+                    >
+                      Full Division Pool
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setTaskGameScope('review')}
+                      className={`py-2 px-3 rounded-xl border text-xs font-bold ${
+                        taskGameScope === 'review'
+                          ? 'bg-sky-600/25 border-sky-400 text-white'
+                          : 'bg-[#0b0f19] border-slate-800 text-slate-400'
+                      }`}
+                    >
+                      Need to Review
+                    </button>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                      Levels (optional — pick 1 or more)
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {[1, 2, 3, 4].map((lvl) => {
+                        const meta = MASTERY_META[lvl];
+                        const active = taskGameLevels.includes(lvl);
+                        return (
+                          <button
+                            key={lvl}
+                            type="button"
+                            onClick={() =>
+                              setTaskGameLevels((prev) =>
+                                prev.includes(lvl) ? prev.filter((x) => x !== lvl) : [...prev, lvl].sort((a, b) => a - b)
+                              )
+                            }
+                            className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition ${
+                              active
+                                ? `${meta.bg} ${meta.border} ${meta.color} ring-1 ring-current`
+                                : 'bg-[#0b0f19] border-slate-800 text-slate-400 hover:text-white'
+                            }`}
+                          >
+                            L{lvl}
+                          </button>
+                        );
+                      })}
+                      {taskGameLevels.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setTaskGameLevels([])}
+                          className="text-[11px] font-bold text-slate-400 hover:text-white px-2"
+                        >
+                          Clear
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                      Chapters (optional — pick 1 or more)
+                    </div>
+                    <div className="flex flex-wrap gap-1.5 max-h-32 overflow-y-auto">
+                      {chapters.map((c) => {
+                        const active = taskGameChapters.includes(c);
+                        return (
+                          <button
+                            key={c}
+                            type="button"
+                            onClick={() =>
+                              setTaskGameChapters((prev) =>
+                                prev.includes(c) ? prev.filter((x) => x !== c) : [...prev, c].sort((a, b) => a - b)
+                              )
+                            }
+                            className={`px-2.5 py-1 rounded-lg text-xs font-bold border transition ${
+                              active
+                                ? 'bg-emerald-600/30 border-emerald-400 text-white'
+                                : 'bg-[#0b0f19] border-slate-800 text-slate-300 hover:border-slate-600'
+                            }`}
+                          >
+                            Ch. {c}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              <label className="block space-y-1">
+                <span className="text-xs font-bold text-slate-300">Optional Note</span>
+                <input
+                  type="text"
+                  value={taskNotes}
+                  onChange={(e) => setTaskNotes(e.target.value)}
+                  placeholder={taskTab === 'chapter' ? 'e.g., Focus on L1–L2 verses in Ch. 24!' : 'e.g., Get 80% accuracy before dinner!'}
+                  className="w-full bg-[#0b0f19] border border-slate-700 rounded-xl px-3 py-2 text-xs text-white"
+                />
+              </label>
+            </div>
+
+            <div className="px-5 py-3.5 border-t border-slate-800 bg-[#0f172a] flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setTaskModalOpen(false)}
+                className="px-4 py-2 rounded-xl bg-slate-800 text-xs font-semibold text-slate-300"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={savingTask}
+                className={`px-4 py-2 rounded-xl text-xs font-bold text-white ${
+                  taskTab === 'chapter'
+                    ? 'bg-emerald-600 hover:bg-emerald-500'
+                    : 'bg-indigo-600 hover:bg-indigo-500'
+                }`}
+              >
+                {savingTask ? 'Assigning...' : taskTab === 'chapter' ? `Assign Chapter ${taskChapter}` : 'Assign Game'}
+              </button>
+            </div>
+          </form>
         </div>
       )}
     </div>

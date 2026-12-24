@@ -38,6 +38,16 @@ const { hashPassword, verifyPassword, generateSessionToken, sanitizeUser } = req
 
 const ALL_DIVISIONS = ['Beginner', 'Junior', 'Intermediate', 'Experienced'];
 const VALID_MEM_METHODS = ['phrase-chain', 'whole-verse', 'write-erase', 'audio-partner', 'context-first', 'flashcards'];
+const VALID_GAME_TYPES = ['rush', 'climb', 'clock', 'snake', 'jumpword', 'crossref', 'uniquebeg'];
+const GAME_TYPE_LABELS = {
+  uniquebeg: 'Unique Beginnings Match',
+  jumpword: 'Jump Word Blitz (1x)',
+  crossref: 'Cross-Ref Showdown (2x/3x)',
+  rush: 'Verse Rush',
+  climb: 'Verse Climb',
+  clock: 'Beat the Clock',
+  snake: 'Verse Snake'
+};
 
 const CONTEXT_STOP_WORDS = new Set([
   'the', 'and', 'of', 'to', 'in', 'that', 'he', 'was', 'for', 'it', 'with',
@@ -1825,16 +1835,18 @@ function createApiRouter(io, getNetworkInfo, port) {
       verses_completed = 0,
       max_streak = 0,
       accuracy_pct = 100,
-      reviewed_verse_ids = []
+      reviewed_verse_ids = [],
+      assigned_task_id = null
     } = req.body || {};
 
-    if (!['rush', 'climb', 'clock', 'snake', 'jumpword', 'crossref'].includes(game_type)) {
+    if (!VALID_GAME_TYPES.includes(game_type)) {
       return res.status(400).json({ error: 'Invalid game_type' });
     }
 
     const targetQuizzerId = getTargetQuizzerId(req);
     const scoreUserId = targetQuizzerId || req.user.id;
     let insertedId = null;
+    let completedTask = false;
 
     const tx = db.transaction(() => {
       insertedId = db.prepare(`
@@ -1850,20 +1862,34 @@ function createApiRouter(io, getNetworkInfo, port) {
       ).lastInsertRowid;
 
       creditReviewedVerses(targetQuizzerId, reviewed_verse_ids, req.user.team_id);
+
+      if (assigned_task_id && targetQuizzerId) {
+        const info = db.prepare(`
+          UPDATE daily_study_tasks
+          SET status = 'completed', completed_at = datetime('now')
+          WHERE id = ? AND quizzer_id = ? AND team_id = ?
+        `).run(Number(assigned_task_id), targetQuizzerId, req.user.team_id);
+        completedTask = info.changes > 0;
+      }
     });
     tx();
     await syncCloudDb();
 
-    res.status(201).json({ ok: true, id: Number(insertedId) });
+    if (completedTask) {
+      io.to(`team:${req.user.team_id}`).emit('assignments:updated', { quizzer_id: targetQuizzerId });
+    }
+
+    res.status(201).json({ ok: true, id: Number(insertedId), taskCompleted: completedTask });
   });
 
   router.post('/games/climb/stop', async (req, res) => {
-    const { stop_key, stars = 1, score = 0, reviewed_verse_ids = [] } = req.body || {};
+    const { stop_key, stars = 1, score = 0, reviewed_verse_ids = [], assigned_task_id = null } = req.body || {};
     if (!stop_key) return res.status(400).json({ error: 'stop_key is required' });
 
     const clampedStars = Math.max(0, Math.min(3, Number(stars) || 0));
     const targetQuizzerId = getTargetQuizzerId(req);
     const scoreUserId = targetQuizzerId || req.user.id;
+    let completedTask = false;
 
     const tx = db.transaction(() => {
       db.prepare(`
@@ -1876,12 +1902,25 @@ function createApiRouter(io, getNetworkInfo, port) {
       `).run(scoreUserId, String(stop_key), clampedStars, Number(score) || 0);
 
       creditReviewedVerses(targetQuizzerId, reviewed_verse_ids, req.user.team_id);
+
+      if (assigned_task_id && targetQuizzerId && clampedStars > 0) {
+        const info = db.prepare(`
+          UPDATE daily_study_tasks
+          SET status = 'completed', completed_at = datetime('now')
+          WHERE id = ? AND quizzer_id = ? AND team_id = ?
+        `).run(Number(assigned_task_id), targetQuizzerId, req.user.team_id);
+        completedTask = info.changes > 0;
+      }
     });
     tx();
     await syncCloudDb();
 
+    if (completedTask) {
+      io.to(`team:${req.user.team_id}`).emit('assignments:updated', { quizzer_id: targetQuizzerId });
+    }
+
     const climbStops = db.prepare('SELECT * FROM verse_climb_progress WHERE user_id = ?').all(scoreUserId);
-    res.json({ ok: true, climbStops });
+    res.json({ ok: true, climbStops, taskCompleted: completedTask });
   });
 
   // =========================================================================
@@ -4145,6 +4184,20 @@ function createApiRouter(io, getNetworkInfo, port) {
       reference: `${a.book} ${a.chapter}:${a.verse}`
     }));
 
+    const tasks = db.prepare(`
+      SELECT * FROM daily_study_tasks
+      WHERE quizzer_id = ? AND assigned_date = ? AND team_id = ?
+      ORDER BY CASE status WHEN 'pending' THEN 0 ELSE 1 END, id DESC
+    `).all(quizzerRow.id, dateStr, teamId).map((t) => {
+      let scope = {};
+      try {
+        scope = JSON.parse(t.scope_json || '{}') || {};
+      } catch (_) {
+        scope = {};
+      }
+      return { ...t, scope };
+    });
+
     return {
       quizzer: { id: quizzerRow.id, name: quizzerRow.name, division: quizzerRow.division },
       date: dateStr,
@@ -4162,6 +4215,7 @@ function createApiRouter(io, getNetworkInfo, port) {
         hasTournament: Boolean(firstTournament)
       },
       assignments,
+      tasks,
       divisionVerses
     };
   }
@@ -4377,6 +4431,141 @@ function createApiRouter(io, getNetworkInfo, port) {
 
     db.prepare('DELETE FROM daily_assignments WHERE id = ?').run(item.id);
     io.to(`team:${req.user.team_id}`).emit('assignments:updated', { quizzer_id: item.quizzer_id });
+    res.json({ ok: true });
+  });
+
+  // Assigned Chapters & Review Games (Parent / Coach)
+  router.post('/daily-tasks/:quizzerId', requireRole('parent', 'coach'), async (req, res) => {
+    const qRow = authorizeQuizzerAccess(req, res, Number(req.params.quizzerId), true);
+    if (!qRow) return;
+
+    const {
+      task_type,
+      chapter = null,
+      book = '',
+      game_type = null,
+      scope = {},
+      title = '',
+      notes = '',
+      date = null
+    } = req.body || {};
+
+    if (!['chapter', 'game'].includes(task_type)) {
+      return res.status(400).json({ error: 'task_type must be "chapter" or "game".' });
+    }
+
+    const todayStr = db.prepare("SELECT date('now') AS d").get().d;
+    const dateStr = date || todayStr;
+    let cleanChapter = null;
+    let cleanGameType = null;
+    let finalTitle = String(title || '').trim();
+    const cleanScope = {
+      scope: typeof scope?.scope === 'string' ? scope.scope : 'all',
+      chapters: Array.isArray(scope?.chapters)
+        ? [...new Set(scope.chapters.map(Number).filter((n) => Number.isInteger(n) && n > 0))].sort((a, b) => a - b)
+        : [],
+      levels: Array.isArray(scope?.levels)
+        ? [...new Set(scope.levels.map(Number).filter((n) => n >= 1 && n <= 4))].sort((a, b) => a - b)
+        : [],
+      book: String(scope?.book || book || '').trim()
+    };
+
+    if (task_type === 'chapter') {
+      cleanChapter = Number(chapter);
+      if (!Number.isInteger(cleanChapter) || cleanChapter <= 0) {
+        return res.status(400).json({ error: 'A valid positive chapter number is required.' });
+      }
+      cleanScope.chapter = cleanChapter;
+      if (!cleanScope.chapters.includes(cleanChapter)) {
+        cleanScope.chapters = [cleanChapter];
+      }
+      if (!finalTitle) {
+        finalTitle = `Study ${cleanScope.book ? `${cleanScope.book} ` : ''}Chapter ${cleanChapter}`;
+      }
+    } else {
+      cleanGameType = String(game_type || '');
+      if (!VALID_GAME_TYPES.includes(cleanGameType)) {
+        return res.status(400).json({ error: 'Invalid game_type for assigned game.' });
+      }
+      if (!finalTitle) {
+        const parts = [];
+        if (cleanScope.chapters.length === 1) parts.push(`Ch. ${cleanScope.chapters[0]}`);
+        else if (cleanScope.chapters.length > 1) parts.push(`Ch. ${cleanScope.chapters.join(', ')}`);
+        if (cleanScope.levels.length > 0) parts.push(cleanScope.levels.map((l) => `L${l}`).join('/'));
+        if (parts.length === 0 && cleanScope.scope === 'review') parts.push('Need to Review');
+        const label = GAME_TYPE_LABELS[cleanGameType] || cleanGameType;
+        finalTitle = parts.length > 0 ? `Play ${label} (${parts.join(' • ')})` : `Play ${label}`;
+      }
+    }
+
+    db.prepare(`
+      INSERT INTO daily_study_tasks (
+        team_id, quizzer_id, assigned_date, task_type, title, chapter, game_type,
+        scope_json, notes, assigned_by_id, assigned_by_name, status
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')
+    `).run(
+      req.user.team_id,
+      qRow.id,
+      dateStr,
+      task_type,
+      finalTitle,
+      cleanChapter,
+      cleanGameType,
+      JSON.stringify(cleanScope),
+      String(notes || '').trim(),
+      req.user.id,
+      req.user.name
+    );
+
+    await syncCloudDb();
+    io.to(`team:${req.user.team_id}`).emit('assignments:updated', { quizzer_id: qRow.id });
+    res.status(201).json(getDailyPlanPayload(qRow, req.user.team_id, dateStr));
+  });
+
+  router.patch('/daily-tasks/item/:id', async (req, res) => {
+    const task = db.prepare('SELECT * FROM daily_study_tasks WHERE id = ?').get(req.params.id);
+    if (!task || task.team_id !== req.user.team_id) {
+      return res.status(404).json({ error: 'Task not found' });
+    }
+    const qRow = authorizeQuizzerAccess(req, res, task.quizzer_id, false);
+    if (!qRow) return;
+
+    const reqStatus = req.body?.status;
+    const nextStatus =
+      reqStatus === 'pending' || reqStatus === 'completed'
+        ? reqStatus
+        : task.status === 'completed'
+        ? 'pending'
+        : 'completed';
+
+    db.prepare(`
+      UPDATE daily_study_tasks
+      SET status = ?, completed_at = CASE WHEN ? = 'completed' THEN datetime('now') ELSE NULL END
+      WHERE id = ?
+    `).run(nextStatus, nextStatus, task.id);
+
+    await syncCloudDb();
+    io.to(`team:${req.user.team_id}`).emit('assignments:updated', { quizzer_id: task.quizzer_id });
+
+    const updated = db.prepare('SELECT * FROM daily_study_tasks WHERE id = ?').get(task.id);
+    let scope = {};
+    try {
+      scope = JSON.parse(updated.scope_json || '{}') || {};
+    } catch (_) {}
+    res.json({ ok: true, task: { ...updated, scope } });
+  });
+
+  router.delete('/daily-tasks/item/:id', requireRole('parent', 'coach'), async (req, res) => {
+    const task = db.prepare('SELECT * FROM daily_study_tasks WHERE id = ?').get(req.params.id);
+    if (!task || task.team_id !== req.user.team_id) {
+      return res.status(404).json({ error: 'Task not found' });
+    }
+    const qRow = authorizeQuizzerAccess(req, res, task.quizzer_id, true);
+    if (!qRow) return;
+
+    db.prepare('DELETE FROM daily_study_tasks WHERE id = ?').run(task.id);
+    await syncCloudDb();
+    io.to(`team:${req.user.team_id}`).emit('assignments:updated', { quizzer_id: task.quizzer_id });
     res.json({ ok: true });
   });
 
