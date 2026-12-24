@@ -578,7 +578,6 @@ export default function UniqueBeginningsGame({
   }
 
   // PLAYING SCREEN
-  const lvlMeta = MASTERY_META[currentQ?.masteryLevel || 1] || MASTERY_META[1];
   const progressPct = mode === 'blitz'
     ? Math.round((timeLeft / 60) * 100)
     : Math.round(((qIdx + (feedback ? 1 : 0)) / Math.max(1, queue.length)) * 100);
@@ -634,14 +633,6 @@ export default function UniqueBeginningsGame({
         </div>
         <div className="text-3xl sm:text-4xl font-black text-white tracking-tight">
           {currentQ?.reference}
-        </div>
-        <div className="flex items-center justify-center gap-2 pt-1">
-          <span className={`px-2 py-0.5 rounded-full border text-[10px] font-bold ${lvlMeta.bg} ${lvlMeta.border} ${lvlMeta.color}`}>
-            {lvlMeta.short}
-          </span>
-          <span className="px-2 py-0.5 rounded-full bg-slate-900 border border-slate-700 text-slate-300 text-[10px] font-bold">
-            {currentQ?.wordCount} word{currentQ?.wordCount === 1 ? '' : 's'}
-          </span>
         </div>
       </div>
 
