@@ -277,18 +277,27 @@ export default function GamesPage() {
   }, [reviewLaunchPreset, clearReviewLaunchPreset, verses, progressLevelMap]);
 
   const toggleSelectedChapter = (ch) => {
+    setScope('all');
     setSelectedChapters((prev) =>
       prev.includes(ch) ? prev.filter((x) => x !== ch) : [...prev, ch].sort((a, b) => a - b)
     );
   };
 
   const toggleSelectedLevel = (lvl) => {
+    setScope('all');
     setSelectedLevels((prev) =>
       prev.includes(lvl) ? prev.filter((x) => x !== lvl) : [...prev, lvl].sort((a, b) => a - b)
     );
   };
 
   const activeFilterCount = selectedChapters.length + selectedLevels.length;
+  const activeFilterLabel = useMemo(() => {
+    const parts = [];
+    if (selectedChapters.length === 1) parts.push(`Ch. ${selectedChapters[0]}`);
+    else if (selectedChapters.length > 1) parts.push(`${selectedChapters.length} ch.`);
+    if (selectedLevels.length > 0) parts.push(selectedLevels.map((l) => `L${l}`).join(' + '));
+    return parts.join(' • ');
+  }, [selectedChapters, selectedLevels]);
 
   const handleFinishGame = async (payload) => {
     try {
@@ -481,8 +490,23 @@ export default function GamesPage() {
 
         <div className="flex items-center gap-2 w-full sm:w-auto">
           <select
-            value={scope}
-            onChange={(e) => setScope(e.target.value)}
+            value={
+              scope === 'all' && selectedChapters.length === 1 && selectedLevels.length === 0
+                ? String(selectedChapters[0])
+                : scope
+            }
+            onChange={(e) => {
+              const val = e.target.value;
+              if (['all', 'review', 'studied', 'reached'].includes(val)) {
+                setScope(val);
+                setSelectedChapters([]);
+                setSelectedLevels([]);
+              } else {
+                setScope('all');
+                setSelectedChapters([Number(val)]);
+                setShowPoolFilters(true);
+              }
+            }}
             className="flex-1 sm:flex-none min-w-0 bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs font-bold text-white"
           >
             <option value="all">Full {divisionScope === 'All' ? 'Season' : divisionScope} ({verses.length} verses)</option>
@@ -595,7 +619,7 @@ export default function GamesPage() {
             Filter by Chapters &amp; Levels
             {activeFilterCount > 0 && (
               <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 text-[10px] font-extrabold">
-                {activeFilterCount} active • {scopedVerses.length}v
+                {activeFilterLabel} • {scopedVerses.length}v
               </span>
             )}
           </button>
@@ -631,7 +655,10 @@ export default function GamesPage() {
               <div className="flex flex-wrap gap-1.5">
                 <button
                   type="button"
-                  onClick={() => setSelectedLevels([])}
+                  onClick={() => {
+                    setScope('all');
+                    setSelectedLevels([]);
+                  }}
                   className={`px-2.5 py-1.5 rounded-lg text-xs font-bold border transition ${
                     selectedLevels.length === 0
                       ? 'bg-indigo-600 border-indigo-400 text-white'
@@ -668,7 +695,10 @@ export default function GamesPage() {
               <div className="flex flex-wrap gap-1.5 max-h-36 overflow-y-auto pr-1">
                 <button
                   type="button"
-                  onClick={() => setSelectedChapters([])}
+                  onClick={() => {
+                    setScope('all');
+                    setSelectedChapters([]);
+                  }}
                   className={`px-2.5 py-1.5 rounded-lg text-xs font-bold border transition ${
                     selectedChapters.length === 0
                       ? 'bg-emerald-600/25 border-emerald-500/50 text-emerald-200'
@@ -724,7 +754,15 @@ export default function GamesPage() {
 
           <button
             type="button"
-            onClick={() => setScope(scope === 'review' ? 'all' : 'review')}
+            onClick={() => {
+              if (scope === 'review') {
+                setScope('all');
+              } else {
+                setScope('review');
+                setSelectedChapters([]);
+                setSelectedLevels([]);
+              }
+            }}
             className={`px-3.5 py-2 rounded-xl text-xs font-extrabold transition shrink-0 ${
               scope === 'review'
                 ? 'bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700'
@@ -796,7 +834,9 @@ export default function GamesPage() {
                 <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">{g.desc}</p>
               </div>
               <div className="text-xs font-extrabold text-white/90 group-hover:text-white flex items-center justify-between pt-2 border-t border-white/10">
-                <span>▶ Play Now ({divisionScope})</span>
+                <span>
+                  ▶ Play Now ({activeFilterCount > 0 ? `${activeFilterLabel} • ` : ''}{scopedVerses.length}v)
+                </span>
                 <span className="text-[11px] text-slate-400">{best ? `${best.plays} plays` : 'New'}</span>
               </div>
             </button>

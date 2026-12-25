@@ -969,7 +969,11 @@ export default function DailyMemorizationCard({ quizzerId, canManage = false }) 
                     </button>
                     <button
                       type="button"
-                      onClick={() => setTaskGameScope('review')}
+                      onClick={() => {
+                        setTaskGameScope('review');
+                        setTaskGameLevels([]);
+                        setTaskGameChapters([]);
+                      }}
                       className={`py-2 px-3 rounded-xl border text-xs font-bold ${
                         taskGameScope === 'review'
                           ? 'bg-sky-600/25 border-sky-400 text-white'
@@ -992,11 +996,12 @@ export default function DailyMemorizationCard({ quizzerId, canManage = false }) 
                           <button
                             key={lvl}
                             type="button"
-                            onClick={() =>
+                            onClick={() => {
+                              setTaskGameScope('all');
                               setTaskGameLevels((prev) =>
                                 prev.includes(lvl) ? prev.filter((x) => x !== lvl) : [...prev, lvl].sort((a, b) => a - b)
-                              )
-                            }
+                              );
+                            }}
                             className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition ${
                               active
                                 ? `${meta.bg} ${meta.border} ${meta.color} ring-1 ring-current`
@@ -1030,11 +1035,12 @@ export default function DailyMemorizationCard({ quizzerId, canManage = false }) 
                           <button
                             key={c}
                             type="button"
-                            onClick={() =>
+                            onClick={() => {
+                              setTaskGameScope('all');
                               setTaskGameChapters((prev) =>
                                 prev.includes(c) ? prev.filter((x) => x !== c) : [...prev, c].sort((a, b) => a - b)
-                              )
-                            }
+                              );
+                            }}
                             className={`px-2.5 py-1 rounded-lg text-xs font-bold border transition ${
                               active
                                 ? 'bg-emerald-600/30 border-emerald-400 text-white'
