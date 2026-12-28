@@ -38,8 +38,15 @@ const { hashPassword, verifyPassword, generateSessionToken, sanitizeUser } = req
 
 const ALL_DIVISIONS = ['Beginner', 'Junior', 'Intermediate', 'Experienced'];
 const VALID_MEM_METHODS = ['phrase-chain', 'whole-verse', 'write-erase', 'audio-partner', 'context-first', 'flashcards'];
-const VALID_GAME_TYPES = ['rush', 'climb', 'clock', 'snake', 'jumpword', 'crossref', 'uniquebeg'];
+const VALID_GAME_TYPES = [
+  'rush', 'climb', 'clock', 'snake', 'jumpword', 'crossref', 'uniquebeg',
+  'buzzer', 'quotecomp', 'accordingto', 'referee'
+];
 const GAME_TYPE_LABELS = {
+  buzzer: 'Quizmaster Buzzer Drill',
+  quotecomp: 'Quotation Completion Sprint',
+  accordingto: 'According To & Multi-Part Match',
+  referee: 'UPCI Rules & PoI Referee',
   uniquebeg: 'Unique Beginnings Match',
   jumpword: 'Jump Word Blitz (1x)',
   crossref: 'Cross-Ref Showdown (2x/3x)',

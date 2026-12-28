@@ -19,6 +19,10 @@ import { apiFetch, MASTERY_META } from '../utils/api';
 import { getNeedToReviewVerses } from '../utils/review';
 
 const ASSIGNABLE_GAMES = [
+  { id: 'buzzer', label: '🎙️ Quizmaster Buzzer Drill' },
+  { id: 'quotecomp', label: '✍️ Quotation Completion Sprint' },
+  { id: 'accordingto', label: '📋 "According To" & Multi-Part Match' },
+  { id: 'referee', label: '⚖️ UPCI Rules & PoI Referee' },
   { id: 'uniquebeg', label: '🔤 Unique Beginnings Match' },
   { id: 'jumpword', label: '⚡ Jump Word Blitz (1x)' },
   { id: 'crossref', label: '🔀 Cross-Ref Showdown (2x/3x)' },

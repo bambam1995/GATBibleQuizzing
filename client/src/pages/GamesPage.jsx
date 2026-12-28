@@ -11,11 +11,18 @@ import {
   RefreshCw,
   Filter,
   BookOpen,
+  ChevronDown,
+  ChevronUp,
   X
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { apiFetch, MASTERY_META } from '../utils/api';
 import { getNeedToReviewVerses, getStudiedVerses } from '../utils/review';
+import { getDivisionConfig } from '../utils/upciQuestionEngine';
+import QuizmasterBuzzerGame from '../components/games/QuizmasterBuzzerGame';
+import QuotationCompletionGame from '../components/games/QuotationCompletionGame';
+import AccordingToMatchGame from '../components/games/AccordingToMatchGame';
+import UpciRefereeGame from '../components/games/UpciRefereeGame';
 import UniqueBeginningsGame from '../components/games/UniqueBeginningsGame';
 import VerseRushGame from '../components/games/VerseRushGame';
 import VerseClimbGame from '../components/games/VerseClimbGame';
@@ -24,7 +31,34 @@ import VerseSnakeGame from '../components/games/VerseSnakeGame';
 import JumpWordBlitzGame from '../components/games/JumpWordBlitzGame';
 import CrossRefShowdownGame from '../components/games/CrossRefShowdownGame';
 
-const GAME_CARDS = [
+const TOURNAMENT_GAME_CARDS = [
+  {
+    id: 'buzzer',
+    emoji: '🎙️',
+    title: 'Quizmaster Buzzer Drill',
+    badgeText: 'All Divisions • Live Timing',
+    badgeCls: 'bg-rose-500/20 text-rose-200 border-rose-500/40',
+    desc: 'Listen to official UPCI intros, avoid -5 jump fouls, interrupt on live questions, and practice with auto-generated or uploaded question sets.',
+    accent: 'from-rose-500/20 to-indigo-500/15 border-rose-500/40 hover:border-rose-400'
+  },
+  {
+    id: 'quotecomp',
+    emoji: '✍️',
+    title: 'Quotation Completion Sprint',
+    badgeText: 'Quotations & 2-Verse',
+    badgeCls: 'bg-emerald-500/20 text-emerald-200 border-emerald-500/40',
+    desc: 'Finish verses word-for-word, quote by reference, and drill 2-verse consecutive Cross-Ref Quotations via Tap Phrases or 1st-Letter Speed.',
+    accent: 'from-emerald-500/20 to-teal-500/10 border-emerald-500/40 hover:border-emerald-400'
+  },
+  {
+    id: 'accordingto',
+    emoji: '📋',
+    title: '"According To" & Multi-Part Match',
+    badgeText: 'Direct • Multi-Part • Charts',
+    badgeCls: 'bg-sky-500/20 text-sky-200 border-sky-500/40',
+    desc: 'Master Direct "According to…" questions, ordered 2–4 part answers, and Chart Work (Numbers, People, Places, full "?" questions, Selah).',
+    accent: 'from-sky-500/20 to-indigo-500/15 border-sky-500/40 hover:border-sky-400'
+  },
   {
     id: 'uniquebeg',
     emoji: '🔤',
@@ -47,11 +81,25 @@ const GAME_CARDS = [
     id: 'crossref',
     emoji: '🔀',
     title: 'Cross-Ref Showdown (2x/3x)',
-    badgeText: '2x & 3x Cross-Ref',
+    badgeText: 'Jr / Int / Exp',
     badgeCls: 'bg-sky-500/20 text-sky-300 border-sky-500/40',
     desc: 'Tell look-alike 2x & 3x verses apart, match every cross-reference, and master jump discipline.',
-    accent: 'from-indigo-500/20 to-violet-500/10 border-indigo-500/40 hover:border-indigo-400'
+    accent: 'from-indigo-500/20 to-violet-500/10 border-indigo-500/40 hover:border-indigo-400',
+    beginnerNote: 'Standalone Cross-Ref is not asked in Beginner — still great bonus memory practice!'
   },
+  {
+    id: 'referee',
+    emoji: '⚖️',
+    title: 'UPCI Rules & PoI Referee',
+    badgeText: '2027 UPCI Rules',
+    badgeCls: 'bg-amber-500/20 text-amber-200 border-amber-500/40',
+    desc: 'Make the call on intro fouls, point tiers, quiz-outs, rereads, 2027 contest limits, and official Points of Interpretation.',
+    accent: 'from-amber-500/20 to-indigo-500/10 border-amber-500/35 hover:border-amber-400',
+    ignoreVerseCount: true
+  }
+];
+
+const ARCADE_GAME_CARDS = [
   {
     id: 'rush',
     emoji: '🌧️',
@@ -115,16 +163,20 @@ export default function GamesPage() {
     }
   }, [currentUser?.role, currentUser?.division, activeChildObj?.division]);
 
-  const [activeGame, setActiveGame] = useState(null); // null | 'uniquebeg' | 'rush' | 'climb' | 'clock' | 'snake' | 'jumpword' | 'crossref'
+  const [activeGame, setActiveGame] = useState(null);
   const [climbSessionVerses, setClimbSessionVerses] = useState([]);
   const [soundEnabled, setSoundEnabled] = useState(true);
   const [scope, setScope] = useState('all'); // 'all' | 'review' | 'studied' | 'reached' | chapter number
   const [selectedChapters, setSelectedChapters] = useState([]); // multi-chapter filter
   const [selectedLevels, setSelectedLevels] = useState([]); // multi-level filter
   const [showPoolFilters, setShowPoolFilters] = useState(false);
+  const [showDivisionGuide, setShowDivisionGuide] = useState(false);
   const [activeAssignedTask, setActiveAssignedTask] = useState(null); // null | { id, title }
   const [verses, setVerses] = useState([]);
   const [uniqueBeginnings, setUniqueBeginnings] = useState({ totalVerses: 0, items: [] });
+  const [quickRef, setQuickRef] = useState(null);
+  const [questionSets, setQuestionSets] = useState([]);
+  const [poiEntries, setPoiEntries] = useState([]);
   const [concordance, setConcordance] = useState({
     totalVerses: 0,
     counts: { oneX: 0, twoX: 0, threeX: 0 },
@@ -143,19 +195,27 @@ export default function GamesPage() {
     reachedVersesCount: 0
   });
 
+  const divConfig = useMemo(() => getDivisionConfig(divisionScope), [divisionScope]);
+
   const loadAll = useCallback(async () => {
     try {
       const divParam = encodeURIComponent(divisionScope);
-      const [vList, conc, ub, sum] = await Promise.all([
+      const [vList, conc, ub, sum, qr, qSets, poiRes] = await Promise.all([
         apiFetch(`/api/verses?division=${divParam}`),
         apiFetch(`/api/concordance?division=${divParam}`),
         apiFetch(`/api/unique-beginnings?division=${divParam}`),
-        apiFetch(`/api/games/summary${defaultQuizzerId ? `?quizzerId=${defaultQuizzerId}` : ''}`)
+        apiFetch(`/api/games/summary${defaultQuizzerId ? `?quizzerId=${defaultQuizzerId}` : ''}`),
+        apiFetch(`/api/quick-reference?division=${divParam}`).catch(() => null),
+        apiFetch(`/api/question-sets?division=${divParam}`).catch(() => []),
+        apiFetch('/api/poi').catch(() => ({ entries: [] }))
       ]);
       setVerses(vList);
       setConcordance(conc);
       setUniqueBeginnings(ub || { totalVerses: vList.length, items: [] });
       setSummary(sum);
+      setQuickRef(qr || null);
+      setQuestionSets(Array.isArray(qSets) ? qSets : []);
+      setPoiEntries(Array.isArray(poiRes?.entries) ? poiRes.entries : []);
       if (defaultQuizzerId) {
         const prog = await apiFetch(`/api/progress/${defaultQuizzerId}`);
         setProgressRows(prog);
@@ -408,6 +468,14 @@ export default function GamesPage() {
           </div>
         )}
 
+        {activeGame === 'referee' && (
+          <UpciRefereeGame
+            divisionScope={divisionScope}
+            poiEntries={poiEntries}
+            soundEnabled={soundEnabled}
+            onFinishGame={handleFinishGame}
+          />
+        )}
         {activeGame === 'uniquebeg' && (
           <UniqueBeginningsGame
             allVerses={verses}
@@ -422,7 +490,7 @@ export default function GamesPage() {
             onFinishGame={handleFinishGame}
           />
         )}
-        {activeGame !== 'uniquebeg' && scopedVerses.length === 0 ? (
+        {activeGame !== 'uniquebeg' && activeGame !== 'referee' && scopedVerses.length === 0 ? (
           <div className="max-w-xl mx-auto rounded-2xl bg-[#111827] border border-rose-500/35 p-6 text-center space-y-3">
             <div className="text-sm font-bold text-white">No verses match your current chapter &amp; level filters</div>
             <p className="text-xs text-slate-400">Clear the filters to practice across the full division material.</p>
@@ -440,6 +508,35 @@ export default function GamesPage() {
           </div>
         ) : (
           <>
+            {activeGame === 'buzzer' && (
+              <QuizmasterBuzzerGame
+                verses={scopedVerses}
+                concordance={concordance}
+                uniqueBeginnings={uniqueBeginnings}
+                divisionScope={divisionScope}
+                questionSets={questionSets}
+                soundEnabled={soundEnabled}
+                onFinishGame={handleFinishGame}
+              />
+            )}
+            {activeGame === 'quotecomp' && (
+              <QuotationCompletionGame
+                verses={scopedVerses}
+                uniqueBeginnings={uniqueBeginnings}
+                divisionScope={divisionScope}
+                soundEnabled={soundEnabled}
+                onFinishGame={handleFinishGame}
+              />
+            )}
+            {activeGame === 'accordingto' && (
+              <AccordingToMatchGame
+                verses={scopedVerses}
+                quickRef={quickRef}
+                divisionScope={divisionScope}
+                soundEnabled={soundEnabled}
+                onFinishGame={handleFinishGame}
+              />
+            )}
             {activeGame === 'jumpword' && (
               <JumpWordBlitzGame
                 verses={scopedVerses}
@@ -611,6 +708,76 @@ export default function GamesPage() {
             3x: {concordance.counts?.threeX || 0}
           </span>
         </div>
+      </div>
+
+      {/* Collapsible How [Division] Questions Work (2027 UPCI Guide) */}
+      <div className="rounded-2xl bg-[#111827] border border-indigo-500/30 overflow-hidden">
+        <button
+          type="button"
+          onClick={() => setShowDivisionGuide((v) => !v)}
+          className="w-full px-4 py-3 flex items-center justify-between gap-2 text-left hover:bg-indigo-500/5 transition"
+        >
+          <span className="inline-flex items-center gap-2 text-xs sm:text-sm font-bold text-indigo-200">
+            <BookOpen className="w-4 h-4 text-indigo-400 shrink-0" />
+            How {divConfig.label} Questions Work (2027 UPCI Guide)
+          </span>
+          <span className="inline-flex items-center gap-1 text-[11px] font-bold text-indigo-400 shrink-0">
+            {showDivisionGuide ? 'Hide' : 'Learn'}
+            {showDivisionGuide ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+          </span>
+        </button>
+
+        {showDivisionGuide && (
+          <div className="px-4 pb-4 pt-2 border-t border-slate-800 space-y-3 bg-[#0b0f19]/70 text-xs">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+              <div className="rounded-xl bg-slate-900/90 border border-slate-800 p-3">
+                <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Branch &amp; Age Cutoff</div>
+                <div className="text-white font-bold mt-0.5">{divConfig.trackName}</div>
+                <div className="text-slate-400 text-[11px]">{divConfig.ageLabel}</div>
+              </div>
+              <div className="rounded-xl bg-slate-900/90 border border-slate-800 p-3">
+                <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Match &amp; Point Tiers</div>
+                <div className="text-white font-bold mt-0.5">{divConfig.matchQuestions} Regular Questions</div>
+                <div className="text-amber-300 text-[11px]">{divConfig.tiers}</div>
+              </div>
+              <div className="rounded-xl bg-slate-900/90 border border-slate-800 p-3">
+                <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Quiz-Out / Outs</div>
+                <div className="text-emerald-300 font-bold mt-0.5">Quiz-Out at {divConfig.quizOutAt} (+10 bonus)</div>
+                <div className="text-slate-400 text-[11px]">Error-Out: {divConfig.errorOutAt} • Foul-Out: 3</div>
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Allowed Question Types</div>
+              <div className="flex flex-wrap gap-1.5">
+                {divConfig.allowedQuestionTypes.map((qt) => (
+                  <span key={qt} className="px-2.5 py-1 rounded-full bg-indigo-500/15 border border-indigo-500/35 text-indigo-200 text-[11px] font-bold">
+                    {qt}
+                  </span>
+                ))}
+              </div>
+              {divConfig.excludedNote && (
+                <p className="text-[11px] text-amber-200 bg-amber-500/10 border border-amber-500/30 rounded-lg px-3 py-2 mt-1.5">
+                  <strong>Note:</strong> {divConfig.excludedNote}
+                </p>
+              )}
+            </div>
+
+            <div className="space-y-1.5">
+              <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                Official Quizmaster Phrasing (Buzz only AFTER &ldquo;Question.&rdquo;!)
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                {divConfig.phrasingExamples.map((ex) => (
+                  <div key={ex.type} className="rounded-xl bg-slate-900/80 border border-slate-800 p-3 space-y-1">
+                    <div className="text-[11px] font-extrabold text-amber-300">{ex.type}</div>
+                    <p className="text-[11px] text-slate-300 italic leading-relaxed">{ex.example}</p>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Collapsible Multi-Chapter & Multi-Level Filter Panel (applies to all games) */}
@@ -803,51 +970,122 @@ export default function GamesPage() {
         </div>
       </div>
 
-      {/* 6 Division-Scoped Sword Drills Games */}
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-        {GAME_CARDS.map((g) => {
-          const best = summary.bestByGame?.[g.id];
-          return (
-            <button
-              key={g.id}
-              onClick={() => {
-                if (g.id === 'climb') {
-                  setClimbSessionVerses(scopedVerses);
-                }
-                setActiveGame(g.id);
-              }}
-              className={`rounded-2xl bg-gradient-to-br ${g.accent} border bg-[#111827] p-6 text-left transition group flex flex-col justify-between gap-4 shadow-xl`}
-            >
-              <div className="space-y-2">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <span className="text-3xl">{g.emoji}</span>
-                    {g.badgeText && (
-                      <span className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold border ${g.badgeCls}`}>
-                        {g.badgeText}
+      {/* Section 1: Tournament Question Drills */}
+      <div className="space-y-3">
+        <div className="flex items-center justify-between gap-2">
+          <h3 className="text-sm sm:text-base font-black text-white flex items-center gap-2">
+            🏆 Tournament Question Drills
+            <span className="px-2 py-0.5 rounded-full bg-indigo-500/15 border border-indigo-500/30 text-[10px] font-bold text-indigo-300">
+              {TOURNAMENT_GAME_CARDS.length} Games
+            </span>
+          </h3>
+          <span className="text-[11px] text-slate-400 hidden sm:inline">
+            Tailored to 2027 UPCI {divConfig.label} format
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          {TOURNAMENT_GAME_CARDS.map((g) => {
+            const best = summary.bestByGame?.[g.id];
+            const showBegNote = g.beginnerNote && divConfig.key === 'beginner';
+            return (
+              <button
+                key={g.id}
+                onClick={() => setActiveGame(g.id)}
+                className={`rounded-2xl bg-gradient-to-br ${g.accent} border bg-[#111827] p-5 sm:p-6 text-left transition group flex flex-col justify-between gap-4 shadow-xl`}
+              >
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <div className="flex items-center gap-2">
+                      <span className="text-3xl">{g.emoji}</span>
+                      {g.badgeText && (
+                        <span className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold border ${g.badgeCls}`}>
+                          {g.badgeText}
+                        </span>
+                      )}
+                    </div>
+                    {best && (
+                      <span className="px-2.5 py-0.5 rounded-full bg-slate-900/80 border border-slate-700 text-xs font-bold text-amber-300">
+                        Best: {best.best_score} pts
                       </span>
                     )}
                   </div>
-                  {best && (
-                    <span className="px-2.5 py-0.5 rounded-full bg-slate-900/80 border border-slate-700 text-xs font-bold text-amber-300">
-                      Best: {best.best_score} pts
-                    </span>
+                  <h3 className="text-lg sm:text-xl font-black text-white group-hover:translate-x-0.5 transition">
+                    {g.title}
+                  </h3>
+                  <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">{g.desc}</p>
+                  {showBegNote && (
+                    <p className="text-[11px] text-amber-200/90 bg-amber-500/10 border border-amber-500/25 rounded-lg px-2.5 py-1.5">
+                      {g.beginnerNote}
+                    </p>
                   )}
                 </div>
-                <h3 className="text-xl font-black text-white group-hover:translate-x-0.5 transition">
-                  {g.title}
-                </h3>
-                <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">{g.desc}</p>
-              </div>
-              <div className="text-xs font-extrabold text-white/90 group-hover:text-white flex items-center justify-between pt-2 border-t border-white/10">
-                <span>
-                  ▶ Play Now ({activeFilterCount > 0 ? `${activeFilterLabel} • ` : ''}{scopedVerses.length}v)
-                </span>
-                <span className="text-[11px] text-slate-400">{best ? `${best.plays} plays` : 'New'}</span>
-              </div>
-            </button>
-          );
-        })}
+                <div className="text-xs font-extrabold text-white/90 group-hover:text-white flex items-center justify-between pt-2 border-t border-white/10">
+                  <span>
+                    {g.ignoreVerseCount
+                      ? `▶ Play Now (${divConfig.label} Rules)`
+                      : `▶ Play Now (${activeFilterCount > 0 ? `${activeFilterLabel} • ` : ''}${scopedVerses.length}v)`}
+                  </span>
+                  <span className="text-[11px] text-slate-400">{best ? `${best.plays} plays` : 'New'}</span>
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Section 2: Memorization Arcade */}
+      <div className="space-y-3 pt-2">
+        <div className="flex items-center justify-between gap-2">
+          <h3 className="text-sm sm:text-base font-black text-white flex items-center gap-2">
+            🎮 Memorization Arcade
+            <span className="px-2 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-[10px] font-bold text-emerald-300">
+              {ARCADE_GAME_CARDS.length} Games
+            </span>
+          </h3>
+          <span className="text-[11px] text-slate-400 hidden sm:inline">
+            Fast word-order &amp; recall games
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          {ARCADE_GAME_CARDS.map((g) => {
+            const best = summary.bestByGame?.[g.id];
+            return (
+              <button
+                key={g.id}
+                onClick={() => {
+                  if (g.id === 'climb') {
+                    setClimbSessionVerses(scopedVerses);
+                  }
+                  setActiveGame(g.id);
+                }}
+                className={`rounded-2xl bg-gradient-to-br ${g.accent} border bg-[#111827] p-5 sm:p-6 text-left transition group flex flex-col justify-between gap-4 shadow-xl`}
+              >
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-3xl">{g.emoji}</span>
+                    {best && (
+                      <span className="px-2.5 py-0.5 rounded-full bg-slate-900/80 border border-slate-700 text-xs font-bold text-amber-300">
+                        Best: {best.best_score} pts
+                      </span>
+                    )}
+                  </div>
+                  <h3 className="text-lg sm:text-xl font-black text-white group-hover:translate-x-0.5 transition">
+                    {g.title}
+                  </h3>
+                  <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">{g.desc}</p>
+                </div>
+                <div className="text-xs font-extrabold text-white/90 group-hover:text-white flex items-center justify-between pt-2 border-t border-white/10">
+                  <span>
+                    ▶ Play Now ({activeFilterCount > 0 ? `${activeFilterLabel} • ` : ''}{scopedVerses.length}v)
+                  </span>
+                  <span className="text-[11px] text-slate-400">{best ? `${best.plays} plays` : 'New'}</span>
+                </div>
+              </button>
+            );
+          })}
+        </div>
       </div>
     </div>
   );

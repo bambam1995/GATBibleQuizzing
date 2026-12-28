@@ -330,7 +330,7 @@ function initSchema() {
     CREATE TABLE IF NOT EXISTS game_scores (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       user_id INTEGER NOT NULL,
-      game_type TEXT NOT NULL CHECK(game_type IN ('rush', 'climb', 'clock', 'snake', 'jumpword', 'crossref', 'uniquebeg')),
+      game_type TEXT NOT NULL CHECK(game_type IN ('rush', 'climb', 'clock', 'snake', 'jumpword', 'crossref', 'uniquebeg', 'buzzer', 'quotecomp', 'accordingto', 'referee')),
       score INTEGER NOT NULL DEFAULT 0,
       verses_completed INTEGER NOT NULL DEFAULT 0,
       max_streak INTEGER NOT NULL DEFAULT 0,
@@ -884,7 +884,15 @@ function migrateDivisionPresetsToJuniorSenior(targetDb = db) {
 
 function migrateGameScoresConstraint(targetDb = db) {
   const row = targetDb.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'game_scores'").get();
-  if (!row || !row.sql || row.sql.includes("'uniquebeg'")) return;
+  if (
+    !row ||
+    !row.sql ||
+    (row.sql.includes("'uniquebeg'") &&
+      row.sql.includes("'buzzer'") &&
+      row.sql.includes("'quotecomp'") &&
+      row.sql.includes("'accordingto'") &&
+      row.sql.includes("'referee'"))
+  ) return;
 
   targetDb.pragma('foreign_keys = OFF');
   try {
@@ -892,7 +900,7 @@ function migrateGameScoresConstraint(targetDb = db) {
       CREATE TABLE game_scores_new (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         user_id INTEGER NOT NULL,
-        game_type TEXT NOT NULL CHECK(game_type IN ('rush', 'climb', 'clock', 'snake', 'jumpword', 'crossref', 'uniquebeg')),
+        game_type TEXT NOT NULL CHECK(game_type IN ('rush', 'climb', 'clock', 'snake', 'jumpword', 'crossref', 'uniquebeg', 'buzzer', 'quotecomp', 'accordingto', 'referee')),
         score INTEGER NOT NULL DEFAULT 0,
         verses_completed INTEGER NOT NULL DEFAULT 0,
         max_streak INTEGER NOT NULL DEFAULT 0,
