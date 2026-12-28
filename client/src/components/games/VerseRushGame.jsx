@@ -26,6 +26,11 @@ export default function VerseRushGame({ verses, soundEnabled, onFinishGame }) {
 
   const stateRef = useRef({});
   const allWordsPool = useRef([]);
+  const dropsRef = useRef([]);
+  const spawnCooldownRef = useRef(0);
+  const decoysSinceTargetRef = useRef(0);
+  const correctTapsRef = useRef(0);
+  const wrongTapsRef = useRef(0);
 
   useEffect(() => {
     const words = [];
@@ -41,6 +46,25 @@ export default function VerseRushGame({ verses, soundEnabled, onFinishGame }) {
   const verseWords = currentVerse ? currentVerse.text.split(/\s+/).filter(Boolean) : [];
   const multiplier = Math.min(4, 1 + Math.floor(streak / 5));
 
+  const makeDrop = (word, isTarget, existingDrops, speedMult, startY = -8) => {
+    const baseLanes = [20, 50, 80];
+    const openLanes = baseLanes.filter(
+      (lane) => !existingDrops.some((d) => Math.abs(d.x - lane) < 16 && d.y < 24)
+    );
+    const lanePool = openLanes.length > 0 ? openLanes : baseLanes;
+    const lane = lanePool[Math.floor(Math.random() * lanePool.length)];
+    const jitter = Math.random() * 8 - 4;
+    const x = Math.max(14, Math.min(86, lane + jitter));
+    return {
+      id: `${Date.now()}-${Math.random()}`,
+      word,
+      isTarget,
+      x,
+      y: startY,
+      speed: (14 + Math.random() * 4) * speedMult
+    };
+  };
+
   const spawnWave = (vIdx, wIdx, speedMult = 1) => {
     const v = verses[vIdx % verses.length];
     if (!v) return [];
@@ -54,12 +78,12 @@ export default function VerseRushGame({ verses, soundEnabled, onFinishGame }) {
       ...decoys.map((d) => ({ word: d, isTarget: false }))
     ].sort(() => Math.random() - 0.5);
 
-    const lanes = [16, 50, 82].sort(() => Math.random() - 0.5);
+    const lanes = [20, 50, 80].sort(() => Math.random() - 0.5);
     return items.map((item, i) => ({
       id: `${Date.now()}-${Math.random()}`,
       word: item.word,
       isTarget: item.isTarget,
-      x: lanes[i % lanes.length] + (Math.random() * 8 - 4),
+      x: Math.max(14, Math.min(86, lanes[i % lanes.length] + (Math.random() * 8 - 4))),
       y: -8 - i * 11,
       speed: (14 + Math.random() * 4) * speedMult
     }));
@@ -74,13 +98,24 @@ export default function VerseRushGame({ verses, soundEnabled, onFinishGame }) {
     streak,
     maxStreak,
     versesCompleted,
-    drops,
     reviewedIds: stateRef.current.reviewedIds || new Set()
   };
 
   const startGame = () => {
     const startIdx = Math.floor(Math.random() * verses.length);
     stateRef.current.reviewedIds = new Set();
+    stateRef.current.verseIdx = startIdx;
+    stateRef.current.wordIdx = 0;
+    stateRef.current.hearts = 3;
+    stateRef.current.score = 0;
+    stateRef.current.streak = 0;
+    stateRef.current.maxStreak = 0;
+    stateRef.current.versesCompleted = 0;
+    correctTapsRef.current = 0;
+    wrongTapsRef.current = 0;
+    decoysSinceTargetRef.current = 0;
+    spawnCooldownRef.current = 0.7;
+
     setVerseIdx(startIdx);
     setWordIdx(0);
     setHearts(3);
@@ -89,11 +124,13 @@ export default function VerseRushGame({ verses, soundEnabled, onFinishGame }) {
     setMaxStreak(0);
     setVersesCompleted(0);
     setFeedback('');
-    setDrops(spawnWave(startIdx, 0, 1));
+    const initialDrops = spawnWave(startIdx, 0, 1);
+    dropsRef.current = initialDrops;
+    setDrops(initialDrops);
     setPhase('playing');
   };
 
-  // Smooth requestAnimationFrame falling rain loop
+  // Smooth continuous requestAnimationFrame falling rain loop
   useEffect(() => {
     if (phase !== 'playing') return;
     let rafId;
@@ -102,54 +139,73 @@ export default function VerseRushGame({ verses, soundEnabled, onFinishGame }) {
     const tick = (now) => {
       const dt = Math.min(0.05, (now - lastTs) / 1000);
       lastTs = now;
+      spawnCooldownRef.current = Math.max(0, spawnCooldownRef.current - dt);
 
-      let missedTarget = false;
-      setDrops((prev) => {
-        const next = [];
-        for (const d of prev) {
-          const ny = d.y + d.speed * dt;
-          if (ny >= 88) {
-            if (d.isTarget) missedTarget = true;
-          } else {
-            next.push({ ...d, y: ny });
-          }
+      // Advance existing drops synchronously; missed words quietly leave the screen (no penalty!)
+      const next = [];
+      for (const d of dropsRef.current) {
+        const ny = d.y + d.speed * dt;
+        if (ny < 92) {
+          next.push({ ...d, y: ny });
         }
-        return next;
-      });
-
-      if (missedTarget) {
-        const s = stateRef.current;
-        gameSound.wrong(soundEnabled);
-        const nextHearts = s.hearts - 1;
-        setHearts(nextHearts);
-        setStreak(0);
-        setFeedback('Target word splashed!');
-        if (nextHearts <= 0) {
-          setPhase('gameover');
-          onFinishGame?.({
-            game_type: 'rush',
-            score: s.score,
-            verses_completed: s.versesCompleted,
-            max_streak: s.maxStreak,
-            accuracy_pct: 100,
-            reviewed_verse_ids: [...s.reviewedIds]
-          });
-          return;
-        }
-        const speedMult = 1 + s.versesCompleted * 0.14;
-        setDrops(spawnWave(s.verseIdx, s.wordIdx, speedMult));
       }
 
+      const s = stateRef.current;
+      const v = verses[s.verseIdx % verses.length];
+      if (v) {
+        const words = v.text.split(/\s+/).filter(Boolean);
+        const needed = words[s.wordIdx];
+        const speedMult = 1 + s.versesCompleted * 0.14;
+        const hasTargetOnScreen = next.some((d) => d.isTarget);
+
+        if (needed && next.length < 4 && (spawnCooldownRef.current <= 0 || next.length === 0)) {
+          const shouldSpawnTarget =
+            !hasTargetOnScreen && (next.length === 0 || decoysSinceTargetRef.current >= 1);
+
+          if (shouldSpawnTarget) {
+            next.push(makeDrop(needed, true, next, speedMult, -8));
+            decoysSinceTargetRef.current = 0;
+          } else {
+            const visibleLower = new Set(next.map((d) => d.word.toLowerCase()));
+            const decoyCandidates = allWordsPool.current.filter(
+              (w) => w.toLowerCase() !== needed.toLowerCase() && !visibleLower.has(w.toLowerCase())
+            );
+            const fallbackPool = allWordsPool.current.filter((w) => w.toLowerCase() !== needed.toLowerCase());
+            const pool = decoyCandidates.length > 0 ? decoyCandidates : fallbackPool;
+            if (pool.length > 0) {
+              const chosen = pool[Math.floor(Math.random() * pool.length)];
+              next.push(makeDrop(chosen, false, next, speedMult, -8));
+              if (!hasTargetOnScreen) {
+                decoysSinceTargetRef.current += 1;
+              }
+            } else if (!hasTargetOnScreen) {
+              next.push(makeDrop(needed, true, next, speedMult, -8));
+              decoysSinceTargetRef.current = 0;
+            }
+          }
+          spawnCooldownRef.current = Math.max(0.55, 1.15 / speedMult);
+        }
+      }
+
+      dropsRef.current = next;
+      setDrops(next);
       rafId = requestAnimationFrame(tick);
     };
 
     rafId = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(rafId);
-  }, [phase, soundEnabled]);
+  }, [phase, verses]);
+
+  const computeAccuracy = () => {
+    const total = correctTapsRef.current + wrongTapsRef.current;
+    return total > 0 ? Math.round((correctTapsRef.current / total) * 100) : 100;
+  };
 
   const handleTapDrop = (drop) => {
     if (phase !== 'playing') return;
     if (drop.isTarget) {
+      correctTapsRef.current += 1;
+      decoysSinceTargetRef.current = 0;
       const nextStreak = streak + 1;
       const nextMaxStreak = Math.max(maxStreak, nextStreak);
       const mult = Math.min(4, 1 + Math.floor(streak / 5));
@@ -172,23 +228,39 @@ export default function VerseRushGame({ verses, soundEnabled, onFinishGame }) {
         stateRef.current.reviewedIds.add(currentVerse.id);
         const nextCompleted = versesCompleted + 1;
         const nextVIdx = (verseIdx + 1) % verses.length;
+        const nextSpeedMult = 1 + nextCompleted * 0.14;
+        stateRef.current.versesCompleted = nextCompleted;
+        stateRef.current.verseIdx = nextVIdx;
+        stateRef.current.wordIdx = 0;
+        spawnCooldownRef.current = Math.max(0.55, 1.15 / nextSpeedMult);
         setVersesCompleted(nextCompleted);
         setVerseIdx(nextVIdx);
         setWordIdx(0);
         setScore(nextScore + 50);
         setFeedback(`✓ Finished ${currentVerse.reference}! Speed increased!`);
-        setDrops(spawnWave(nextVIdx, 0, 1 + nextCompleted * 0.14));
+        const wave = spawnWave(nextVIdx, 0, nextSpeedMult);
+        dropsRef.current = wave;
+        setDrops(wave);
       } else {
+        const nextSpeedMult = 1 + versesCompleted * 0.14;
+        stateRef.current.wordIdx = nextWIdx;
+        spawnCooldownRef.current = Math.max(0.55, 1.15 / nextSpeedMult);
         setWordIdx(nextWIdx);
-        setDrops(spawnWave(verseIdx, nextWIdx, 1 + versesCompleted * 0.14));
+        const wave = spawnWave(verseIdx, nextWIdx, nextSpeedMult);
+        dropsRef.current = wave;
+        setDrops(wave);
       }
     } else {
+      wrongTapsRef.current += 1;
       gameSound.wrong(soundEnabled);
       const nextHearts = hearts - 1;
+      stateRef.current.hearts = nextHearts;
       setHearts(nextHearts);
       setStreak(0);
       setFeedback(`Oops! "${drop.word}" is a decoy.`);
-      setDrops((prev) => prev.filter((d) => d.id !== drop.id));
+      const remaining = dropsRef.current.filter((d) => d.id !== drop.id);
+      dropsRef.current = remaining;
+      setDrops(remaining);
       if (nextHearts <= 0) {
         setPhase('gameover');
         onFinishGame?.({
@@ -196,7 +268,7 @@ export default function VerseRushGame({ verses, soundEnabled, onFinishGame }) {
           score,
           verses_completed: versesCompleted,
           max_streak: maxStreak,
-          accuracy_pct: 100,
+          accuracy_pct: computeAccuracy(),
           reviewed_verse_ids: [...stateRef.current.reviewedIds]
         });
       }
@@ -209,8 +281,8 @@ export default function VerseRushGame({ verses, soundEnabled, onFinishGame }) {
         <div className="text-4xl">🌧️</div>
         <h3 className="text-2xl font-black text-white">Verse Rush</h3>
         <ul className="text-left text-xs sm:text-sm text-slate-300 space-y-2 bg-slate-900/90 border border-slate-800 rounded-xl p-4">
-          <li>1. Words rain down; tap the <strong>next word</strong> of the verse before it hits the water.</li>
-          <li>2. Decoy words fall too — tapping a decoy or letting the needed word splash costs a heart.</li>
+          <li>1. Words rain down continuously — tap the <strong>next word</strong> of the verse whenever you spot it.</li>
+          <li>2. Missed a word? No problem! It cycles right back down with no penalty — <strong>only tapping a wrong decoy word</strong> costs a heart.</li>
           <li>3. Every 5 correct words in a row increases your score multiplier (up to x4); each verse speeds up the rain!</li>
         </ul>
         <button
@@ -279,7 +351,7 @@ export default function VerseRushGame({ verses, soundEnabled, onFinishGame }) {
 
         {/* Water Line */}
         <div className="absolute bottom-0 inset-x-0 h-12 bg-gradient-to-t from-sky-600/40 to-transparent border-t border-sky-400/30 flex items-center justify-center gap-1.5 text-[11px] font-bold text-sky-300/80">
-          <Droplets className="w-3.5 h-3.5" /> Tap words before they splash!
+          <Droplets className="w-3.5 h-3.5" /> Missed words loop back — only wrong taps cost a heart!
         </div>
 
         {/* Game Over Overlay */}

@@ -56,7 +56,7 @@ const GAME_CARDS = [
     id: 'rush',
     emoji: '🌧️',
     title: 'Verse Rush',
-    desc: 'Words fall. Tap the next word of the verse before it lands. Decoys fall too.',
+    desc: 'Words rain continuously. Tap the next word — missed words loop back, only wrong taps cost a heart.',
     accent: 'from-sky-500/20 to-indigo-500/10 border-sky-500/40 hover:border-sky-400'
   },
   {

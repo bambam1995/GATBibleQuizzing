@@ -758,15 +758,13 @@ export default function QuotingSessionPage() {
     let streak = prevStreak;
     let totalCorrect = prevCorrect;
     let totalErrors = prevErrors;
-    let newLevel = prevLvl;
+    const newLevel = prevLvl; // Review only — levels change only via explicit L1–L4 human selection
     if (val === 'got_it') {
       totalCorrect += 1;
       streak += 1;
-      newLevel = prevLvl < 3 ? 3 : (streak >= 2 ? 4 : prevLvl);
     } else if (val === 'missed') {
       totalErrors += 1;
       streak = 0;
-      newLevel = prevLvl > 2 ? prevLvl - 1 : prevLvl;
     }
 
     applyLocalOp(

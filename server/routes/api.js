@@ -1666,14 +1666,14 @@ function createApiRouter(io, getNetworkInfo, port) {
     if (self_grade === 'got_it') {
       totalCorrect += 1;
       streak += 1;
-      newLevel = prevLevel < 3 ? 3 : (streak >= 2 ? 4 : prevLevel);
+      newLevel = prevLevel; // Review only — levels change only by explicit human selection
     } else if (self_grade === 'missed') {
       totalErrors += 1;
       streak = 0;
-      newLevel = prevLevel > 2 ? 2 : 1;
+      newLevel = prevLevel; // Review only — levels change only by explicit human selection
     } else if (self_grade === 'reviewed') {
       totalCorrect += 1;
-      newLevel = prevLevel < 2 ? 2 : prevLevel;
+      newLevel = prevLevel; // Review only — levels change only by explicit human selection
     } else if (mastery_level !== undefined && mastery_level !== null && mastery_level !== '') {
       if (newLevel >= 3) {
         totalCorrect += 1;
@@ -1761,7 +1761,7 @@ function createApiRouter(io, getNetworkInfo, port) {
     const CHUNK_SIZE = 50;
     for (let i = 0; i < uniqueIds.length; i += CHUNK_SIZE) {
       const chunk = uniqueIds.slice(i, i + CHUNK_SIZE);
-      const placeholders = chunk.map(() => "(?, ?, 2, 1, 1, datetime('now'), datetime('now'))").join(', ');
+      const placeholders = chunk.map(() => "(?, ?, 1, 1, 1, datetime('now'), datetime('now'))").join(', ');
       const params = [];
       for (const vid of chunk) {
         params.push(quizzerId, vid);
@@ -1772,7 +1772,6 @@ function createApiRouter(io, getNetworkInfo, port) {
         )
         VALUES ${placeholders}
         ON CONFLICT(quizzer_id, verse_id) DO UPDATE SET
-          mastery_level = MAX(quizzer_progress.mastery_level, 2),
           correct_streak = COALESCE(quizzer_progress.correct_streak, 0) + 1,
           total_correct = COALESCE(quizzer_progress.total_correct, 0) + 1,
           last_quizzed_at = datetime('now'),
@@ -3379,11 +3378,11 @@ function createApiRouter(io, getNetworkInfo, port) {
             if (op.grade_value === 'got_it') {
               totalCorrect += 1;
               streak += 1;
-              newLevel = prev.mastery_level < 3 ? 3 : (streak >= 2 ? 4 : prev.mastery_level);
+              newLevel = prev.mastery_level; // Review only — never auto-move levels
             } else {
               totalErrors += 1;
               streak = 0;
-              newLevel = prev.mastery_level > 2 ? prev.mastery_level - 1 : prev.mastery_level;
+              newLevel = prev.mastery_level; // Review only — never auto-move levels
             }
 
             meta.history.push({
@@ -3548,11 +3547,11 @@ function createApiRouter(io, getNetworkInfo, port) {
         if (grade_value === 'got_it') {
           totalCorrect += 1;
           streak += 1;
-          newLevel = prevLevel < 3 ? 3 : (streak >= 2 ? 4 : prevLevel);
+          newLevel = prevLevel; // Review only — never auto-move levels
         } else if (grade_value === 'missed') {
           totalErrors += 1;
           streak = 0;
-          newLevel = prevLevel > 2 ? prevLevel - 1 : prevLevel;
+          newLevel = prevLevel; // Review only — never auto-move levels
         }
 
         meta.history.push({
@@ -4404,12 +4403,11 @@ function createApiRouter(io, getNetworkInfo, port) {
             updated_at = datetime('now')
         `).run(item.quizzer_id, item.verse_id, appliedLevel, nextStreak, nextCorrect);
       } else {
-        appliedLevel = curLvl < 2 ? 2 : curLvl;
+        appliedLevel = curLvl;
         db.prepare(`
           INSERT INTO quizzer_progress (quizzer_id, verse_id, mastery_level, total_correct, last_quizzed_at, updated_at)
           VALUES (?, ?, ?, 1, datetime('now'), datetime('now'))
           ON CONFLICT(quizzer_id, verse_id) DO UPDATE SET
-            mastery_level = MAX(quizzer_progress.mastery_level, excluded.mastery_level),
             last_quizzed_at = datetime('now'),
             updated_at = datetime('now')
         `).run(item.quizzer_id, item.verse_id, appliedLevel);

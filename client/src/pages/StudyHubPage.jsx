@@ -817,7 +817,7 @@ export default function StudyHubPage() {
       addToast({
         type: grade === 'missed' ? 'warning' : 'success',
         title: `${currentVerse.reference} Recorded`,
-        body: `Mastery is now ${MASTERY_META[res.newLevel].label}`,
+        body: `Review logged — stays at ${MASTERY_META[res.newLevel]?.short || `L${res.newLevel}`}`,
         duration: 3000
       });
     } catch (err) {
