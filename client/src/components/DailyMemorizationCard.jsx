@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { apiFetch, MASTERY_META } from '../utils/api';
+import { getNeedToReviewVerses } from '../utils/review';
 
 const ASSIGNABLE_GAMES = [
   { id: 'uniquebeg', label: '🔤 Unique Beginnings Match' },
@@ -102,6 +103,32 @@ export default function DailyMemorizationCard({ quizzerId, canManage = false }) 
     if (!plan?.divisionVerses) return [];
     return [...new Set(plan.divisionVerses.map((v) => v.chapter))].sort((a, b) => a - b);
   }, [plan?.divisionVerses]);
+
+  const needToReviewList = useMemo(
+    () => getNeedToReviewVerses(plan?.divisionVerses || []),
+    [plan?.divisionVerses]
+  );
+
+  const taskGameBaseVerses = useMemo(() => {
+    const base = taskGameScope === 'review' ? needToReviewList : (plan?.divisionVerses || []);
+    return taskGameChapters.length > 0
+      ? base.filter((v) => taskGameChapters.includes(v.chapter))
+      : base;
+  }, [taskGameScope, needToReviewList, plan?.divisionVerses, taskGameChapters]);
+
+  const taskGameLevelCounts = useMemo(() => {
+    const c = { 1: 0, 2: 0, 3: 0, 4: 0 };
+    for (const v of taskGameBaseVerses) {
+      const lvl = Number(v.mastery_level || 1);
+      c[lvl] = (c[lvl] || 0) + 1;
+    }
+    return c;
+  }, [taskGameBaseVerses]);
+
+  const taskGameMatchCount = useMemo(() => {
+    if (taskGameLevels.length === 0) return taskGameBaseVerses.length;
+    return taskGameBaseVerses.filter((v) => taskGameLevels.includes(Number(v.mastery_level || 1))).length;
+  }, [taskGameBaseVerses, taskGameLevels]);
 
   const filteredModalVerses = useMemo(() => {
     if (!plan?.divisionVerses) return [];
@@ -549,8 +576,13 @@ export default function DailyMemorizationCard({ quizzerId, canManage = false }) 
                           {isChapter ? 'Chapter Assignment' : 'Assigned Game'}
                         </span>
                       </div>
-                      {!isChapter && (t.scope?.chapters?.length > 0 || t.scope?.levels?.length > 0) && (
+                      {!isChapter && (t.scope?.scope === 'review' || t.scope?.chapters?.length > 0 || t.scope?.levels?.length > 0) && (
                         <div className="flex flex-wrap items-center gap-1.5 mt-1">
+                          {t.scope?.scope === 'review' && (
+                            <span className="px-2 py-0.5 rounded-md bg-sky-500/15 border border-sky-500/35 text-[10px] font-semibold text-sky-200">
+                              Need to Review
+                            </span>
+                          )}
                           {t.scope?.chapters?.length > 0 && (
                             <span className="px-2 py-0.5 rounded-md bg-slate-900 border border-slate-700 text-[10px] font-semibold text-emerald-300">
                               Ch. {t.scope.chapters.join(', ')}
@@ -965,23 +997,28 @@ export default function DailyMemorizationCard({ quizzerId, canManage = false }) 
                           : 'bg-[#0b0f19] border-slate-800 text-slate-400'
                       }`}
                     >
-                      Full Division Pool
+                      Full Division Pool ({(plan?.divisionVerses || []).length})
                     </button>
                     <button
                       type="button"
-                      onClick={() => {
-                        setTaskGameScope('review');
-                        setTaskGameLevels([]);
-                        setTaskGameChapters([]);
-                      }}
+                      onClick={() => setTaskGameScope('review')}
                       className={`py-2 px-3 rounded-xl border text-xs font-bold ${
                         taskGameScope === 'review'
                           ? 'bg-sky-600/25 border-sky-400 text-white'
                           : 'bg-[#0b0f19] border-slate-800 text-slate-400'
                       }`}
                     >
-                      Need to Review
+                      Need to Review ({needToReviewList.length})
                     </button>
+                  </div>
+
+                  <div className="flex items-center justify-between text-[11px] px-2.5 py-1.5 rounded-lg bg-[#0b0f19] border border-slate-800">
+                    <span className="text-slate-400">
+                      Matching pool ({taskGameScope === 'review' ? 'Need to Review' : 'Full Division'}):
+                    </span>
+                    <span className={`font-extrabold ${taskGameMatchCount > 0 ? 'text-emerald-300' : 'text-amber-300'}`}>
+                      {taskGameMatchCount} verse{taskGameMatchCount === 1 ? '' : 's'}
+                    </span>
                   </div>
 
                   <div className="space-y-1.5">
@@ -997,7 +1034,6 @@ export default function DailyMemorizationCard({ quizzerId, canManage = false }) 
                             key={lvl}
                             type="button"
                             onClick={() => {
-                              setTaskGameScope('all');
                               setTaskGameLevels((prev) =>
                                 prev.includes(lvl) ? prev.filter((x) => x !== lvl) : [...prev, lvl].sort((a, b) => a - b)
                               );
@@ -1008,7 +1044,7 @@ export default function DailyMemorizationCard({ quizzerId, canManage = false }) 
                                 : 'bg-[#0b0f19] border-slate-800 text-slate-400 hover:text-white'
                             }`}
                           >
-                            L{lvl}
+                            L{lvl} ({taskGameLevelCounts[lvl] || 0})
                           </button>
                         );
                       })}
@@ -1036,7 +1072,6 @@ export default function DailyMemorizationCard({ quizzerId, canManage = false }) 
                             key={c}
                             type="button"
                             onClick={() => {
-                              setTaskGameScope('all');
                               setTaskGameChapters((prev) =>
                                 prev.includes(c) ? prev.filter((x) => x !== c) : [...prev, c].sort((a, b) => a - b)
                               );

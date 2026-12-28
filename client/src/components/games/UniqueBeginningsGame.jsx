@@ -90,12 +90,15 @@ export default function UniqueBeginningsGame({
   allVerses = [],
   uniqueBeginnings = { items: [] },
   progressRows = [],
+  needToReviewVerseIds = [],
+  initialReviewOnly = false,
   divisionScope = 'All',
   initialChapters = [],
   initialLevels = [],
   soundEnabled = true,
   onFinishGame
 }) {
+  const [reviewOnly, setReviewOnly] = useState(Boolean(initialReviewOnly));
   const [selectedLevels, setSelectedLevels] = useState(() =>
     Array.isArray(initialLevels) ? initialLevels.map(Number).filter((n) => n >= 1 && n <= 4) : []
   );
@@ -122,6 +125,10 @@ export default function UniqueBeginningsGame({
   const finishedRef = useRef(false);
   const statsRef = useRef({});
   statsRef.current = { score, maxStreak, correctCount, answeredCount };
+
+  useEffect(() => {
+    setReviewOnly(Boolean(initialReviewOnly));
+  }, [initialReviewOnly]);
 
   useEffect(() => {
     if (Array.isArray(initialChapters) && initialChapters.length > 0) {
@@ -151,10 +158,25 @@ export default function UniqueBeginningsGame({
     }));
   }, [uniqueBeginnings?.items, progressMap]);
 
+  const needToReviewSet = useMemo(
+    () => new Set((Array.isArray(needToReviewVerseIds) ? needToReviewVerseIds : []).map(Number)),
+    [needToReviewVerseIds]
+  );
+
+  const reviewCountInDivision = useMemo(
+    () => enrichedItems.filter((it) => needToReviewSet.has(Number(it.verse_id))).length,
+    [enrichedItems, needToReviewSet]
+  );
+
+  const baseItems = useMemo(
+    () => (reviewOnly ? enrichedItems.filter((it) => needToReviewSet.has(Number(it.verse_id))) : enrichedItems),
+    [enrichedItems, reviewOnly, needToReviewSet]
+  );
+
   const chaptersMeta = useMemo(() => {
     const counts = new Map();
     let book = '';
-    for (const it of enrichedItems) {
+    for (const it of baseItems) {
       if (!book && it.book) book = it.book;
       counts.set(it.chapter, (counts.get(it.chapter) || 0) + 1);
     }
@@ -162,24 +184,24 @@ export default function UniqueBeginningsGame({
       .sort((a, b) => a[0] - b[0])
       .map(([chapter, count]) => ({ chapter, count }));
     return { book, list };
-  }, [enrichedItems]);
+  }, [baseItems]);
 
   const levelCounts = useMemo(() => {
     const c = { 1: 0, 2: 0, 3: 0, 4: 0 };
-    for (const it of enrichedItems) {
+    for (const it of baseItems) {
       if (selectedChapters.length > 0 && !selectedChapters.includes(it.chapter)) continue;
       c[it.masteryLevel] = (c[it.masteryLevel] || 0) + 1;
     }
     return c;
-  }, [enrichedItems, selectedChapters]);
+  }, [baseItems, selectedChapters]);
 
   const filteredPool = useMemo(() => {
-    return enrichedItems.filter((it) => {
+    return baseItems.filter((it) => {
       if (selectedChapters.length > 0 && !selectedChapters.includes(it.chapter)) return false;
       if (selectedLevels.length > 0 && !selectedLevels.includes(it.masteryLevel)) return false;
       return true;
     });
-  }, [enrichedItems, selectedChapters, selectedLevels]);
+  }, [baseItems, selectedChapters, selectedLevels]);
 
   const finishGame = () => {
     if (finishedRef.current) return;
@@ -311,6 +333,7 @@ export default function UniqueBeginningsGame({
 
   const activeFilterSummary = useMemo(() => {
     const parts = [];
+    if (reviewOnly) parts.push('Need to Review');
     if (selectedChapters.length === 0) parts.push('All Chapters');
     else if (selectedChapters.length === 1) parts.push(`Ch. ${selectedChapters[0]}`);
     else parts.push(`Ch. ${selectedChapters.join(', ')}`);
@@ -318,7 +341,7 @@ export default function UniqueBeginningsGame({
     if (selectedLevels.length === 0) parts.push('All Levels');
     else parts.push(selectedLevels.map((l) => `L${l}`).join(' + '));
     return parts.join(' • ');
-  }, [selectedChapters, selectedLevels]);
+  }, [reviewOnly, selectedChapters, selectedLevels]);
 
   // Empty data fallback
   if (enrichedItems.length === 0) {
@@ -351,6 +374,32 @@ export default function UniqueBeginningsGame({
             <div className="px-3 py-1.5 rounded-xl bg-amber-500/15 border border-amber-500/35 text-amber-300 text-xs font-extrabold shrink-0 self-start sm:self-center">
               Pool: {filteredPool.length} verse{filteredPool.length === 1 ? '' : 's'}
             </div>
+          </div>
+
+          {/* Pool Source Toggle: Full Division vs Need to Review */}
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              onClick={() => setReviewOnly(false)}
+              className={`py-2.5 px-3 rounded-xl border text-xs font-bold transition ${
+                !reviewOnly
+                  ? 'bg-indigo-600/25 border-indigo-400 text-white'
+                  : 'bg-[#0b0f19] border-slate-800 text-slate-400 hover:text-white'
+              }`}
+            >
+              Full Division ({enrichedItems.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setReviewOnly(true)}
+              className={`py-2.5 px-3 rounded-xl border text-xs font-bold transition ${
+                reviewOnly
+                  ? 'bg-sky-600/25 border-sky-400 text-white'
+                  : 'bg-[#0b0f19] border-slate-800 text-slate-400 hover:text-white'
+              }`}
+            >
+              Need to Review ({reviewCountInDivision})
+            </button>
           </div>
 
           {/* Multi-Level Selector */}
@@ -430,7 +479,7 @@ export default function UniqueBeginningsGame({
                     : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-white'
                 }`}
               >
-                All ({enrichedItems.length}v)
+                All ({baseItems.length}v)
               </button>
               {chaptersMeta.list.map(({ chapter, count }) => {
                 const active = selectedChapters.includes(chapter);
@@ -481,6 +530,7 @@ export default function UniqueBeginningsGame({
               <button
                 type="button"
                 onClick={() => {
+                  setReviewOnly(false);
                   setSelectedChapters([]);
                   setSelectedLevels([]);
                 }}

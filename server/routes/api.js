@@ -4118,7 +4118,8 @@ function createApiRouter(io, getNetworkInfo, port) {
         COALESCE(p.mastery_level, 1) AS mastery_level,
         COALESCE(p.correct_streak, 0) AS correct_streak,
         COALESCE(p.total_correct, 0) AS total_correct,
-        COALESCE(p.total_errors, 0) AS total_errors
+        COALESCE(p.total_errors, 0) AS total_errors,
+        p.last_quizzed_at
       FROM verses v
       LEFT JOIN quizzer_progress p ON p.verse_id = v.id AND p.quizzer_id = ?
       ORDER BY v.book ASC, v.chapter ASC, v.verse ASC
@@ -4489,10 +4490,10 @@ function createApiRouter(io, getNetworkInfo, port) {
       }
       if (!finalTitle) {
         const parts = [];
+        if (cleanScope.scope === 'review') parts.push('Need to Review');
         if (cleanScope.chapters.length === 1) parts.push(`Ch. ${cleanScope.chapters[0]}`);
         else if (cleanScope.chapters.length > 1) parts.push(`Ch. ${cleanScope.chapters.join(', ')}`);
         if (cleanScope.levels.length > 0) parts.push(cleanScope.levels.map((l) => `L${l}`).join('/'));
-        if (parts.length === 0 && cleanScope.scope === 'review') parts.push('Need to Review');
         const label = GAME_TYPE_LABELS[cleanGameType] || cleanGameType;
         finalTitle = parts.length > 0 ? `Play ${label} (${parts.join(' • ')})` : `Play ${label}`;
       }

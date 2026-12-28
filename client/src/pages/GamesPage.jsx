@@ -176,6 +176,10 @@ export default function GamesPage() {
   }, [progressRows]);
 
   const needToReviewVerses = useMemo(() => getNeedToReviewVerses(progressRows), [progressRows]);
+  const needToReviewVerseIds = useMemo(
+    () => needToReviewVerses.map((p) => Number(p.verse_id)),
+    [needToReviewVerses]
+  );
   const studiedVerses = useMemo(() => getStudiedVerses(progressRows), [progressRows]);
 
   const chapters = useMemo(
@@ -409,6 +413,8 @@ export default function GamesPage() {
             allVerses={verses}
             uniqueBeginnings={uniqueBeginnings}
             progressRows={progressRows}
+            needToReviewVerseIds={needToReviewVerseIds}
+            initialReviewOnly={scope === 'review'}
             divisionScope={divisionScope}
             initialChapters={selectedChapters}
             initialLevels={selectedLevels}
