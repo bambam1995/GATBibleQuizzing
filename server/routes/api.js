@@ -81,6 +81,32 @@ function createApiRouter(io, getNetworkInfo, port) {
     } catch (_) {}
   }
 
+  function formatClimbStopTitle(stopKey, verseRefMap = null) {
+    const key = String(stopKey || '').trim();
+    const lookupRef = (id) => {
+      const num = Number(id);
+      if (!Number.isInteger(num) || num <= 0) return null;
+      if (verseRefMap) return verseRefMap.get(num) || null;
+      const v = db.prepare('SELECT book, chapter, verse FROM verses WHERE id = ?').get(num);
+      return v ? `${v.book} ${v.chapter}:${v.verse}` : null;
+    };
+
+    const singleMatch = /^v-(\d+)$/i.exec(key);
+    if (singleMatch) {
+      const ref = lookupRef(singleMatch[1]);
+      return ref ? `Verse Climb — ${ref}` : 'Verse Climb Stop';
+    }
+
+    const bossMatch = /^boss-(\d+)-(\d+)$/i.exec(key);
+    if (bossMatch) {
+      const startRef = lookupRef(bossMatch[1]);
+      const endRef = lookupRef(bossMatch[2]);
+      return startRef && endRef ? `Verse Climb Boss — ${startRef} to ${endRef}` : 'Verse Climb Boss';
+    }
+
+    return key ? `Verse Climb — ${key}` : 'Verse Climb Stop';
+  }
+
   // =========================================================================
   // AUTH, TEAM & MULTI-KID HYDRATION HELPERS
   // =========================================================================
@@ -1969,7 +1995,7 @@ function createApiRouter(io, getNetworkInfo, port) {
           targetQuizzerId,
           req.user,
           'game',
-          `Verse Climb Stop (${stop_key})`,
+          formatClimbStopTitle(stop_key),
           `${clampedStars}★ • ${Number(score) || 0} pts`,
           { stop_key: String(stop_key), stars: clampedStars, score: Number(score) || 0 }
         );
@@ -4761,6 +4787,11 @@ function createApiRouter(io, getNetworkInfo, port) {
     const cutoffClause = (col) => (parsedDays ? `AND datetime(${col}) >= datetime('now', '-${parsedDays} days')` : '');
 
     // 1. Direct activity_log entries
+    const verseRefMap = new Map(
+      db.prepare('SELECT id, book, chapter, verse FROM verses').all()
+        .map((v) => [Number(v.id), `${v.book} ${v.chapter}:${v.verse}`])
+    );
+
     const activityRows = db.prepare(`
       SELECT * FROM activity_log
       WHERE team_id = ? AND quizzer_id IN (${inPlaceholders}) ${cutoffClause('created_at')}
@@ -4783,6 +4814,10 @@ function createApiRouter(io, getNetworkInfo, port) {
       if (meta.session_id) loggedSessionIds.add(Number(meta.session_id));
 
       const qObj = qMap.get(row.quizzer_id);
+      const displayTitle =
+        meta.stop_key && /\((v-\d+|boss-\d+-\d+)\)/i.test(String(row.title || ''))
+          ? formatClimbStopTitle(meta.stop_key, verseRefMap)
+          : row.title;
       timeline.push({
         id: `act-${row.id}`,
         quizzer_id: row.quizzer_id,
@@ -4791,7 +4826,7 @@ function createApiRouter(io, getNetworkInfo, port) {
         actor_name: row.actor_name || qObj?.name || '',
         actor_role: row.actor_role || '',
         category: row.category,
-        title: row.title,
+        title: displayTitle,
         details: row.details || '',
         meta,
         created_at: row.created_at
@@ -4841,7 +4876,7 @@ function createApiRouter(io, getNetworkInfo, port) {
         actor_name: qObj?.name || '',
         actor_role: 'quizzer',
         category: 'game',
-        title: `Verse Climb Stop (${c.stop_key})`,
+        title: formatClimbStopTitle(c.stop_key, verseRefMap),
         details: `${c.stars}★ • ${c.best_score} pts`,
         meta: { stop_key: c.stop_key, stars: c.stars, score: c.best_score },
         created_at: c.updated_at
