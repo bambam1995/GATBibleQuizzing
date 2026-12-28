@@ -643,6 +643,22 @@ function initSchema() {
       FOREIGN KEY (quizzer_id) REFERENCES users(id) ON DELETE CASCADE
     );
     CREATE INDEX IF NOT EXISTS idx_daily_study_tasks_quizzer_date ON daily_study_tasks(quizzer_id, assigned_date);
+
+    CREATE TABLE IF NOT EXISTS activity_log (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      team_id INTEGER NOT NULL DEFAULT 1,
+      quizzer_id INTEGER NOT NULL,
+      actor_id INTEGER,
+      actor_name TEXT NOT NULL DEFAULT '',
+      actor_role TEXT NOT NULL DEFAULT '',
+      category TEXT NOT NULL CHECK(category IN ('game', 'quoting', 'study', 'level', 'assignment')),
+      title TEXT NOT NULL,
+      details TEXT DEFAULT '',
+      meta_json TEXT NOT NULL DEFAULT '{}',
+      created_at TEXT DEFAULT (datetime('now')),
+      FOREIGN KEY (quizzer_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS idx_activity_log_team_quizzer ON activity_log(team_id, quizzer_id, created_at);
   `);
   if (!IS_CLOUD_SYNC) {
     try {

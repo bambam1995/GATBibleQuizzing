@@ -30,7 +30,8 @@ import {
   ChevronRight,
   UserPlus,
   ClipboardList,
-  Layers
+  Layers,
+  History
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { apiFetch, downloadWithAuth, formatRelativeTime, urlBase64ToUint8Array, MEMORIZATION_METHODS } from '../utils/api';
@@ -40,7 +41,8 @@ const NAV_GROUPS = [
     title: 'Overview',
     items: [
       { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
-      { id: 'progress', label: 'Progress', icon: TrendingUp }
+      { id: 'progress', label: 'Progress', icon: TrendingUp },
+      { id: 'history', label: 'History', icon: History, roles: ['parent', 'coach'] }
     ]
   },
   {
@@ -658,7 +660,7 @@ export default function Layout({ children }) {
             Sword Drills • <span className="text-slate-400 font-semibold">{currentUser.team?.name || 'UPCI Bible Quizzing'}</span>
           </div>
           <div className="flex items-center gap-4">
-            {['dashboard', 'study', 'questionsets', 'channels', 'schedule', 'rules']
+            {['dashboard', 'history', 'study', 'questionsets', 'channels', 'schedule', 'rules']
               .filter((id) => visibleNav.some((n) => n.id === id))
               .map((id) => {
                 const item = visibleNav.find((n) => n.id === id);

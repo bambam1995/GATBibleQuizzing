@@ -61,6 +61,26 @@ const CONTEXT_STOP_WORDS = new Set([
 function createApiRouter(io, getNetworkInfo, port) {
   const router = express.Router();
 
+  function logActivity(teamId, quizzerId, actorUser, category, title, details = '', meta = {}) {
+    try {
+      if (!quizzerId || !title) return;
+      db.prepare(`
+        INSERT INTO activity_log (team_id, quizzer_id, actor_id, actor_name, actor_role, category, title, details, meta_json)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        teamId || actorUser?.team_id || 1,
+        Number(quizzerId),
+        actorUser?.id || null,
+        String(actorUser?.name || ''),
+        String(actorUser?.role || ''),
+        category,
+        String(title),
+        String(details || ''),
+        JSON.stringify(meta || {})
+      );
+    } catch (_) {}
+  }
+
   // =========================================================================
   // AUTH, TEAM & MULTI-KID HYDRATION HELPERS
   // =========================================================================
@@ -1705,6 +1725,28 @@ function createApiRouter(io, getNetworkInfo, port) {
       autoCompleteTodayAssignment(targetQuizzerId, verse_id, req.user.team_id);
     }
 
+    if (prevLevel !== newLevel && mastery_level !== undefined && mastery_level !== null && mastery_level !== '') {
+      logActivity(
+        req.user.team_id,
+        targetQuizzerId,
+        req.user,
+        'level',
+        `Leveled ${verseRef}: L${prevLevel} → L${newLevel}`,
+        'Updated mastery level manually',
+        { verse_id: Number(verse_id), reference: verseRef, prev_level: prevLevel, new_level: newLevel }
+      );
+    } else {
+      logActivity(
+        req.user.team_id,
+        targetQuizzerId,
+        req.user,
+        'study',
+        `Reviewed ${verseRef}`,
+        self_grade ? `Self-check: ${self_grade.replace('_', ' ')} • Level stays L${newLevel}` : `Stays at L${newLevel}`,
+        { verse_id: Number(verse_id), reference: verseRef, mastery_level: newLevel, self_grade: self_grade || null }
+      );
+    }
+
     await syncCloudDb();
     io.to(`team:${req.user.team_id}`).emit('progress:updated', { quizzer_id: targetQuizzerId, verse_id, prevLevel, newLevel, verseRef });
     res.json({ ok: true, prevLevel, newLevel, correct_streak: streak, verseRef });
@@ -1862,6 +1904,25 @@ function createApiRouter(io, getNetworkInfo, port) {
 
       creditReviewedVerses(targetQuizzerId, reviewed_verse_ids, req.user.team_id);
 
+      if (targetQuizzerId) {
+        logActivity(
+          req.user.team_id,
+          targetQuizzerId,
+          req.user,
+          'game',
+          `Played ${GAME_TYPE_LABELS[game_type] || game_type}`,
+          `${Number(score) || 0} pts • ${Number(accuracy_pct) || 100}% accuracy • ${Number(verses_completed) || 0} verses`,
+          {
+            source_ref: `game_score:${Number(insertedId)}`,
+            game_type,
+            score: Number(score) || 0,
+            accuracy_pct: Number(accuracy_pct) || 100,
+            verses_completed: Number(verses_completed) || 0,
+            max_streak: Number(max_streak) || 0
+          }
+        );
+      }
+
       if (assigned_task_id && targetQuizzerId) {
         const info = db.prepare(`
           UPDATE daily_study_tasks
@@ -1901,6 +1962,18 @@ function createApiRouter(io, getNetworkInfo, port) {
       `).run(scoreUserId, String(stop_key), clampedStars, Number(score) || 0);
 
       creditReviewedVerses(targetQuizzerId, reviewed_verse_ids, req.user.team_id);
+
+      if (targetQuizzerId) {
+        logActivity(
+          req.user.team_id,
+          targetQuizzerId,
+          req.user,
+          'game',
+          `Verse Climb Stop (${stop_key})`,
+          `${clampedStars}★ • ${Number(score) || 0} pts`,
+          { stop_key: String(stop_key), stars: clampedStars, score: Number(score) || 0 }
+        );
+      }
 
       if (assigned_task_id && targetQuizzerId && clampedStars > 0) {
         const info = db.prepare(`
@@ -3601,6 +3674,35 @@ function createApiRouter(io, getNetworkInfo, port) {
     });
     tx();
 
+    const batchCount = Array.isArray(batch_ops) ? batch_ops.length : 0;
+    const statusTransition = nextStatus !== prevStatus && (nextStatus === 'completed' || nextStatus === 'paused');
+    if (batchCount > 0 || statusTransition || (targetVerseId && (explicitLevel || grade_value))) {
+      let qTitle = `Quoting session (${existing.material_scope})`;
+      let qDetails = '';
+      if (nextStatus === 'completed' && prevStatus !== 'completed') {
+        qTitle = `Completed quoting session: ${existing.material_scope}`;
+        qDetails = batchCount > 0 ? `${batchCount} verse(s) synced on finish` : `Finished at verse ${nextIndex + 1}`;
+      } else if (nextStatus === 'paused' && prevStatus !== 'paused') {
+        qTitle = `Paused quoting session: ${existing.material_scope}`;
+        qDetails = batchCount > 0 ? `${batchCount} verse(s) synced on pause` : `Paused at verse ${nextIndex + 1}`;
+      } else if (batchCount > 0) {
+        qDetails = `${batchCount} verse(s) recorded`;
+      } else if (explicitLevel) {
+        qDetails = `Set level to L${explicitLevel}`;
+      } else if (grade_value) {
+        qDetails = `Marked ${grade_value.replace('_', ' ')}`;
+      }
+      logActivity(
+        req.user.team_id,
+        existing.quizzer_id,
+        req.user,
+        'quoting',
+        qTitle,
+        qDetails,
+        { session_id: sessionId, material_scope: existing.material_scope, status: nextStatus, batch_count: batchCount }
+      );
+    }
+
     if (progressEvent) {
       io.to(`team:${req.user.team_id}`).emit('progress:updated', progressEvent);
       if (batchCompletedVerseIds.length > 0) {
@@ -4413,6 +4515,17 @@ function createApiRouter(io, getNetworkInfo, port) {
         `).run(item.quizzer_id, item.verse_id, appliedLevel);
       }
       io.to(`team:${req.user.team_id}`).emit('progress:updated', { quizzer_id: item.quizzer_id, verse_id: item.verse_id, newLevel: appliedLevel });
+      const vRow = db.prepare('SELECT book, chapter, verse FROM verses WHERE id = ?').get(item.verse_id);
+      const vRef = vRow ? `${vRow.book} ${vRow.chapter}:${vRow.verse}` : `Verse #${item.verse_id}`;
+      logActivity(
+        req.user.team_id,
+        item.quizzer_id,
+        req.user,
+        'assignment',
+        `Completed daily verse ${vRef}`,
+        hasExplicitLevel ? `Recorded as L${appliedLevel}` : `Stays at L${appliedLevel}`,
+        { source_ref: `daily_assign:${item.id}`, verse_id: item.verse_id, mastery_level: appliedLevel }
+      );
     }
 
     await syncCloudDb();
@@ -4543,6 +4656,18 @@ function createApiRouter(io, getNetworkInfo, port) {
       WHERE id = ?
     `).run(nextStatus, nextStatus, task.id);
 
+    if (nextStatus === 'completed') {
+      logActivity(
+        req.user.team_id,
+        task.quizzer_id,
+        req.user,
+        'assignment',
+        `Completed ${task.title}`,
+        task.task_type === 'chapter' ? 'Chapter study assignment' : 'Assigned review game',
+        { source_ref: `daily_task:${task.id}`, task_type: task.task_type, chapter: task.chapter, game_type: task.game_type }
+      );
+    }
+
     await syncCloudDb();
     io.to(`team:${req.user.team_id}`).emit('assignments:updated', { quizzer_id: task.quizzer_id });
 
@@ -4566,6 +4691,305 @@ function createApiRouter(io, getNetworkInfo, port) {
     await syncCloudDb();
     io.to(`team:${req.user.team_id}`).emit('assignments:updated', { quizzer_id: task.quizzer_id });
     res.json({ ok: true });
+  });
+
+  // =========================================================================
+  // PARENT & COACH ACTIVITY / REVIEW HISTORY
+  // =========================================================================
+  router.get('/history', requireRole('parent', 'coach'), (req, res) => {
+    const requestedQuizzerId = req.query.quizzerId ? Number(req.query.quizzerId) : null;
+    const requestedDivision = req.query.division ? String(req.query.division).trim() : '';
+    const daysParam = String(req.query.days || '30').trim().toLowerCase();
+    const categoryParam = String(req.query.category || 'all').trim().toLowerCase();
+
+    let accessibleQuizzers = [];
+    if (req.user.role === 'coach') {
+      accessibleQuizzers = db.prepare(
+        "SELECT id, name, division, avatar_color FROM users WHERE team_id = ? AND role = 'quizzer' ORDER BY name ASC"
+      ).all(req.user.team_id);
+    } else {
+      accessibleQuizzers = db.prepare(`
+        SELECT q.id, q.name, q.division, q.avatar_color
+        FROM parent_quizzer_links l
+        JOIN users q ON q.id = l.quizzer_id
+        WHERE l.parent_id = ? AND q.team_id = ? AND q.role = 'quizzer'
+        ORDER BY q.name ASC
+      `).all(req.user.id, req.user.team_id);
+      if (accessibleQuizzers.length === 0 && req.user.linked_quizzer_id) {
+        const leg = db.prepare(
+          "SELECT id, name, division, avatar_color FROM users WHERE id = ? AND team_id = ? AND role = 'quizzer'"
+        ).get(req.user.linked_quizzer_id, req.user.team_id);
+        if (leg) accessibleQuizzers = [leg];
+      }
+    }
+
+    if (requestedQuizzerId) {
+      const allowed = accessibleQuizzers.some((q) => q.id === requestedQuizzerId);
+      if (!allowed) {
+        return res.status(403).json({ error: 'You do not have access to this quizzer\'s history.' });
+      }
+    }
+
+    let targetQuizzers = accessibleQuizzers;
+    if (requestedQuizzerId) {
+      targetQuizzers = targetQuizzers.filter((q) => q.id === requestedQuizzerId);
+    } else if (req.user.role === 'coach' && requestedDivision && requestedDivision !== 'All') {
+      targetQuizzers = targetQuizzers.filter((q) => q.division === requestedDivision);
+    }
+
+    if (targetQuizzers.length === 0) {
+      return res.json({
+        quizzers: accessibleQuizzers,
+        summary: {
+          versesReviewedCount: 0,
+          reviewedTodayCount: 0,
+          gamesPlayedCount: 0,
+          climbStopsCount: 0,
+          quotingSessionsCount: 0,
+          assignmentsCompletedCount: 0
+        },
+        timeline: [],
+        reviewedVerses: []
+      });
+    }
+
+    const qIds = targetQuizzers.map((q) => q.id);
+    const qMap = new Map(targetQuizzers.map((q) => [q.id, q]));
+    const inPlaceholders = qIds.map(() => '?').join(',');
+
+    const parsedDays = daysParam === 'all' ? null : Math.max(1, Number(daysParam) || 30);
+    const cutoffClause = (col) => (parsedDays ? `AND datetime(${col}) >= datetime('now', '-${parsedDays} days')` : '');
+
+    // 1. Direct activity_log entries
+    const activityRows = db.prepare(`
+      SELECT * FROM activity_log
+      WHERE team_id = ? AND quizzer_id IN (${inPlaceholders}) ${cutoffClause('created_at')}
+      ORDER BY datetime(created_at) DESC, id DESC
+      LIMIT 250
+    `).all(req.user.team_id, ...qIds);
+
+    const seenRefs = new Set();
+    const loggedClimbStops = new Set();
+    const loggedSessionIds = new Set();
+    const timeline = [];
+
+    for (const row of activityRows) {
+      let meta = {};
+      try {
+        meta = JSON.parse(row.meta_json || '{}') || {};
+      } catch (_) {}
+      if (meta.source_ref) seenRefs.add(String(meta.source_ref));
+      if (meta.stop_key) loggedClimbStops.add(`${row.quizzer_id}:${meta.stop_key}`);
+      if (meta.session_id) loggedSessionIds.add(Number(meta.session_id));
+
+      const qObj = qMap.get(row.quizzer_id);
+      timeline.push({
+        id: `act-${row.id}`,
+        quizzer_id: row.quizzer_id,
+        quizzer_name: qObj?.name || 'Quizzer',
+        quizzer_division: qObj?.division || '',
+        actor_name: row.actor_name || qObj?.name || '',
+        actor_role: row.actor_role || '',
+        category: row.category,
+        title: row.title,
+        details: row.details || '',
+        meta,
+        created_at: row.created_at
+      });
+    }
+
+    // 2. Backfill older historical rows not yet in activity_log
+    const gameRows = db.prepare(`
+      SELECT * FROM game_scores
+      WHERE user_id IN (${inPlaceholders}) ${cutoffClause('played_at')}
+      ORDER BY datetime(played_at) DESC, id DESC
+      LIMIT 150
+    `).all(...qIds);
+    for (const g of gameRows) {
+      const refKey = `game_score:${g.id}`;
+      if (seenRefs.has(refKey)) continue;
+      const qObj = qMap.get(g.user_id);
+      timeline.push({
+        id: `gs-${g.id}`,
+        quizzer_id: g.user_id,
+        quizzer_name: qObj?.name || 'Quizzer',
+        quizzer_division: qObj?.division || '',
+        actor_name: qObj?.name || '',
+        actor_role: 'quizzer',
+        category: 'game',
+        title: `Played ${GAME_TYPE_LABELS[g.game_type] || g.game_type}`,
+        details: `${g.score} pts • ${g.accuracy_pct}% accuracy • ${g.verses_completed} verses`,
+        meta: { game_type: g.game_type, score: g.score, accuracy_pct: g.accuracy_pct, verses_completed: g.verses_completed },
+        created_at: g.played_at
+      });
+    }
+
+    const climbRows = db.prepare(`
+      SELECT * FROM verse_climb_progress
+      WHERE user_id IN (${inPlaceholders}) AND stars > 0 ${cutoffClause('updated_at')}
+      ORDER BY datetime(updated_at) DESC
+      LIMIT 100
+    `).all(...qIds);
+    for (const c of climbRows) {
+      if (loggedClimbStops.has(`${c.user_id}:${c.stop_key}`)) continue;
+      const qObj = qMap.get(c.user_id);
+      timeline.push({
+        id: `vc-${c.user_id}-${c.stop_key}`,
+        quizzer_id: c.user_id,
+        quizzer_name: qObj?.name || 'Quizzer',
+        quizzer_division: qObj?.division || '',
+        actor_name: qObj?.name || '',
+        actor_role: 'quizzer',
+        category: 'game',
+        title: `Verse Climb Stop (${c.stop_key})`,
+        details: `${c.stars}★ • ${c.best_score} pts`,
+        meta: { stop_key: c.stop_key, stars: c.stars, score: c.best_score },
+        created_at: c.updated_at
+      });
+    }
+
+    const sessionRows = db.prepare(`
+      SELECT id, quizzer_id, material_scope, current_index, verse_queue_json, mode, status, updated_at, updated_by_name
+      FROM quoting_sessions
+      WHERE team_id = ? AND quizzer_id IN (${inPlaceholders}) ${cutoffClause('updated_at')}
+      ORDER BY datetime(updated_at) DESC, id DESC
+      LIMIT 100
+    `).all(req.user.team_id, ...qIds);
+    for (const s of sessionRows) {
+      if (loggedSessionIds.has(Number(s.id))) continue;
+      let totalInQueue = 0;
+      try {
+        const arr = JSON.parse(s.verse_queue_json || '[]');
+        totalInQueue = Array.isArray(arr) ? arr.length : 0;
+      } catch (_) {}
+      const qObj = qMap.get(s.quizzer_id);
+      const statusLabel = s.status === 'completed' ? 'Completed' : s.status === 'paused' ? 'Paused' : 'Updated';
+      timeline.push({
+        id: `qs-${s.id}`,
+        quizzer_id: s.quizzer_id,
+        quizzer_name: qObj?.name || 'Quizzer',
+        quizzer_division: qObj?.division || '',
+        actor_name: s.updated_by_name || '',
+        actor_role: '',
+        category: 'quoting',
+        title: `${statusLabel} quoting session: ${s.material_scope}`,
+        details: totalInQueue ? `Verse ${Math.min(s.current_index + 1, totalInQueue)} of ${totalInQueue}` : '',
+        meta: { session_id: s.id, status: s.status, mode: s.mode },
+        created_at: s.updated_at
+      });
+    }
+
+    const doneAssignRows = db.prepare(`
+      SELECT a.id, a.quizzer_id, a.verse_id, a.completed_at, v.book, v.chapter, v.verse, COALESCE(p.mastery_level, 1) AS mastery_level
+      FROM daily_assignments a
+      JOIN verses v ON v.id = a.verse_id
+      LEFT JOIN quizzer_progress p ON p.quizzer_id = a.quizzer_id AND p.verse_id = a.verse_id
+      WHERE a.team_id = ? AND a.quizzer_id IN (${inPlaceholders}) AND a.status = 'completed' AND a.completed_at IS NOT NULL
+        ${cutoffClause('a.completed_at')}
+      ORDER BY datetime(a.completed_at) DESC
+      LIMIT 100
+    `).all(req.user.team_id, ...qIds);
+    for (const a of doneAssignRows) {
+      const refKey = `daily_assign:${a.id}`;
+      if (seenRefs.has(refKey)) continue;
+      const qObj = qMap.get(a.quizzer_id);
+      timeline.push({
+        id: `da-${a.id}`,
+        quizzer_id: a.quizzer_id,
+        quizzer_name: qObj?.name || 'Quizzer',
+        quizzer_division: qObj?.division || '',
+        actor_name: '',
+        actor_role: '',
+        category: 'assignment',
+        title: `Completed daily verse ${a.book} ${a.chapter}:${a.verse}`,
+        details: `Currently L${a.mastery_level}`,
+        meta: { verse_id: a.verse_id, mastery_level: a.mastery_level },
+        created_at: a.completed_at
+      });
+    }
+
+    const doneTaskRows = db.prepare(`
+      SELECT id, quizzer_id, task_type, title, chapter, game_type, completed_at
+      FROM daily_study_tasks
+      WHERE team_id = ? AND quizzer_id IN (${inPlaceholders}) AND status = 'completed' AND completed_at IS NOT NULL
+        ${cutoffClause('completed_at')}
+      ORDER BY datetime(completed_at) DESC
+      LIMIT 100
+    `).all(req.user.team_id, ...qIds);
+    for (const t of doneTaskRows) {
+      const refKey = `daily_task:${t.id}`;
+      if (seenRefs.has(refKey)) continue;
+      const qObj = qMap.get(t.quizzer_id);
+      timeline.push({
+        id: `dt-${t.id}`,
+        quizzer_id: t.quizzer_id,
+        quizzer_name: qObj?.name || 'Quizzer',
+        quizzer_division: qObj?.division || '',
+        actor_name: '',
+        actor_role: '',
+        category: 'assignment',
+        title: `Completed ${t.title}`,
+        details: t.task_type === 'chapter' ? 'Chapter study assignment' : 'Assigned review game',
+        meta: { task_type: t.task_type, chapter: t.chapter, game_type: t.game_type },
+        created_at: t.completed_at
+      });
+    }
+
+    // Sort merged timeline newest-first
+    const toMs = (s) => {
+      if (!s) return 0;
+      const str = String(s).includes('T') ? String(s) : `${String(s).replace(' ', 'T')}Z`;
+      const ms = new Date(str).getTime();
+      return Number.isNaN(ms) ? 0 : ms;
+    };
+    timeline.sort((a, b) => toMs(b.created_at) - toMs(a.created_at));
+
+    // 3. Reviewed verses list
+    const reviewedVerses = db.prepare(`
+      SELECT
+        p.quizzer_id, u.name AS quizzer_name, u.division AS quizzer_division,
+        p.verse_id, v.book, v.chapter, v.verse, v.text,
+        p.mastery_level, p.correct_streak, p.total_correct, p.total_errors, p.last_quizzed_at
+      FROM quizzer_progress p
+      JOIN verses v ON v.id = p.verse_id
+      JOIN users u ON u.id = p.quizzer_id
+      WHERE p.quizzer_id IN (${inPlaceholders}) AND p.last_quizzed_at IS NOT NULL
+        ${cutoffClause('p.last_quizzed_at')}
+      ORDER BY datetime(p.last_quizzed_at) DESC
+      LIMIT 250
+    `).all(...qIds).map((r) => ({
+      ...r,
+      reference: `${r.book} ${r.chapter}:${r.verse}`
+    }));
+
+    const reviewedTodayCount = db.prepare(`
+      SELECT COUNT(*) AS c FROM quizzer_progress
+      WHERE quizzer_id IN (${inPlaceholders}) AND date(last_quizzed_at) = date('now')
+    `).get(...qIds).c;
+
+    const gamesPlayedCount = gameRows.length;
+    const climbStopsCount = climbRows.length;
+    const quotingSessionsCount = sessionRows.length;
+    const assignmentsCompletedCount = doneAssignRows.length + doneTaskRows.length;
+
+    const filteredTimeline =
+      categoryParam && categoryParam !== 'all'
+        ? timeline.filter((item) => item.category === categoryParam)
+        : timeline;
+
+    res.json({
+      quizzers: accessibleQuizzers,
+      summary: {
+        versesReviewedCount: reviewedVerses.length,
+        reviewedTodayCount,
+        gamesPlayedCount,
+        climbStopsCount,
+        quotingSessionsCount,
+        assignmentsCompletedCount
+      },
+      timeline: filteredTimeline.slice(0, 200),
+      reviewedVerses
+    });
   });
 
   // =========================================================================
