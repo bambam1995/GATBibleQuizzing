@@ -130,6 +130,10 @@ export default function QuotingSessionPage() {
   const {
     users,
     currentUser,
+    isCoachPreview,
+    previewQuizzer,
+    isParentChildMode,
+    activeChildAccount,
     socket,
     activeSessions,
     refreshSessions,
@@ -148,11 +152,16 @@ export default function QuotingSessionPage() {
     addToast
   } = useApp();
 
+  const delegatedQuizzer =
+    (isCoachPreview && previewQuizzer) || (isParentChildMode && activeChildAccount) || null;
+
   const quizzers = useMemo(() => {
-    if (currentUser.role === 'quizzer') return [currentUser];
+    if (currentUser.role === 'quizzer') {
+      return delegatedQuizzer ? [delegatedQuizzer] : [currentUser];
+    }
     if (currentUser.role === 'parent') return linkedQuizzers;
     return users.filter((u) => u.role === 'quizzer');
-  }, [currentUser, linkedQuizzers, users]);
+  }, [currentUser, delegatedQuizzer, linkedQuizzers, users]);
 
   const [session, setSession] = useState(null);
   const [syncing, setSyncing] = useState(false);
@@ -212,7 +221,9 @@ export default function QuotingSessionPage() {
 
   // Setup state
   const [selectedQuizzerId, setSelectedQuizzerId] = useState(() => {
-    if (currentUser.role === 'quizzer') return currentUser.id;
+    if (currentUser.role === 'quizzer') {
+      return delegatedQuizzer ? delegatedQuizzer.id : currentUser.id;
+    }
     return defaultQuizzerId || '';
   });
   const [progressVerses, setProgressVerses] = useState([]);
@@ -249,13 +260,13 @@ export default function QuotingSessionPage() {
 
   useEffect(() => {
     if (currentUser.role === 'quizzer') {
-      setSelectedQuizzerId(currentUser.id);
+      setSelectedQuizzerId(delegatedQuizzer ? delegatedQuizzer.id : currentUser.id);
     } else if (defaultQuizzerId && !quizzers.some((q) => q.id === Number(selectedQuizzerId))) {
       setSelectedQuizzerId(defaultQuizzerId);
     } else if (!selectedQuizzerId && quizzers[0]?.id) {
       setSelectedQuizzerId(quizzers[0].id);
     }
-  }, [currentUser, defaultQuizzerId, quizzers, selectedQuizzerId]);
+  }, [currentUser, delegatedQuizzer, defaultQuizzerId, quizzers, selectedQuizzerId]);
 
   useEffect(() => {
     apiFetch('/api/tournaments')

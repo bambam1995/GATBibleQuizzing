@@ -19,8 +19,11 @@ function generateSessionToken() {
 
 function sanitizeUser(row) {
   if (!row) return null;
-  const { password_hash, password_salt, ...safe } = row;
-  return safe;
+  const { password_hash, password_salt, parent_pin_hash, parent_pin_salt, ...safe } = row;
+  return {
+    ...safe,
+    has_parent_pin: Boolean(parent_pin_hash && parent_pin_salt)
+  };
 }
 
 module.exports = {

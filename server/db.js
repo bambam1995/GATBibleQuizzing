@@ -287,6 +287,8 @@ function initSchema() {
       username TEXT UNIQUE,
       password_hash TEXT,
       password_salt TEXT,
+      parent_pin_hash TEXT,
+      parent_pin_salt TEXT,
       role TEXT NOT NULL CHECK(role IN ('quizzer', 'parent', 'coach')),
       linked_quizzer_id INTEGER,
       division TEXT DEFAULT 'Intermediate',
@@ -1047,6 +1049,12 @@ function migrateExistingUsers() {
   }
   if (!cols.includes('default_mem_method')) {
     db.exec("ALTER TABLE users ADD COLUMN default_mem_method TEXT NOT NULL DEFAULT 'phrase-chain'");
+  }
+  if (!cols.includes('parent_pin_hash')) {
+    db.exec('ALTER TABLE users ADD COLUMN parent_pin_hash TEXT');
+  }
+  if (!cols.includes('parent_pin_salt')) {
+    db.exec('ALTER TABLE users ADD COLUMN parent_pin_salt TEXT');
   }
 
   const defaults = {

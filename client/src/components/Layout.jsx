@@ -31,7 +31,10 @@ import {
   UserPlus,
   ClipboardList,
   Layers,
-  History
+  History,
+  Eye,
+  Lock,
+  ShieldCheck
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { apiFetch, downloadWithAuth, formatRelativeTime, urlBase64ToUint8Array, MEMORIZATION_METHODS } from '../utils/api';
@@ -91,6 +94,18 @@ export default function Layout({ children }) {
   const {
     users,
     currentUser,
+    realUser,
+    isRealCoach,
+    coachViewAs,
+    setCoachViewAs,
+    isCoachPreview,
+    previewQuizzer,
+    isRealParent,
+    isParentChildMode,
+    activeChildAccount,
+    enterParentChildMode,
+    exitParentChildMode,
+    selectedQuizzerId,
     logout,
     refreshMe,
     refreshUsers,
@@ -129,6 +144,23 @@ export default function Layout({ children }) {
     division: activeDivisions.includes('Beginner') ? 'Beginner' : (activeDivisions[0] || 'Beginner')
   });
   const [addingQuickChild, setAddingQuickChild] = useState(false);
+
+  // Parent Child-Mode Switcher & PIN Lock State
+  const [selectedSwitchChildId, setSelectedSwitchChildId] = useState('');
+  const [headerChildMenuOpen, setHeaderChildMenuOpen] = useState(false);
+  const [pendingChildSwitch, setPendingChildSwitch] = useState(null);
+  const [pinSetupValue, setPinSetupValue] = useState('');
+  const [pinSetupError, setPinSetupError] = useState('');
+  const [pinSetupBusy, setPinSetupBusy] = useState(false);
+
+  const [showParentUnlockModal, setShowParentUnlockModal] = useState(false);
+  const [unlockMode, setUnlockMode] = useState('pin');
+  const [unlockInput, setUnlockInput] = useState('');
+  const [unlockError, setUnlockError] = useState('');
+  const [unlockBusy, setUnlockBusy] = useState(false);
+
+  const [settingsPinForm, setSettingsPinForm] = useState({ pin: '', currentCredential: '' });
+  const [settingsPinBusy, setSettingsPinBusy] = useState(false);
 
   // Apple iOS / Android Installable PWA State
   const [installPrompt, setInstallPrompt] = useState(null);
@@ -176,6 +208,162 @@ export default function Layout({ children }) {
   const activeNavMeta = visibleNav.find((n) => n.id === activeTab) || visibleNav[0];
   const activeNavGroup = visibleGroups.find((g) => g.items.some((i) => i.id === activeTab));
   const isOverflowTabActive = !mobilePrimaryTabs.some((t) => t.id === activeTab);
+  const teamQuizzers = users.filter((u) => u.role === 'quizzer');
+  const realLinkedChildren = isRealParent ? realUser?.linked_quizzers || [] : [];
+
+  const openParentUnlock = () => {
+    setUnlockMode(realUser?.has_parent_pin ? 'pin' : 'password');
+    setUnlockInput('');
+    setUnlockError('');
+    setShowParentUnlockModal(true);
+    setMobileMenuOpen(false);
+  };
+
+  const requestChildSwitch = (childObj) => {
+    if (!childObj) return;
+    setHeaderChildMenuOpen(false);
+    setMobileMenuOpen(false);
+    if (realUser?.has_parent_pin) {
+      enterParentChildMode(childObj.id);
+      addToast({
+        type: 'info',
+        title: `Switched to ${childObj.name}`,
+        body: 'Enter your Parent PIN or password anytime to return to Parent View.'
+      });
+    } else {
+      setPinSetupValue('');
+      setPinSetupError('');
+      setPendingChildSwitch(childObj);
+    }
+  };
+
+  const handleSavePinAndSwitch = async (e) => {
+    e.preventDefault();
+    if (!pendingChildSwitch) return;
+    const clean = pinSetupValue.trim();
+    if (!/^\d{4,6}$/.test(clean)) {
+      setPinSetupError('Enter a 4 to 6 digit PIN (numbers only).');
+      return;
+    }
+    setPinSetupBusy(true);
+    setPinSetupError('');
+    try {
+      await apiFetch('/api/auth/parent-pin', {
+        method: 'PUT',
+        body: JSON.stringify({ pin: clean })
+      });
+      await refreshMe();
+      const target = pendingChildSwitch;
+      setPendingChildSwitch(null);
+      setPinSetupValue('');
+      enterParentChildMode(target.id);
+      addToast({
+        type: 'success',
+        title: 'Parent PIN Saved • Child Mode Active',
+        body: `Switched to ${target.name}. Use your PIN or password to return.`
+      });
+    } catch (err) {
+      setPinSetupError(err.message);
+    } finally {
+      setPinSetupBusy(false);
+    }
+  };
+
+  const handleSkipPinAndSwitch = () => {
+    if (!pendingChildSwitch) return;
+    const target = pendingChildSwitch;
+    setPendingChildSwitch(null);
+    setPinSetupValue('');
+    setPinSetupError('');
+    enterParentChildMode(target.id);
+    addToast({
+      type: 'info',
+      title: `Switched to ${target.name}`,
+      body: 'Use your Parent account password to return to Parent View.'
+    });
+  };
+
+  const handleUnlockParent = async (e) => {
+    e.preventDefault();
+    if (!unlockInput.trim()) {
+      setUnlockError(unlockMode === 'pin' ? 'Enter your Parent PIN.' : 'Enter your parent password.');
+      return;
+    }
+    setUnlockBusy(true);
+    setUnlockError('');
+    try {
+      await exitParentChildMode(unlockInput);
+      setShowParentUnlockModal(false);
+      setUnlockInput('');
+      addToast({
+        type: 'success',
+        title: 'Back in Parent View',
+        body: 'Welcome back! Child Mode is now unlocked.'
+      });
+    } catch (err) {
+      setUnlockError(err.message || 'Incorrect PIN or password.');
+    } finally {
+      setUnlockBusy(false);
+    }
+  };
+
+  const handleSaveSettingsPin = async (e) => {
+    e.preventDefault();
+    const clean = settingsPinForm.pin.trim();
+    if (!/^\d{4,6}$/.test(clean)) {
+      addToast({ type: 'error', title: 'Invalid PIN', body: 'Parent PIN must be 4 to 6 digits.' });
+      return;
+    }
+    setSettingsPinBusy(true);
+    try {
+      await apiFetch('/api/auth/parent-pin', {
+        method: 'PUT',
+        body: JSON.stringify({
+          pin: clean,
+          currentPin: settingsPinForm.currentCredential,
+          currentPassword: settingsPinForm.currentCredential
+        })
+      });
+      await refreshMe();
+      setSettingsPinForm({ pin: '', currentCredential: '' });
+      addToast({ type: 'success', title: 'Parent PIN Saved', body: 'Your 4–6 digit Child Mode unlock PIN is active.' });
+    } catch (err) {
+      addToast({ type: 'error', title: 'PIN Update Failed', body: err.message });
+    } finally {
+      setSettingsPinBusy(false);
+    }
+  };
+
+  const handleClearSettingsPin = async () => {
+    if (!settingsPinForm.currentCredential.trim()) {
+      addToast({ type: 'error', title: 'Verification Needed', body: 'Enter your current PIN or password first to clear the PIN.' });
+      return;
+    }
+    setSettingsPinBusy(true);
+    try {
+      await apiFetch('/api/auth/parent-pin', {
+        method: 'PUT',
+        body: JSON.stringify({
+          clear: true,
+          currentPin: settingsPinForm.currentCredential,
+          currentPassword: settingsPinForm.currentCredential
+        })
+      });
+      await refreshMe();
+      setSettingsPinForm({ pin: '', currentCredential: '' });
+      addToast({ type: 'info', title: 'Parent PIN Removed', body: 'Child Mode will now require your parent account password.' });
+    } catch (err) {
+      addToast({ type: 'error', title: 'Clear Failed', body: err.message });
+    } finally {
+      setSettingsPinBusy(false);
+    }
+  };
+
+  const COACH_VIEW_OPTIONS = [
+    { key: null, label: 'Coach', activeCls: 'bg-indigo-600 text-white shadow-sm' },
+    { key: 'parent', label: 'Parent', activeCls: 'bg-amber-500 text-slate-950 shadow-sm' },
+    { key: 'quizzer', label: 'Quizzer', activeCls: 'bg-emerald-500 text-slate-950 shadow-sm' }
+  ];
 
   const handleSelectTab = (tabId) => {
     setActiveTab(tabId);
@@ -184,9 +372,14 @@ export default function Layout({ children }) {
   };
 
   const openSettingsModal = () => {
+    if (isParentChildMode) {
+      openParentUnlock();
+      return;
+    }
     setWebhookUrl(currentUser?.notification_webhook_url || '');
     setPwForm({ newUsername: currentUser?.username || '', currentPassword: '', newPassword: '', confirmPassword: '' });
     setLinkedIdsDraft(currentUser?.linked_quizzer_ids || []);
+    setSettingsPinForm({ pin: '', currentCredential: '' });
     setShowSettings(true);
   };
 
@@ -403,6 +596,80 @@ export default function Layout({ children }) {
           </div>
         </div>
 
+        {/* Coach View Switcher (Coach / Parent / Quizzer Preview) */}
+        {isRealCoach && (
+          <div className="px-3 pt-3 pb-1 border-b border-slate-800/80">
+            <div className="flex items-center gap-1.5 px-1 mb-1.5 text-[10px] font-bold uppercase tracking-widest text-slate-400">
+              <Eye className="w-3 h-3 text-indigo-400" /> View Mode
+            </div>
+            <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-[#0b0f19] border border-slate-800">
+              {COACH_VIEW_OPTIONS.map((opt) => {
+                const isActive = coachViewAs === opt.key;
+                return (
+                  <button
+                    key={opt.label}
+                    type="button"
+                    onClick={() => setCoachViewAs(opt.key)}
+                    className={`py-1.5 rounded-lg text-[11px] font-extrabold transition ${
+                      isActive ? opt.activeCls : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {/* Parent-to-Child Account Switcher */}
+        {isRealParent && !isParentChildMode && realLinkedChildren.length > 0 && (
+          <div className="px-3 pt-3 pb-2 border-b border-slate-800/80 space-y-1.5">
+            <div className="flex items-center justify-between px-1 text-[10px] font-bold uppercase tracking-widest text-emerald-400">
+              <span className="inline-flex items-center gap-1.5">
+                <Lock className="w-3 h-3" /> Child View
+              </span>
+              {realUser?.has_parent_pin && (
+                <span className="text-[9px] text-slate-400 normal-case tracking-normal">PIN Locked</span>
+              )}
+            </div>
+            {realLinkedChildren.length === 1 ? (
+              <button
+                type="button"
+                onClick={() => requestChildSwitch(realLinkedChildren[0])}
+                className="w-full px-3 py-2 rounded-xl bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/40 text-xs font-extrabold text-emerald-200 transition flex items-center justify-between gap-2"
+              >
+                <span className="truncate">Switch to {realLinkedChildren[0].name}</span>
+                <ChevronRight className="w-3.5 h-3.5 shrink-0" />
+              </button>
+            ) : (
+              <div className="flex items-center gap-1.5">
+                <select
+                  value={selectedSwitchChildId || realLinkedChildren[0]?.id || ''}
+                  onChange={(e) => setSelectedSwitchChildId(e.target.value)}
+                  className="flex-1 min-w-0 bg-[#0b0f19] border border-slate-700 rounded-lg px-2 py-1.5 text-[11px] font-bold text-white"
+                >
+                  {realLinkedChildren.map((child) => (
+                    <option key={child.id} value={child.id}>
+                      {child.name} ({child.division})
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const targetId = Number(selectedSwitchChildId || realLinkedChildren[0]?.id);
+                    requestChildSwitch(realLinkedChildren.find((c) => c.id === targetId));
+                  }}
+                  className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-[11px] font-extrabold text-white shrink-0"
+                >
+                  Go
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+
         {/* Grouped Navigation Links */}
         <nav className="flex-1 px-3 py-4 space-y-5 overflow-y-auto">
           {visibleGroups.map((group) => (
@@ -464,13 +731,22 @@ export default function Layout({ children }) {
               onClick={openSettingsModal}
               className="flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 text-xs font-semibold text-slate-300 hover:text-white transition"
             >
-              <Settings className="w-3.5 h-3.5" /> Settings
+              {isParentChildMode ? <Lock className="w-3.5 h-3.5 text-emerald-400" /> : <Settings className="w-3.5 h-3.5" />}
+              {isParentChildMode ? 'Parent' : 'Settings'}
             </button>
             <button
-              onClick={logout}
+              onClick={isParentChildMode ? openParentUnlock : logout}
               className="flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-rose-500/15 border border-slate-800 hover:border-rose-500/30 text-xs font-semibold text-slate-300 hover:text-rose-300 transition"
             >
-              <LogOut className="w-3.5 h-3.5" /> Sign Out
+              {isParentChildMode ? (
+                <>
+                  <Lock className="w-3.5 h-3.5" /> Unlock
+                </>
+              ) : (
+                <>
+                  <LogOut className="w-3.5 h-3.5" /> Sign Out
+                </>
+              )}
             </button>
           </div>
         </div>
@@ -504,6 +780,62 @@ export default function Layout({ children }) {
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            {isRealParent && !isParentChildMode && realLinkedChildren.length > 0 && (
+              <div className="md:hidden relative">
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (realLinkedChildren.length === 1) requestChildSwitch(realLinkedChildren[0]);
+                    else setHeaderChildMenuOpen((v) => !v);
+                  }}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-500/20 border border-emerald-500/45 text-emerald-200 text-[11px] font-extrabold"
+                >
+                  <Lock className="w-3 h-3" />
+                  Child
+                </button>
+                {headerChildMenuOpen && realLinkedChildren.length > 1 && (
+                  <>
+                    <div className="fixed inset-0 z-40" onClick={() => setHeaderChildMenuOpen(false)} />
+                    <div className="absolute right-0 mt-2 w-48 rounded-xl bg-[#111827] border border-slate-700 shadow-2xl overflow-hidden z-50 divide-y divide-slate-800">
+                      {realLinkedChildren.map((child) => (
+                        <button
+                          key={child.id}
+                          type="button"
+                          onClick={() => requestChildSwitch(child)}
+                          className="w-full px-3.5 py-2.5 text-left text-xs font-bold text-white hover:bg-emerald-600/20 transition"
+                        >
+                          {child.name}
+                          <span className="block text-[10px] font-normal text-slate-400">{child.division} Division</span>
+                        </button>
+                      ))}
+                    </div>
+                  </>
+                )}
+              </div>
+            )}
+
+            {isRealCoach && (
+              <div className="md:hidden relative">
+                <select
+                  value={coachViewAs || 'coach'}
+                  onChange={(e) => setCoachViewAs(e.target.value === 'coach' ? null : e.target.value)}
+                  aria-label="Switch Coach View Mode"
+                  className={`appearance-none pl-2.5 pr-6 py-1 rounded-full text-[11px] font-extrabold border outline-none ${
+                    coachViewAs === 'parent'
+                      ? 'bg-amber-500/20 text-amber-200 border-amber-500/45'
+                      : coachViewAs === 'quizzer'
+                      ? 'bg-emerald-500/20 text-emerald-200 border-emerald-500/45'
+                      : 'bg-indigo-500/20 text-indigo-200 border-indigo-500/45'
+                  }`}
+                >
+                  <option value="coach" className="bg-slate-900 text-white">Coach</option>
+                  <option value="parent" className="bg-slate-900 text-white">Parent</option>
+                  <option value="quizzer" className="bg-slate-900 text-white">Quizzer</option>
+                </select>
+                <Eye className="w-3 h-3 pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 opacity-80" />
+              </div>
+            )}
+
             <span
               className={`inline-flex items-center gap-1.5 px-2 sm:px-2.5 py-1 rounded-full text-[11px] font-semibold border ${
                 socketConnected
@@ -621,6 +953,82 @@ export default function Layout({ children }) {
             </button>
           </div>
         </header>
+
+        {/* Parent Child-Mode Lock Banner */}
+        {isParentChildMode && activeChildAccount && (
+          <div className="px-3 sm:px-6 py-2.5 border-b bg-emerald-500/15 border-emerald-500/35 text-emerald-100 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex flex-wrap items-center gap-2 min-w-0">
+              <span className="inline-flex items-center gap-1.5 font-extrabold">
+                <ShieldCheck className="w-4 h-4 text-emerald-300 shrink-0" />
+                Child Mode • {activeChildAccount.name} ({activeChildAccount.division})
+              </span>
+              <span className="hidden sm:inline text-[11px] opacity-80">
+                Parent controls are locked until unlocked.
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={openParentUnlock}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900/90 hover:bg-slate-800 border border-emerald-400/50 text-[11px] font-extrabold text-emerald-200 transition shrink-0"
+            >
+              <Lock className="w-3.5 h-3.5" /> Back to Parent
+            </button>
+          </div>
+        )}
+
+        {/* Coach Preview Mode Banner */}
+        {isCoachPreview && (
+          <div
+            className={`px-3 sm:px-6 py-2.5 border-b flex flex-wrap items-center justify-between gap-2 text-xs ${
+              coachViewAs === 'parent'
+                ? 'bg-amber-500/15 border-amber-500/35 text-amber-100'
+                : 'bg-emerald-500/15 border-emerald-500/35 text-emerald-100'
+            }`}
+          >
+            <div className="flex flex-wrap items-center gap-2 min-w-0">
+              <span className="inline-flex items-center gap-1.5 font-extrabold">
+                <Eye className="w-4 h-4 shrink-0" />
+                Previewing {coachViewAs === 'parent' ? 'Parent' : 'Quizzer'} View
+              </span>
+              <span className="hidden sm:inline text-[11px] opacity-80">
+                Helping navigate — your coach account stays signed in.
+              </span>
+              {teamQuizzers.length > 0 && (
+                <label className="inline-flex items-center gap-1.5 text-[11px] font-bold">
+                  <span className="opacity-80">Sample:</span>
+                  <select
+                    value={previewQuizzer?.id || selectedQuizzerId || ''}
+                    onChange={(e) => setSelectedQuizzerId(Number(e.target.value))}
+                    className="bg-slate-950/80 border border-slate-700 rounded-lg px-2 py-1 text-[11px] font-bold text-white"
+                  >
+                    {teamQuizzers.map((q) => (
+                      <option key={q.id} value={q.id}>
+                        {q.name} ({q.division})
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
+            </div>
+
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => setCoachViewAs(coachViewAs === 'parent' ? 'quizzer' : 'parent')}
+                className="px-2.5 py-1.5 rounded-lg bg-slate-900/80 hover:bg-slate-800 border border-slate-700 text-[11px] font-bold text-slate-200 transition"
+              >
+                {coachViewAs === 'parent' ? 'Quizzer View' : 'Parent View'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setCoachViewAs(null)}
+                className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-[11px] font-extrabold text-white transition"
+              >
+                Return to Coach View
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* Mobile Install App Banner (iPhone / iPad / Android) */}
         {!isStandalone && !dismissedBanner && (installPrompt || isIOS) && (
@@ -759,6 +1167,58 @@ export default function Layout({ children }) {
                 <X className="w-5 h-5" />
               </button>
             </div>
+            {isRealParent && !isParentChildMode && realLinkedChildren.length > 0 && (
+              <div className="px-3 py-2.5 border-b border-slate-800 bg-[#0b1120] space-y-1.5">
+                <div className="flex items-center justify-between px-1 text-[10px] font-bold uppercase tracking-widest text-emerald-400">
+                  <span className="inline-flex items-center gap-1.5">
+                    <Lock className="w-3 h-3" /> Switch to Child View
+                  </span>
+                  {realUser?.has_parent_pin && (
+                    <span className="text-[9px] text-slate-400 normal-case tracking-normal">PIN Locked</span>
+                  )}
+                </div>
+                <div className="space-y-1.5">
+                  {realLinkedChildren.map((child) => (
+                    <button
+                      key={child.id}
+                      type="button"
+                      onClick={() => requestChildSwitch(child)}
+                      className="w-full px-3 py-2 rounded-xl bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/40 text-xs font-extrabold text-emerald-200 transition flex items-center justify-between"
+                    >
+                      <span className="truncate">{child.name} ({child.division})</span>
+                      <ChevronRight className="w-3.5 h-3.5 shrink-0" />
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+            {isRealCoach && (
+              <div className="px-3 py-2.5 border-b border-slate-800 bg-[#0b1120]">
+                <div className="flex items-center gap-1.5 px-1 mb-1.5 text-[10px] font-bold uppercase tracking-widest text-slate-400">
+                  <Eye className="w-3 h-3 text-indigo-400" /> View Mode
+                </div>
+                <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-[#0b0f19] border border-slate-800">
+                  {COACH_VIEW_OPTIONS.map((opt) => {
+                    const isActive = coachViewAs === opt.key;
+                    return (
+                      <button
+                        key={opt.label}
+                        type="button"
+                        onClick={() => {
+                          setCoachViewAs(opt.key);
+                          setMobileMenuOpen(false);
+                        }}
+                        className={`py-1.5 rounded-lg text-[11px] font-extrabold transition ${
+                          isActive ? opt.activeCls : 'text-slate-400 hover:text-white'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
 
             <nav className="flex-1 px-3 py-4 space-y-5 overflow-y-auto">
               {visibleGroups.map((group) => (
@@ -980,6 +1440,69 @@ export default function Layout({ children }) {
                     </select>
                   )}
                 </div>
+              )}
+
+              {/* Parent Unlock PIN Management (Child Mode) */}
+              {isRealParent && !isParentChildMode && (
+                <form onSubmit={handleSaveSettingsPin} className="rounded-xl bg-slate-900/80 border border-emerald-500/30 p-4 space-y-3">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <div className="text-sm font-bold text-white flex items-center gap-2">
+                      <Lock className="w-4 h-4 text-emerald-400" />
+                      Parent Unlock PIN (Child Mode)
+                    </div>
+                    <span
+                      className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold border ${
+                        realUser?.has_parent_pin
+                          ? 'bg-emerald-500/20 border-emerald-500/40 text-emerald-300'
+                          : 'bg-slate-800 border-slate-700 text-slate-400'
+                      }`}
+                    >
+                      {realUser?.has_parent_pin ? 'PIN Active ✓' : 'Not Set — Password Used'}
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-400">
+                    Set a 4–6 digit PIN to quickly unlock Parent View after handing your device to your child. Your parent account password always works as a backup.
+                  </p>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <input
+                      type="password"
+                      inputMode="numeric"
+                      maxLength={6}
+                      placeholder="New 4–6 digit PIN"
+                      value={settingsPinForm.pin}
+                      onChange={(e) => setSettingsPinForm((f) => ({ ...f, pin: e.target.value.replace(/\D/g, '').slice(0, 6) }))}
+                      className="bg-[#0b0f19] border border-slate-700 rounded-lg px-3 py-2 text-xs text-white"
+                    />
+                    {realUser?.has_parent_pin && (
+                      <input
+                        type="password"
+                        placeholder="Current PIN or Password"
+                        value={settingsPinForm.currentCredential}
+                        onChange={(e) => setSettingsPinForm((f) => ({ ...f, currentCredential: e.target.value }))}
+                        className="bg-[#0b0f19] border border-slate-700 rounded-lg px-3 py-2 text-xs text-white"
+                      />
+                    )}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="submit"
+                      disabled={settingsPinBusy}
+                      className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-xs font-bold text-white"
+                    >
+                      {settingsPinBusy ? 'Saving…' : realUser?.has_parent_pin ? 'Update PIN' : 'Save Parent PIN'}
+                    </button>
+                    {realUser?.has_parent_pin && (
+                      <button
+                        type="button"
+                        disabled={settingsPinBusy}
+                        onClick={handleClearSettingsPin}
+                        className="px-3 py-2 rounded-lg bg-slate-800 hover:bg-rose-500/20 border border-slate-700 hover:border-rose-500/40 text-xs font-bold text-slate-300 hover:text-rose-200"
+                      >
+                        Remove PIN
+                      </button>
+                    )}
+                  </div>
+                </form>
               )}
 
               {/* Parent Linked Children Multi-Select & Quick Add */}
@@ -1227,6 +1750,139 @@ export default function Layout({ children }) {
             >
               Got It
             </button>
+          </div>
+        </div>
+      )}
+
+      {/* First-Time Optional Parent PIN Setup Modal */}
+      {pendingChildSwitch && (
+        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="w-full max-w-md rounded-2xl bg-[#111827] border border-slate-700 shadow-2xl p-6 space-y-4">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Lock className="w-5 h-5 text-emerald-400" />
+                <h3 className="text-base font-extrabold text-white">Lock Child Mode for {pendingChildSwitch.name}</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPendingChildSwitch(null)}
+                className="text-slate-400 hover:text-white"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <p className="text-xs text-slate-300 leading-relaxed">
+              Set a quick <strong>4–6 digit Parent PIN</strong> so only you can switch back to Parent View after handing over your phone or iPad. Your account password always works too.
+            </p>
+            <form onSubmit={handleSavePinAndSwitch} className="space-y-3">
+              <input
+                type="password"
+                inputMode="numeric"
+                maxLength={6}
+                autoFocus
+                placeholder="Create 4–6 digit PIN"
+                value={pinSetupValue}
+                onChange={(e) => {
+                  setPinSetupValue(e.target.value.replace(/\D/g, '').slice(0, 6));
+                  setPinSetupError('');
+                }}
+                className="w-full bg-[#0b0f19] border border-slate-700 focus:border-emerald-400 rounded-xl px-4 py-3 text-center text-lg font-mono tracking-[0.4em] text-white outline-none"
+              />
+              {pinSetupError && <p className="text-xs text-rose-300 font-semibold">{pinSetupError}</p>}
+              <button
+                type="submit"
+                disabled={pinSetupBusy}
+                className="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-xs font-extrabold text-white"
+              >
+                {pinSetupBusy ? 'Saving PIN…' : `Save PIN & Switch to ${pendingChildSwitch.name}`}
+              </button>
+            </form>
+            <button
+              type="button"
+              onClick={handleSkipPinAndSwitch}
+              className="w-full py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-bold text-slate-200"
+            >
+              Skip — Use My Account Password Instead
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Parent Unlock Modal (Exit Child Mode) */}
+      {showParentUnlockModal && (
+        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="w-full max-w-md rounded-2xl bg-[#111827] border border-slate-700 shadow-2xl p-6 space-y-4">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Lock className="w-5 h-5 text-amber-400" />
+                <h3 className="text-base font-extrabold text-white">Unlock Parent View</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowParentUnlockModal(false)}
+                className="text-slate-400 hover:text-white"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <p className="text-xs text-slate-300 leading-relaxed">
+              Enter your {realUser?.has_parent_pin ? 'Parent PIN or account password' : 'parent account password'} to leave Child Mode.
+            </p>
+            {realUser?.has_parent_pin && (
+              <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-[#0b0f19] border border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setUnlockMode('pin');
+                    setUnlockInput('');
+                    setUnlockError('');
+                  }}
+                  className={`py-1.5 rounded-lg text-xs font-bold transition ${
+                    unlockMode === 'pin' ? 'bg-amber-500 text-slate-950' : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  Parent PIN
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setUnlockMode('password');
+                    setUnlockInput('');
+                    setUnlockError('');
+                  }}
+                  className={`py-1.5 rounded-lg text-xs font-bold transition ${
+                    unlockMode === 'password' ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  Account Password
+                </button>
+              </div>
+            )}
+            <form onSubmit={handleUnlockParent} className="space-y-3">
+              <input
+                type="password"
+                inputMode={unlockMode === 'pin' ? 'numeric' : 'text'}
+                autoFocus
+                placeholder={unlockMode === 'pin' ? 'Enter Parent PIN' : 'Enter Parent Account Password'}
+                value={unlockInput}
+                onChange={(e) => {
+                  const val = unlockMode === 'pin' ? e.target.value.replace(/\D/g, '').slice(0, 6) : e.target.value;
+                  setUnlockInput(val);
+                  setUnlockError('');
+                }}
+                className={`w-full bg-[#0b0f19] border border-slate-700 focus:border-amber-400 rounded-xl px-4 py-3 text-white outline-none ${
+                  unlockMode === 'pin' ? 'text-center text-lg font-mono tracking-[0.4em]' : 'text-sm'
+                }`}
+              />
+              {unlockError && <p className="text-xs text-rose-300 font-semibold">{unlockError}</p>}
+              <button
+                type="submit"
+                disabled={unlockBusy}
+                className="w-full py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-xs font-extrabold text-slate-950"
+              >
+                {unlockBusy ? 'Verifying…' : 'Unlock Parent View'}
+              </button>
+            </form>
           </div>
         </div>
       )}

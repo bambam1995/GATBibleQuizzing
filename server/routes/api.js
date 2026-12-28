@@ -721,6 +721,66 @@ function createApiRouter(io, getNetworkInfo, port) {
     });
   });
 
+  router.put('/auth/parent-pin', requireAuth, requireRole('parent', 'coach'), async (req, res) => {
+    const { pin, currentPin, currentPassword, clear = false } = req.body || {};
+    const userRow = db.prepare('SELECT * FROM users WHERE id = ?').get(req.user.id);
+    if (!userRow) return res.status(404).json({ error: 'Account not found.' });
+
+    const hasExistingPin = Boolean(userRow.parent_pin_hash && userRow.parent_pin_salt);
+    if (hasExistingPin) {
+      const validPass =
+        currentPassword !== undefined &&
+        String(currentPassword).length > 0 &&
+        verifyPassword(String(currentPassword), userRow.password_hash, userRow.password_salt);
+      const validPin =
+        currentPin !== undefined &&
+        String(currentPin).length > 0 &&
+        verifyPassword(String(currentPin).trim(), userRow.parent_pin_hash, userRow.parent_pin_salt);
+      if (!validPass && !validPin) {
+        return res.status(401).json({ error: 'Enter your current Parent PIN or account password to change it.' });
+      }
+    }
+
+    if (clear === true) {
+      db.prepare('UPDATE users SET parent_pin_hash = NULL, parent_pin_salt = NULL WHERE id = ?').run(req.user.id);
+      await syncCloudDb();
+      const updatedRow = db.prepare('SELECT * FROM users WHERE id = ?').get(req.user.id);
+      return res.json({ ok: true, has_parent_pin: false, user: hydrateUser(updatedRow) });
+    }
+
+    const cleanPin = String(pin || '').trim();
+    if (!/^\d{4,6}$/.test(cleanPin)) {
+      return res.status(400).json({ error: 'Parent PIN must be 4 to 6 digits.' });
+    }
+
+    const { hash, salt } = hashPassword(cleanPin);
+    db.prepare('UPDATE users SET parent_pin_hash = ?, parent_pin_salt = ? WHERE id = ?').run(hash, salt, req.user.id);
+    await syncCloudDb();
+    const updatedRow = db.prepare('SELECT * FROM users WHERE id = ?').get(req.user.id);
+    return res.json({ ok: true, has_parent_pin: true, user: hydrateUser(updatedRow) });
+  });
+
+  router.post('/auth/verify-parent-unlock', requireAuth, requireRole('parent', 'coach'), (req, res) => {
+    const credential = String((req.body || {}).credential || '');
+    if (!credential) {
+      return res.status(400).json({ error: 'Enter your Parent PIN or account password.' });
+    }
+    const userRow = db.prepare('SELECT * FROM users WHERE id = ?').get(req.user.id);
+    if (!userRow) return res.status(404).json({ error: 'Account not found.' });
+
+    const pinMatch = Boolean(
+      userRow.parent_pin_hash &&
+      userRow.parent_pin_salt &&
+      verifyPassword(credential.trim(), userRow.parent_pin_hash, userRow.parent_pin_salt)
+    );
+    const passMatch = verifyPassword(credential, userRow.password_hash, userRow.password_salt);
+
+    if (pinMatch || passMatch) {
+      return res.json({ ok: true, method: pinMatch ? 'pin' : 'password' });
+    }
+    return res.status(401).json({ error: 'Incorrect Parent PIN or password.' });
+  });
+
   // All routes below require valid Bearer token (or ?token= for downloads)
   router.use(requireAuth);
 

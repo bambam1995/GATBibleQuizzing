@@ -1,12 +1,22 @@
-import React, { createContext, useContext, useEffect, useState, useCallback, useRef } from 'react';
+import React, { createContext, useContext, useEffect, useState, useCallback, useRef, useMemo } from 'react';
 import { io } from 'socket.io-client';
 import { apiFetch, getAuthToken, setAuthToken, clearAuthToken } from '../utils/api';
 
 const AppContext = createContext(null);
+const PARENT_CHILD_MODE_KEY = 'quizout_parent_child_mode';
 
 export function AppProvider({ children }) {
   const [users, setUsers] = useState([]);
-  const [currentUser, setCurrentUser] = useState(null);
+  const [rawUser, setRawUser] = useState(null);
+  const [coachViewAs, setCoachViewAsState] = useState(null); // null | 'parent' | 'quizzer'
+  const [parentChildModeId, setParentChildModeId] = useState(() => {
+    try {
+      const saved = localStorage.getItem(PARENT_CHILD_MODE_KEY);
+      return saved ? Number(saved) : null;
+    } catch {
+      return null;
+    }
+  });
   const [authToken, setTokenState] = useState(() => getAuthToken());
   const [authLoading, setAuthLoading] = useState(() => Boolean(getAuthToken()));
 
@@ -30,7 +40,7 @@ export function AppProvider({ children }) {
 
   const socketRef = useRef(null);
   const currentUserRef = useRef(null);
-  currentUserRef.current = currentUser;
+  currentUserRef.current = rawUser;
 
   const activeTabRef = useRef(activeTab);
   activeTabRef.current = activeTab;
@@ -53,7 +63,7 @@ export function AppProvider({ children }) {
     if (!getAuthToken()) return null;
     try {
       const me = await apiFetch('/api/auth/me');
-      setCurrentUser(me);
+      setRawUser(me);
       return me;
     } catch {
       return null;
@@ -67,7 +77,7 @@ export function AppProvider({ children }) {
       setUsers(list);
       if (currentUserRef.current) {
         const fresh = list.find((u) => u.id === currentUserRef.current.id);
-        if (fresh) setCurrentUser(fresh);
+        if (fresh) setRawUser(fresh);
       }
       return list;
     } catch {
@@ -154,13 +164,16 @@ export function AppProvider({ children }) {
     }
     apiFetch('/api/auth/me')
       .then((user) => {
-        setCurrentUser(user);
+        setRawUser(user);
         setTokenState(token);
       })
       .catch(() => {
         clearAuthToken();
         setTokenState('');
-        setCurrentUser(null);
+        setRawUser(null);
+        setCoachViewAsState(null);
+        setParentChildModeId(null);
+        try { localStorage.removeItem(PARENT_CHILD_MODE_KEY); } catch {}
       })
       .finally(() => {
         setAuthLoading(false);
@@ -172,7 +185,10 @@ export function AppProvider({ children }) {
     const onUnauthorized = () => {
       clearAuthToken();
       setTokenState('');
-      setCurrentUser(null);
+      setRawUser(null);
+      setCoachViewAsState(null);
+      setParentChildModeId(null);
+      try { localStorage.removeItem(PARENT_CHILD_MODE_KEY); } catch {}
       setUsers([]);
       setNotifications([]);
       setActiveSessions([]);
@@ -186,7 +202,7 @@ export function AppProvider({ children }) {
 
   // Socket.io connection (only when authenticated with valid token)
   useEffect(() => {
-    if (!authToken || !currentUser) {
+    if (!authToken || !rawUser) {
       if (socketRef.current) {
         socketRef.current.disconnect();
         socketRef.current = null;
@@ -291,35 +307,59 @@ export function AppProvider({ children }) {
     return () => {
       socket.disconnect();
     };
-  }, [authToken, currentUser?.id, addToast, refreshSessions, refreshUsers, refreshMe, refreshChannels]);
+  }, [authToken, rawUser?.id, addToast, refreshSessions, refreshUsers, refreshMe, refreshChannels]);
 
   // Load scoped users, notifications, channels, and sessions after sign-in
   useEffect(() => {
-    if (!currentUser) return;
+    if (!rawUser) return;
     refreshUsers();
-    refreshNotifications(currentUser.id);
+    refreshNotifications(rawUser.id);
     refreshSessions();
     refreshChannels();
 
-    if (resumeSessionId && ['parent', 'coach'].includes(currentUser.role)) {
+    if (resumeSessionId && ['parent', 'coach'].includes(rawUser.role)) {
       setActiveTab('quoting');
-    } else if (currentUser.role === 'quizzer' && activeTab === 'quoting') {
+    } else if (rawUser.role === 'quizzer' && activeTab === 'quoting') {
       setActiveTab('dashboard');
     }
-  }, [currentUser?.id, refreshUsers, refreshNotifications, refreshSessions]);
+  }, [rawUser?.id, refreshUsers, refreshNotifications, refreshSessions]);
 
-  // Keep selectedQuizzerId synced for Quizzer / Multi-Kid Parent / Coach
+  const teamQuizzers = useMemo(
+    () => users.filter((u) => u.role === 'quizzer'),
+    [users]
+  );
+
+  const isRealCoach = rawUser?.role === 'coach';
+  const isRealParent = rawUser?.role === 'parent';
+  const activeCoachView = isRealCoach ? coachViewAs : null;
+  const activeDivisions = rawUser?.team?.active_divisions || ['Beginner', 'Junior', 'Intermediate', 'Experienced'];
+  const realLinkedQuizzers = rawUser?.linked_quizzers || [];
+
+  const activeChildAccount = useMemo(
+    () =>
+      isRealParent && parentChildModeId
+        ? realLinkedQuizzers.find((q) => q.id === Number(parentChildModeId)) || null
+        : null,
+    [isRealParent, parentChildModeId, realLinkedQuizzers]
+  );
+  const isParentChildMode = Boolean(activeChildAccount);
+
+  // Keep selectedQuizzerId synced for Quizzer / Multi-Kid Parent / Child Mode / Coach
   useEffect(() => {
-    if (!currentUser) {
+    if (!rawUser) {
       setSelectedQuizzerId(null);
       return;
     }
-    if (currentUser.role === 'quizzer') {
-      setSelectedQuizzerId(currentUser.id);
+    if (rawUser.role === 'quizzer') {
+      setSelectedQuizzerId(rawUser.id);
       return;
     }
-    if (currentUser.role === 'parent') {
-      const ids = currentUser.linked_quizzer_ids || [];
+    if (rawUser.role === 'parent') {
+      if (isParentChildMode && activeChildAccount) {
+        setSelectedQuizzerId(activeChildAccount.id);
+        return;
+      }
+      const ids = rawUser.linked_quizzer_ids || [];
       if (ids.length > 0) {
         setSelectedQuizzerId((prev) => (prev && ids.includes(prev) ? prev : ids[0]));
       } else {
@@ -327,17 +367,95 @@ export function AppProvider({ children }) {
       }
       return;
     }
-    // Coach
-    const firstQuizzer = users.find((u) => u.role === 'quizzer');
-    if (firstQuizzer) {
-      setSelectedQuizzerId((prev) => prev || firstQuizzer.id);
+    // Coach (in Coach, Parent Preview, or Quizzer Preview)
+    if (teamQuizzers.length > 0) {
+      setSelectedQuizzerId((prev) =>
+        prev && teamQuizzers.some((q) => q.id === prev) ? prev : teamQuizzers[0].id
+      );
     }
-  }, [currentUser, users]);
+  }, [rawUser, teamQuizzers, isParentChildMode, activeChildAccount]);
+
+  const previewQuizzer = useMemo(
+    () => teamQuizzers.find((q) => q.id === selectedQuizzerId) || teamQuizzers[0] || null,
+    [teamQuizzers, selectedQuizzerId]
+  );
+
+  const effectiveUser = useMemo(() => {
+    if (!rawUser) return null;
+    if (activeCoachView === 'parent') {
+      return {
+        ...rawUser,
+        role: 'parent',
+        linked_quizzers: teamQuizzers,
+        linked_quizzer_ids: teamQuizzers.map((q) => q.id)
+      };
+    }
+    if (activeCoachView === 'quizzer') {
+      return {
+        ...rawUser,
+        role: 'quizzer',
+        division: previewQuizzer?.division || rawUser.division || activeDivisions[0] || 'Beginner',
+        default_mem_method: previewQuizzer?.default_mem_method || rawUser.default_mem_method || 'phrase-chain'
+      };
+    }
+    if (activeChildAccount) {
+      return {
+        ...rawUser,
+        role: 'quizzer',
+        name: activeChildAccount.name,
+        username: activeChildAccount.username,
+        division: activeChildAccount.division || 'Beginner',
+        avatar_color: activeChildAccount.avatar_color || rawUser.avatar_color,
+        default_mem_method: activeChildAccount.default_mem_method || 'phrase-chain'
+      };
+    }
+    return rawUser;
+  }, [rawUser, activeCoachView, activeChildAccount, teamQuizzers, previewQuizzer, activeDivisions]);
+
+  const enterParentChildMode = useCallback((childId) => {
+    if (currentUserRef.current?.role !== 'parent') return false;
+    const match = (currentUserRef.current.linked_quizzers || []).find((q) => q.id === Number(childId));
+    if (!match) return false;
+    setParentChildModeId(match.id);
+    try { localStorage.setItem(PARENT_CHILD_MODE_KEY, String(match.id)); } catch {}
+    setSelectedQuizzerId(match.id);
+    setActiveTab((prevTab) => (prevTab === 'history' ? 'dashboard' : prevTab));
+    return true;
+  }, []);
+
+  const exitParentChildMode = useCallback(async (credential) => {
+    const res = await apiFetch('/api/auth/verify-parent-unlock', {
+      method: 'POST',
+      body: JSON.stringify({ credential })
+    });
+    setParentChildModeId(null);
+    try { localStorage.removeItem(PARENT_CHILD_MODE_KEY); } catch {}
+    return res;
+  }, []);
+
+  const setCoachViewAs = useCallback((nextView) => {
+    if (currentUserRef.current?.role !== 'coach') return;
+    const normalized = nextView === 'parent' || nextView === 'quizzer' ? nextView : null;
+    setCoachViewAsState(normalized);
+
+    if ((normalized === 'parent' || normalized === 'quizzer') && !selectedQuizzerId && teamQuizzers[0]?.id) {
+      setSelectedQuizzerId(teamQuizzers[0].id);
+    }
+
+    setActiveTab((prevTab) => {
+      if (normalized === 'quizzer' && prevTab === 'history') return 'dashboard';
+      if (normalized === null && (prevTab === 'study' || prevTab === 'games')) return 'dashboard';
+      return prevTab;
+    });
+  }, [selectedQuizzerId, teamQuizzers]);
 
   const applyAuthSession = useCallback((data) => {
     setAuthToken(data.token);
     setTokenState(data.token);
-    setCurrentUser(data.user);
+    setRawUser(data.user);
+    setCoachViewAsState(null);
+    setParentChildModeId(null);
+    try { localStorage.removeItem(PARENT_CHILD_MODE_KEY); } catch {}
     setUnreadChannels({});
     setActiveTab('dashboard');
     return data.user;
@@ -373,7 +491,10 @@ export function AppProvider({ children }) {
     } catch {}
     clearAuthToken();
     setTokenState('');
-    setCurrentUser(null);
+    setRawUser(null);
+    setCoachViewAsState(null);
+    setParentChildModeId(null);
+    try { localStorage.removeItem(PARENT_CHILD_MODE_KEY); } catch {}
     setUsers([]);
     setNotifications([]);
     setActiveSessions([]);
@@ -384,15 +505,15 @@ export function AppProvider({ children }) {
   }, []);
 
   const markNotificationsRead = useCallback(async (notificationId = null) => {
-    if (!currentUser) return;
-    await apiFetch(`/api/notifications/${currentUser.id}/read`, {
+    if (!rawUser) return;
+    await apiFetch(`/api/notifications/${rawUser.id}/read`, {
       method: 'POST',
       body: JSON.stringify({ notificationId })
     });
     setNotifications((prev) =>
       prev.map((n) => (!notificationId || n.id === notificationId ? { ...n, is_read: 1 } : n))
     );
-  }, [currentUser]);
+  }, [rawUser]);
 
   const openQuotingSession = useCallback((sessionId) => {
     setResumeSessionId(sessionId);
@@ -488,14 +609,24 @@ export function AppProvider({ children }) {
   const totalUnreadChat = Object.values(unreadChannels).reduce((a, b) => a + b, 0);
   const unreadNotifCount = notifications.filter((n) => !n.is_read).length;
 
-  const linkedQuizzers = currentUser?.linked_quizzers || [];
-  const activeDivisions = currentUser?.team?.active_divisions || ['Beginner', 'Junior', 'Intermediate', 'Experienced'];
+  const linkedQuizzers = effectiveUser?.linked_quizzers || [];
 
   return (
     <AppContext.Provider
       value={{
         users,
-        currentUser,
+        currentUser: effectiveUser,
+        realUser: rawUser,
+        isRealCoach,
+        coachViewAs: activeCoachView,
+        setCoachViewAs,
+        isCoachPreview: Boolean(activeCoachView),
+        previewQuizzer,
+        isRealParent,
+        isParentChildMode,
+        activeChildAccount,
+        enterParentChildMode,
+        exitParentChildMode,
         authLoading,
         login,
         registerTeam,
