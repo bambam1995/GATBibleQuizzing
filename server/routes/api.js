@@ -4154,10 +4154,10 @@ function createApiRouter(io, getNetworkInfo, port) {
 
     const totalDivisionVerses = divisionVerses.length;
     const target80Count = Math.ceil(totalDivisionVerses * 0.8);
-    const memorizedCount = divisionVerses.filter((v) => v.mastery_level >= 3).length;
     const masteredCount = divisionVerses.filter((v) => v.mastery_level === 4).length;
-    const currentPct = totalDivisionVerses ? Math.round((memorizedCount / totalDivisionVerses) * 100) : 0;
-    const remainingTo80 = Math.max(0, target80Count - memorizedCount);
+    const memorizedCount = masteredCount; // Only Level 4 counts toward the 80% tournament readiness goal
+    const currentPct = totalDivisionVerses ? Math.round((masteredCount / totalDivisionVerses) * 100) : 0;
+    const remainingTo80 = Math.max(0, target80Count - masteredCount);
 
     let daysUntilTournament = 30;
     if (firstTournament && firstTournament.date) {
@@ -4330,7 +4330,7 @@ function createApiRouter(io, getNetworkInfo, port) {
 
     const alreadyAssigned = new Set(payload.assignments.map((a) => a.verse_id));
     const candidates = payload.divisionVerses
-      .filter((v) => v.mastery_level < 3 && !alreadyAssigned.has(v.verse_id))
+      .filter((v) => v.mastery_level < 4 && !alreadyAssigned.has(v.verse_id))
       .sort((a, b) => a.mastery_level - b.mastery_level || a.chapter - b.chapter || a.verse - b.verse);
 
     const selected = candidates.slice(0, pickCount);

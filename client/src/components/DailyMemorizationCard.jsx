@@ -133,7 +133,7 @@ export default function DailyMemorizationCard({ quizzerId, canManage = false }) 
   const filteredModalVerses = useMemo(() => {
     if (!plan?.divisionVerses) return [];
     return plan.divisionVerses.filter((v) => {
-      if (onlyUnmemorized && v.mastery_level >= 3) return false;
+      if (onlyUnmemorized && v.mastery_level >= 4) return false;
       if (chapterFilter !== 'all' && v.chapter !== Number(chapterFilter)) return false;
       if (search.trim()) {
         const q = search.toLowerCase();
@@ -421,7 +421,7 @@ export default function DailyMemorizationCard({ quizzerId, canManage = false }) 
               : 'No tournament scheduled yet (30-day default window)'}
           </span>
           <span className="text-slate-200 font-bold">
-            {pacing.memorizedCount} / {pacing.target80Count} verses memorized ({pacing.currentPct}% of {pacing.totalDivisionVerses})
+            {pacing.masteredCount ?? pacing.memorizedCount} / {pacing.target80Count} verses at L4 ({pacing.currentPct}% of {pacing.totalDivisionVerses})
           </span>
         </div>
 
@@ -441,14 +441,14 @@ export default function DailyMemorizationCard({ quizzerId, canManage = false }) 
         </div>
         <div className="flex justify-between text-[10px] text-slate-500 font-semibold">
           <span>0%</span>
-          <span className="text-amber-400">80% Target ({pacing.target80Count} verses at L3–L4)</span>
+          <span className="text-amber-400">80% Target ({pacing.target80Count} verses at L4)</span>
           <span>100%</span>
         </div>
       </div>
 
       {/* SECTION 2: TODAY'S MEMORIZATION PLAN (Collapsible Dropdown) */}
       <div className="rounded-xl bg-[#0b0f19]/70 border border-slate-800/90 p-3.5 space-y-3">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
           <button
             type="button"
             onClick={() => setPlanOpen((o) => !o)}
@@ -814,7 +814,7 @@ export default function DailyMemorizationCard({ quizzerId, canManage = false }) 
                     onChange={(e) => setOnlyUnmemorized(e.target.checked)}
                     className="rounded border-slate-600 text-indigo-500 bg-slate-900"
                   />
-                  Unmemorized Only (L1–L2)
+                  Not L4 Yet (L1–L3)
                 </label>
               </div>
 
