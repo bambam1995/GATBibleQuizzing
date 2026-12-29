@@ -65,6 +65,10 @@ const CONTEXT_STOP_WORDS = new Set([
   'ye', 'thou', 'thee', 'thy', 'shall', 'upon', 'also', 'is', 'a', 'my', 'me', 'us', 'our'
 ]);
 
+function isBeginnerQuizzerUser(user) {
+  return user?.role === 'quizzer' && String(user?.division || '').trim().toLowerCase() === 'beginner';
+}
+
 function createApiRouter(io, getNetworkInfo, port) {
   const router = express.Router();
 
@@ -1833,6 +1837,9 @@ function createApiRouter(io, getNetworkInfo, port) {
     if (req.user.role === 'parent' && !isParentLinkedTo(req.user.id, targetQuizzerId)) {
       return res.status(403).json({ error: 'Cannot modify an unlinked quizzer.' });
     }
+    if (isBeginnerQuizzerUser(req.user) && mastery_level !== undefined && mastery_level !== null && mastery_level !== '') {
+      return res.status(403).json({ error: 'Parents and coaches set mastery levels for Beginner quizzers.' });
+    }
 
     const existing = db.prepare(
       'SELECT * FROM quizzer_progress WHERE quizzer_id = ? AND verse_id = ?'
@@ -3598,15 +3605,16 @@ function createApiRouter(io, getNetworkInfo, port) {
       }
     }
 
+    const effectiveSetLevels = isBeginnerQuizzerUser(req.user) ? false : Boolean(set_levels);
     const joinCode = generateSessionJoinCode(req.user.team_id);
     const meta = {
-      set_levels: Boolean(set_levels),
+      set_levels: effectiveSetLevels,
       listener_mode: listener_mode === 'remote' ? 'remote' : 'here',
       join_code: joinCode,
       authorized_listener_ids: [req.user.id],
       history: []
     };
-    const effectiveMode = set_levels ? 'leveling' : (mode || 'standard');
+    const effectiveMode = effectiveSetLevels ? 'leveling' : (mode || 'standard');
 
     const id = db.prepare(`
       INSERT INTO quoting_sessions (
@@ -3664,7 +3672,11 @@ function createApiRouter(io, getNetworkInfo, port) {
     const nextParentId = req.user.id;
     const nextByName = req.user.name;
 
-    if (typeof set_levels === 'boolean') {
+    const beginnerLocked = isBeginnerQuizzerUser(req.user);
+    if (beginnerLocked) {
+      meta.set_levels = false;
+      if (nextMode === 'leveling') nextMode = 'standard';
+    } else if (typeof set_levels === 'boolean') {
       meta.set_levels = set_levels;
       if (!mode) {
         nextMode = set_levels ? 'leveling' : 'standard';
@@ -3682,6 +3694,9 @@ function createApiRouter(io, getNetworkInfo, port) {
       : (typeof grade_value === 'string' && /^level_([1-4])$/.test(grade_value)
           ? Number(grade_value.slice(6))
           : null);
+    if (beginnerLocked && explicitLevel && explicitLevel >= 1 && explicitLevel <= 4) {
+      return res.status(403).json({ error: 'Parents and coaches set mastery levels for Beginner quizzers.' });
+    }
     const isSkip = Boolean(skip_verse_id) || grade_value === 'skipped';
     const targetVerseId = Number(skip_verse_id || grade_verse_id || 0);
 
@@ -3768,6 +3783,9 @@ function createApiRouter(io, getNetworkInfo, port) {
           };
 
           if (opLevel && opLevel >= 1 && opLevel <= 4) {
+            if (beginnerLocked) {
+              continue;
+            }
             meta.history.push({
               index: opIndex,
               verse_id: vid,
@@ -4849,7 +4867,8 @@ function createApiRouter(io, getNetworkInfo, port) {
     if (!qRow) return;
 
     const rawLevel = req.body?.mastery_level;
-    const hasExplicitLevel = rawLevel !== undefined && rawLevel !== null && rawLevel !== '' && Number(rawLevel) >= 1 && Number(rawLevel) <= 4;
+    const beginnerLocked = isBeginnerQuizzerUser(req.user);
+    const hasExplicitLevel = !beginnerLocked && rawLevel !== undefined && rawLevel !== null && rawLevel !== '' && Number(rawLevel) >= 1 && Number(rawLevel) <= 4;
     const chosenLevel = hasExplicitLevel ? Math.max(1, Math.min(4, Number(rawLevel))) : null;
     const requestedStatus = req.body?.status;
 

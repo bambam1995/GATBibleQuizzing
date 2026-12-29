@@ -151,6 +151,9 @@ export default function QuotingSessionPage() {
     activeDivisions,
     addToast
   } = useApp();
+  const isBeginnerQuizzer =
+    currentUser?.role === 'quizzer' &&
+    String(currentUser?.division || '').trim().toLowerCase() === 'beginner';
 
   const delegatedQuizzer =
     (isCoachPreview && previewQuizzer) || (isParentChildMode && activeChildAccount) || null;
@@ -230,7 +233,10 @@ export default function QuotingSessionPage() {
   const [loadingVerses, setLoadingVerses] = useState(false);
   const [tournaments, setTournaments] = useState([]);
 
-  const [setLevelsOn, setSetLevelsOn] = useState(true);
+  const [setLevelsOn, setSetLevelsOn] = useState(() => !isBeginnerQuizzer);
+  useEffect(() => {
+    if (isBeginnerQuizzer) setSetLevelsOn(false);
+  }, [isBeginnerQuizzer]);
   const [showHowLevels, setShowHowLevels] = useState(false);
   const [listenerMode, setListenerMode] = useState('here'); // 'here' | 'remote'
   const [verseFilter, setVerseFilter] = useState('all'); // 'all' | 'review' | 'missed' | 'studied'
@@ -543,7 +549,7 @@ export default function QuotingSessionPage() {
           quizzer_id: targetId,
           material_scope: scopeLabel,
           verse_ids: finalIds,
-          set_levels: setLevelsOn,
+          set_levels: isBeginnerQuizzer ? false : setLevelsOn,
           listener_mode: listenerMode
         })
       });
@@ -1043,37 +1049,41 @@ export default function QuotingSessionPage() {
             {/* Leveling Mode Toggle Card */}
             <div className="rounded-xl bg-[#0b0f19] border border-slate-800 p-4 space-y-3">
               <p className="text-xs text-slate-300 leading-relaxed">
-                Someone holds your flashcards and you quote. After each verse they tap Got it or Missed it, or, when you&apos;re updating levels, the level it&apos;s at. No microphone needed.
+                {isBeginnerQuizzer
+                  ? 'Practice quoting aloud with Got it / Missed it review mode. Parents and coaches set mastery levels for Beginner quizzers.'
+                  : "Someone holds your flashcards and you quote. After each verse they tap Got it or Missed it, or, when you're updating levels, the level it's at. No microphone needed."}
               </p>
 
-              <div className="flex items-center justify-between gap-4 pt-1">
-                <div>
-                  <div className="text-sm font-extrabold text-white">
-                    Set {currentUser.role === 'quizzer' ? 'my ' : ''}levels this session
+              {!isBeginnerQuizzer && (
+                <div className="flex items-center justify-between gap-4 pt-1">
+                  <div>
+                    <div className="text-sm font-extrabold text-white">
+                      Set {currentUser.role === 'quizzer' ? 'my ' : ''}levels this session
+                    </div>
+                    <div className="text-[11px] text-slate-400">
+                      {setLevelsOn
+                        ? 'On: Tap L1–L4 while quoting to update mastery levels directly.'
+                        : 'Off: Got it / Missed it only. Turn on when doing a level update.'}
+                    </div>
                   </div>
-                  <div className="text-[11px] text-slate-400">
-                    {setLevelsOn
-                      ? 'On: Tap L1–L4 while quoting to update mastery levels directly.'
-                      : 'Off: Got it / Missed it only. Turn on when doing a level update.'}
-                  </div>
-                </div>
 
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={setLevelsOn}
-                  onClick={() => setSetLevelsOn((v) => !v)}
-                  className={`relative inline-flex h-7 w-12 shrink-0 items-center rounded-full transition-colors ${
-                    setLevelsOn ? 'bg-amber-400' : 'bg-slate-700'
-                  }`}
-                >
-                  <span
-                    className={`inline-block h-5 w-5 transform rounded-full bg-white shadow transition-transform ${
-                      setLevelsOn ? 'translate-x-6' : 'translate-x-1'
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={setLevelsOn}
+                    onClick={() => setSetLevelsOn((v) => !v)}
+                    className={`relative inline-flex h-7 w-12 shrink-0 items-center rounded-full transition-colors ${
+                      setLevelsOn ? 'bg-amber-400' : 'bg-slate-700'
                     }`}
-                  />
-                </button>
-              </div>
+                  >
+                    <span
+                      className={`inline-block h-5 w-5 transform rounded-full bg-white shadow transition-transform ${
+                        setLevelsOn ? 'translate-x-6' : 'translate-x-1'
+                      }`}
+                    />
+                  </button>
+                </div>
+              )}
 
               <button
                 type="button"
@@ -1481,21 +1491,23 @@ export default function QuotingSessionPage() {
                   </button>
                 ) : (
                   <>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setSession((prev) => (prev ? { ...prev, set_levels: !prev.set_levels } : prev));
-                        setDirtyMeta(true);
-                      }}
-                      className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-[11px] font-bold transition ${
-                        session.set_levels
-                          ? 'bg-violet-500/20 border-violet-500/50 text-violet-200'
-                          : 'bg-slate-900 border-slate-700 text-slate-300 hover:text-white'
-                      }`}
-                    >
-                      <SlidersHorizontal className="w-3 h-3" />
-                      {session.set_levels ? 'Leveling ON' : 'Got It / Missed'}
-                    </button>
+                    {!isBeginnerQuizzer && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSession((prev) => (prev ? { ...prev, set_levels: !prev.set_levels } : prev));
+                          setDirtyMeta(true);
+                        }}
+                        className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-[11px] font-bold transition ${
+                          session.set_levels
+                            ? 'bg-violet-500/20 border-violet-500/50 text-violet-200'
+                            : 'bg-slate-900 border-slate-700 text-slate-300 hover:text-white'
+                        }`}
+                      >
+                        <SlidersHorizontal className="w-3 h-3" />
+                        {session.set_levels ? 'Leveling ON' : 'Got It / Missed'}
+                      </button>
+                    )}
 
                     {session.status === 'active' ? (
                       <button
@@ -1786,7 +1798,7 @@ export default function QuotingSessionPage() {
                 </div>
 
                 {/* Grading Area */}
-                {session.set_levels ? (
+                {session.set_levels && !isBeginnerQuizzer ? (
                   <div className="space-y-2.5">
                     <div className="text-center text-xs font-semibold text-slate-300 pb-0.5">
                       Quote it, then tap your level

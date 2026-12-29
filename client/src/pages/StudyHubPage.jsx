@@ -163,6 +163,9 @@ export default function StudyHubPage() {
     versesVersion,
     addToast
   } = useApp();
+  const isBeginnerQuizzer =
+    currentUser?.role === 'quizzer' &&
+    String(currentUser?.division || '').trim().toLowerCase() === 'beginner';
 
   const activeChildObj = useMemo(
     () => (linkedQuizzers || []).find((q) => q.id === defaultQuizzerId) || null,
@@ -1779,7 +1782,9 @@ export default function StudyHubPage() {
                           Chain Complete! Choose the mastery level to save:
                         </div>
                         <p className="text-[11px] text-slate-400">
-                          Pick where {currentVerse.reference} truly is today (learning it for the first time is usually L1 or L2).
+                          {isBeginnerQuizzer
+                            ? `Great work practicing ${currentVerse.reference}! Parents set mastery levels for Beginner quizzers.`
+                            : `Pick where ${currentVerse.reference} truly is today (learning it for the first time is usually L1 or L2).`}
                         </p>
                       </div>
                       <button
@@ -1793,26 +1798,37 @@ export default function StudyHubPage() {
                         Reset Chain
                       </button>
                     </div>
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                      {STUDY_LEVEL_OPTIONS.map((opt) => {
-                        const isNow = (progressMap.get(currentVerse.id) ?? 1) === opt.level;
-                        return (
-                          <button
-                            key={opt.level}
-                            type="button"
-                            disabled={savingLevel || !effectiveQuizzerId}
-                            onClick={() => recordStudyLevel(opt.level)}
-                            className={`rounded-xl border px-3 py-2.5 text-left transition disabled:opacity-50 ${isNow ? opt.activeCls : opt.cls}`}
-                          >
-                            <div className="text-xs font-black flex items-center justify-between gap-1">
-                              <span>{opt.short} • {opt.label}</span>
-                              {isNow && <span className="text-[10px] opacity-90">now</span>}
-                            </div>
-                            <div className="text-[10px] opacity-80 mt-0.5">{opt.hint}</div>
-                          </button>
-                        );
-                      })}
-                    </div>
+                    {isBeginnerQuizzer ? (
+                      <button
+                        type="button"
+                        disabled={!effectiveQuizzerId}
+                        onClick={() => recordStudyReview('got_it')}
+                        className="w-full rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 px-4 py-2.5 text-xs font-black text-white transition"
+                      >
+                        Mark Practiced
+                      </button>
+                    ) : (
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                        {STUDY_LEVEL_OPTIONS.map((opt) => {
+                          const isNow = (progressMap.get(currentVerse.id) ?? 1) === opt.level;
+                          return (
+                            <button
+                              key={opt.level}
+                              type="button"
+                              disabled={savingLevel || !effectiveQuizzerId}
+                              onClick={() => recordStudyLevel(opt.level)}
+                              className={`rounded-xl border px-3 py-2.5 text-left transition disabled:opacity-50 ${isNow ? opt.activeCls : opt.cls}`}
+                            >
+                              <div className="text-xs font-black flex items-center justify-between gap-1">
+                                <span>{opt.short} • {opt.label}</span>
+                                {isNow && <span className="text-[10px] opacity-90">now</span>}
+                              </div>
+                              <div className="text-[10px] opacity-80 mt-0.5">{opt.hint}</div>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
                   </div>
                 ) : (
                   <div className="flex flex-col sm:flex-row items-center gap-3">
@@ -1943,26 +1959,44 @@ export default function StudyHubPage() {
                         </button>
                       </div>
                       <div className="space-y-1.5">
-                        <div className="text-[11px] font-bold text-slate-300">
-                          Choose Level to Save:
-                        </div>
-                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                          {STUDY_LEVEL_OPTIONS.map((opt) => {
-                            const isNow = (progressMap.get(currentVerse.id) ?? 1) === opt.level;
-                            return (
-                              <button
-                                key={opt.level}
-                                type="button"
-                                disabled={savingLevel || !effectiveQuizzerId}
-                                onClick={() => recordStudyLevel(opt.level)}
-                                className={`rounded-xl border px-3 py-2 text-left transition disabled:opacity-50 ${isNow ? opt.activeCls : opt.cls}`}
-                              >
-                                <div className="text-xs font-black">{opt.short} • {opt.label}</div>
-                                <div className="text-[10px] opacity-80">{opt.hint}</div>
-                              </button>
-                            );
-                          })}
-                        </div>
+                        {isBeginnerQuizzer ? (
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="text-[11px] text-slate-400">
+                              Parents set mastery levels for Beginner quizzers.
+                            </span>
+                            <button
+                              type="button"
+                              disabled={!effectiveQuizzerId}
+                              onClick={() => recordStudyReview('got_it')}
+                              className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-xs font-black text-white"
+                            >
+                              Mark Practiced
+                            </button>
+                          </div>
+                        ) : (
+                          <>
+                            <div className="text-[11px] font-bold text-slate-300">
+                              Choose Level to Save:
+                            </div>
+                            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                              {STUDY_LEVEL_OPTIONS.map((opt) => {
+                                const isNow = (progressMap.get(currentVerse.id) ?? 1) === opt.level;
+                                return (
+                                  <button
+                                    key={opt.level}
+                                    type="button"
+                                    disabled={savingLevel || !effectiveQuizzerId}
+                                    onClick={() => recordStudyLevel(opt.level)}
+                                    className={`rounded-xl border px-3 py-2 text-left transition disabled:opacity-50 ${isNow ? opt.activeCls : opt.cls}`}
+                                  >
+                                    <div className="text-xs font-black">{opt.short} • {opt.label}</div>
+                                    <div className="text-[10px] opacity-80">{opt.hint}</div>
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </>
+                        )}
                       </div>
                     </div>
 
@@ -2479,29 +2513,50 @@ export default function StudyHubPage() {
                 </div>
 
                 <div className="space-y-2">
-                  <div className="text-center text-xs font-semibold text-slate-300">
-                    Tap the mastery level to save &amp; go to next card:
-                  </div>
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-                    {STUDY_LEVEL_OPTIONS.map((opt) => {
-                      const isNow = (progressMap.get(currentVerse.id) ?? 1) === opt.level;
-                      return (
-                        <button
-                          key={opt.level}
-                          type="button"
-                          disabled={savingLevel || !effectiveQuizzerId}
-                          onClick={() => recordStudyLevel(opt.level, { advanceNext: true })}
-                          className={`rounded-xl border px-3 py-3 text-left transition disabled:opacity-50 ${isNow ? opt.activeCls : opt.cls}`}
-                        >
-                          <div className="text-xs font-black flex items-center justify-between gap-1">
-                            <span>{opt.short} • {opt.label}</span>
-                            {isNow && <span className="text-[10px] opacity-90">now</span>}
-                          </div>
-                          <div className="text-[10px] opacity-80 mt-0.5">{opt.hint}</div>
-                        </button>
-                      );
-                    })}
-                  </div>
+                  {isBeginnerQuizzer ? (
+                    <div className="flex flex-col items-center gap-2">
+                      <div className="text-center text-xs text-slate-400">
+                        Current: <strong className="text-white">L{progressMap.get(currentVerse.id) ?? 1}</strong> • Parents set mastery levels for Beginner quizzers.
+                      </div>
+                      <button
+                        type="button"
+                        disabled={!effectiveQuizzerId}
+                        onClick={async () => {
+                          await recordStudyReview('got_it');
+                          setSelectedIdx((i) => (i + 1) % Math.max(1, studyVerses.length));
+                        }}
+                        className="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-xs font-black text-white"
+                      >
+                        Mark Practiced &amp; Next Card
+                      </button>
+                    </div>
+                  ) : (
+                    <>
+                      <div className="text-center text-xs font-semibold text-slate-300">
+                        Tap the mastery level to save &amp; go to next card:
+                      </div>
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                        {STUDY_LEVEL_OPTIONS.map((opt) => {
+                          const isNow = (progressMap.get(currentVerse.id) ?? 1) === opt.level;
+                          return (
+                            <button
+                              key={opt.level}
+                              type="button"
+                              disabled={savingLevel || !effectiveQuizzerId}
+                              onClick={() => recordStudyLevel(opt.level, { advanceNext: true })}
+                              className={`rounded-xl border px-3 py-3 text-left transition disabled:opacity-50 ${isNow ? opt.activeCls : opt.cls}`}
+                            >
+                              <div className="text-xs font-black flex items-center justify-between gap-1">
+                                <span>{opt.short} • {opt.label}</span>
+                                {isNow && <span className="text-[10px] opacity-90">now</span>}
+                              </div>
+                              <div className="text-[10px] opacity-80 mt-0.5">{opt.hint}</div>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </>
+                  )}
                 </div>
               </div>
             )}
@@ -2513,32 +2568,51 @@ export default function StudyHubPage() {
                 <div className="mt-5 pt-4 border-t border-slate-800 space-y-2">
                   <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                     <span className="font-bold text-slate-300">
-                      Record Mastery Level for <strong className="text-white">{currentVerse.reference}</strong>
+                      {isBeginnerQuizzer ? (
+                        <>Practice Check for <strong className="text-white">{currentVerse.reference}</strong></>
+                      ) : (
+                        <>Record Mastery Level for <strong className="text-white">{currentVerse.reference}</strong></>
+                      )}
                     </span>
                     <span className="text-[11px] text-slate-400">
                       Current: <strong className="text-white">L{progressMap.get(currentVerse.id) ?? 1}</strong>
                     </span>
                   </div>
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                    {STUDY_LEVEL_OPTIONS.map((opt) => {
-                      const isNow = (progressMap.get(currentVerse.id) ?? 1) === opt.level;
-                      return (
-                        <button
-                          key={opt.level}
-                          type="button"
-                          disabled={savingLevel}
-                          onClick={() => recordStudyLevel(opt.level)}
-                          className={`rounded-xl border px-3 py-2 text-left transition disabled:opacity-50 ${isNow ? opt.activeCls : opt.cls}`}
-                        >
-                          <div className="text-xs font-black flex items-center justify-between gap-1">
-                            <span>{opt.short} • {opt.label}</span>
-                            {isNow && <span className="text-[10px] opacity-90">now</span>}
-                          </div>
-                          <div className="text-[10px] opacity-80">{opt.hint}</div>
-                        </button>
-                      );
-                    })}
-                  </div>
+                  {isBeginnerQuizzer ? (
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-[11px] text-slate-400">
+                        Parents set mastery levels for Beginner quizzers.
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => recordStudyReview('got_it')}
+                        className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs font-black text-white"
+                      >
+                        Mark Practiced
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                      {STUDY_LEVEL_OPTIONS.map((opt) => {
+                        const isNow = (progressMap.get(currentVerse.id) ?? 1) === opt.level;
+                        return (
+                          <button
+                            key={opt.level}
+                            type="button"
+                            disabled={savingLevel}
+                            onClick={() => recordStudyLevel(opt.level)}
+                            className={`rounded-xl border px-3 py-2 text-left transition disabled:opacity-50 ${isNow ? opt.activeCls : opt.cls}`}
+                          >
+                            <div className="text-xs font-black flex items-center justify-between gap-1">
+                              <span>{opt.short} • {opt.label}</span>
+                              {isNow && <span className="text-[10px] opacity-90">now</span>}
+                            </div>
+                            <div className="text-[10px] opacity-80">{opt.hint}</div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
               )}
           </div>

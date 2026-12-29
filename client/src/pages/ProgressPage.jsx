@@ -20,6 +20,9 @@ export default function ProgressPage() {
     launchReviewWithGames,
     addToast
   } = useApp();
+  const isBeginnerQuizzer =
+    currentUser?.role === 'quizzer' &&
+    String(currentUser?.division || '').trim().toLowerCase() === 'beginner';
 
   const quizzers = users.filter((u) => u.role === 'quizzer');
   const [rows, setRows] = useState([]);
@@ -557,22 +560,35 @@ export default function ProgressPage() {
             </div>
 
             <div>
-              <div className="text-xs font-bold text-slate-400 mb-2">Set Mastery Level</div>
-              <div className="grid grid-cols-4 gap-2">
-                {[1, 2, 3, 4].map((lvl) => (
-                  <button
-                    key={lvl}
-                    onClick={() => handleSetLevel(activeVerse.verse_id, lvl)}
-                    className={`py-2 rounded-xl text-xs font-bold border transition ${
-                      activeVerse.mastery_level === lvl
-                        ? `${MASTERY_META[lvl].bg} ${MASTERY_META[lvl].border} ${MASTERY_META[lvl].color} ring-2 ring-white/20`
-                        : 'bg-slate-900 border-slate-700 text-slate-400 hover:text-white'
-                    }`}
-                  >
-                    Level {lvl}
-                  </button>
-                ))}
+              <div className="text-xs font-bold text-slate-400 mb-2">
+                {isBeginnerQuizzer ? 'Mastery Level' : 'Set Mastery Level'}
               </div>
+              {isBeginnerQuizzer ? (
+                <div className="rounded-xl bg-slate-900 border border-slate-800 px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs">
+                  <span className={`px-2.5 py-0.5 rounded-full border font-bold ${MASTERY_META[activeVerse.mastery_level]?.bg} ${MASTERY_META[activeVerse.mastery_level]?.border} ${MASTERY_META[activeVerse.mastery_level]?.color}`}>
+                    Current Level: L{activeVerse.mastery_level}
+                  </span>
+                  <span className="text-[11px] text-slate-400">
+                    Parents and coaches set mastery levels for Beginner quizzers.
+                  </span>
+                </div>
+              ) : (
+                <div className="grid grid-cols-4 gap-2">
+                  {[1, 2, 3, 4].map((lvl) => (
+                    <button
+                      key={lvl}
+                      onClick={() => handleSetLevel(activeVerse.verse_id, lvl)}
+                      className={`py-2 rounded-xl text-xs font-bold border transition ${
+                        activeVerse.mastery_level === lvl
+                          ? `${MASTERY_META[lvl].bg} ${MASTERY_META[lvl].border} ${MASTERY_META[lvl].color} ring-2 ring-white/20`
+                          : 'bg-slate-900 border-slate-700 text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      Level {lvl}
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
 
             <div className="flex justify-end gap-2 pt-2">

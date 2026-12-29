@@ -42,6 +42,9 @@ export default function DailyMemorizationCard({ quizzerId, canManage = false }) 
     versesVersion,
     addToast
   } = useApp();
+  const isBeginnerQuizzer =
+    currentUser?.role === 'quizzer' &&
+    String(currentUser?.division || '').trim().toLowerCase() === 'beginner';
 
   const [plan, setPlan] = useState(null);
   const [loading, setLoading] = useState(false);
@@ -207,6 +210,28 @@ export default function DailyMemorizationCard({ quizzerId, canManage = false }) 
 
   const handleToggleItem = async (item) => {
     if (item.status !== 'completed') {
+      if (isBeginnerQuizzer) {
+        setSavingItemId(item.id);
+        try {
+          await apiFetch(`/api/daily-assignments/item/${item.id}`, {
+            method: 'PATCH',
+            body: JSON.stringify({ status: 'completed' })
+          });
+          setLevelPickerItemId(null);
+          loadPlan();
+          addToast({
+            type: 'success',
+            title: `${item.reference} Marked Done!`,
+            body: 'Your parent will set your mastery level.',
+            duration: 3000
+          });
+        } catch (err) {
+          addToast({ type: 'error', title: 'Update Failed', body: err.message });
+        } finally {
+          setSavingItemId(null);
+        }
+        return;
+      }
       setLevelPickerItemId((prev) => (prev === item.id ? null : item.id));
       return;
     }
@@ -671,14 +696,20 @@ export default function DailyMemorizationCard({ quizzerId, canManage = false }) 
                           <span className={`font-extrabold text-sm ${isDone ? 'line-through text-slate-400' : 'text-white'}`}>
                             {a.reference}
                           </span>
-                          <button
-                            type="button"
-                            onClick={() => setLevelPickerItemId((prev) => (prev === a.id ? null : a.id))}
-                            className={`px-2 py-0.5 rounded-full text-[10px] font-bold border hover:opacity-90 cursor-pointer ${meta.bg} ${meta.border} ${meta.color}`}
-                            title="Tap to change mastery level"
-                          >
-                            {meta.short}
-                          </button>
+                          {isBeginnerQuizzer ? (
+                            <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${meta.bg} ${meta.border} ${meta.color}`}>
+                              {meta.short}
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setLevelPickerItemId((prev) => (prev === a.id ? null : a.id))}
+                              className={`px-2 py-0.5 rounded-full text-[10px] font-bold border hover:opacity-90 cursor-pointer ${meta.bg} ${meta.border} ${meta.color}`}
+                              title="Tap to change mastery level"
+                            >
+                              {meta.short}
+                            </button>
+                          )}
                           <span className="text-[10px] text-slate-500">{a.division_tag}</span>
                         </div>
                         <p className="text-xs text-slate-300 mt-1 line-clamp-2">{a.text}</p>
@@ -711,7 +742,7 @@ export default function DailyMemorizationCard({ quizzerId, canManage = false }) 
                     </div>
                   </div>
 
-                  {levelPickerItemId === a.id && (
+                  {!isBeginnerQuizzer && levelPickerItemId === a.id && (
                     <div className="rounded-xl bg-[#0b0f19] border border-slate-700/80 p-3 space-y-2">
                       <div className="flex items-center justify-between gap-2 text-[11px]">
                         <span className="font-bold text-slate-200">
