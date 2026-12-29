@@ -216,9 +216,9 @@ export default function StudyHubPage() {
   const [progressMap, setProgressMap] = useState(() => new Map());
   const [search, setSearch] = useState('');
   const [showVerseNums, setShowVerseNums] = useState(true);
-  const [show1x, setShow1x] = useState(true);
-  const [show2x, setShow2x] = useState(true);
-  const [show3x, setShow3x] = useState(true);
+  const [show1x, setShow1x] = useState(false);
+  const [show2x, setShow2x] = useState(false);
+  const [show3x, setShow3x] = useState(false);
   const [xrefWord, setXrefWord] = useState(null);
 
   // Audio / TTS
@@ -742,31 +742,56 @@ export default function StudyHubPage() {
     }
   };
 
+  const uniqueBegByVerseId = useMemo(() => {
+    const map = new Map();
+    for (const item of uniqueBeginnings?.items || []) {
+      map.set(Number(item.verse_id), Number(item.wordCount) || 0);
+    }
+    return map;
+  }, [uniqueBeginnings]);
+
   const renderHighlightedText = (verse) => {
     const bucket = concordance.byVerse?.[verse.id];
     const oneSet = show1x ? new Set(bucket?.oneX || []) : new Set();
     const twoSet = show2x ? new Set(bucket?.twoX || []) : new Set();
     const threeSet = show3x ? new Set(bucket?.threeX || []) : new Set();
+    const ubCount = uniqueBegByVerseId.get(Number(verse.id)) || 0;
 
-    if (oneSet.size === 0 && twoSet.size === 0 && threeSet.size === 0) {
+    if (ubCount === 0 && oneSet.size === 0 && twoSet.size === 0 && threeSet.size === 0) {
       return verse.text;
     }
 
+    let wordIdx = 0;
     return verse.text.split(/(\s+)/).map((token, idx) => {
-      const clean = cleanTokenClient(token);
-      if (!clean) return <React.Fragment key={idx}>{token}</React.Fragment>;
+      if (!token) return null;
+      if (/^\s+$/.test(token)) {
+        if (wordIdx > 0 && wordIdx < ubCount) {
+          return (
+            <span key={idx} className="underline decoration-amber-400 decoration-2 underline-offset-4">
+              {token}
+            </span>
+          );
+        }
+        return <React.Fragment key={idx}>{token}</React.Fragment>;
+      }
 
+      const isUniqueStart = wordIdx < ubCount;
+      wordIdx += 1;
+
+      const clean = cleanTokenClient(token);
       let freq = 0;
       let style = '';
-      if (oneSet.has(clean)) {
-        freq = 1;
-        style = 'bg-amber-500/25 text-amber-200 border-amber-500/40 hover:bg-amber-500/40';
-      } else if (twoSet.has(clean)) {
-        freq = 2;
-        style = 'bg-sky-500/25 text-sky-200 border-sky-500/40 hover:bg-sky-500/40';
-      } else if (threeSet.has(clean)) {
-        freq = 3;
-        style = 'bg-violet-500/25 text-violet-200 border-violet-500/40 hover:bg-violet-500/40';
+      if (clean) {
+        if (oneSet.has(clean)) {
+          freq = 1;
+          style = 'bg-amber-500/25 text-amber-200 border-amber-500/40 hover:bg-amber-500/40';
+        } else if (twoSet.has(clean)) {
+          freq = 2;
+          style = 'bg-sky-500/25 text-sky-200 border-sky-500/40 hover:bg-sky-500/40';
+        } else if (threeSet.has(clean)) {
+          freq = 3;
+          style = 'bg-violet-500/25 text-violet-200 border-violet-500/40 hover:bg-violet-500/40';
+        }
       }
 
       if (freq > 0) {
@@ -775,13 +800,30 @@ export default function StudyHubPage() {
             key={idx}
             type="button"
             onClick={() => openCrossRef(clean)}
-            className={`inline px-1 rounded border font-semibold transition cursor-pointer ${style}`}
-            title={`${freq}x word in ${divisionScope} material — click for cross-references`}
+            className={`inline px-1 rounded border font-semibold transition cursor-pointer ${style}${
+              isUniqueStart ? ' underline decoration-amber-400 decoration-2 underline-offset-4' : ''
+            }`}
+            title={`${freq}x word in ${divisionScope} material — click for cross-references${
+              isUniqueStart ? ` (also part of unique beginning)` : ''
+            }`}
           >
             {token}
           </button>
         );
       }
+
+      if (isUniqueStart) {
+        return (
+          <span
+            key={idx}
+            className="text-amber-100 font-semibold underline decoration-amber-400 decoration-2 underline-offset-4"
+            title={`Unique beginning (${ubCount} ${ubCount === 1 ? 'word' : 'words'} in ${divisionScope} material)`}
+          >
+            {token}
+          </span>
+        );
+      }
+
       return <React.Fragment key={idx}>{token}</React.Fragment>;
     });
   };
