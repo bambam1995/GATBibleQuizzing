@@ -5645,6 +5645,232 @@ function createApiRouter(io, getNetworkInfo, port) {
     res.json({ ok: true });
   });
 
+  // =========================================================================
+  // UPCI LIVE TOURNAMENT VIEWER PROXY (upcquiz.com/results/*)
+  // =========================================================================
+  const UPCI_LIVE_BASE = 'https://upcquiz.com/results/';
+  const UPCI_LIVE_DEFAULT_PAGE = 'livegames.php?expire=30';
+  const UPCI_LIVE_CACHE_TTL_MS = 20000;
+  const UPCI_LIVE_PATH_RE = /^[a-zA-Z0-9_/-]+\.php(\?[a-zA-Z0-9_=&%.,+-]*)?$/;
+  const upciLiveCache = new Map();
+
+  function rewriteUpciLiveHtml(rawHtml, sourceUrl) {
+    let html = String(rawHtml || '');
+
+    // Strip upstream auto-refresh meta tags so React timer owns refresh cadence
+    html = html.replace(/<meta[^>]+http-equiv=["']?refresh["']?[^>]*>/gi, '');
+
+    // Rewrite relative href/src attributes to absolute https://upcquiz.com/... URLs
+    html = html.replace(/\b(href|src)=(["'])([^"']+)\2/gi, (match, attr, quote, val) => {
+      const trimmed = String(val || '').trim();
+      if (
+        !trimmed ||
+        trimmed.startsWith('#') ||
+        /^javascript:/i.test(trimmed) ||
+        /^data:/i.test(trimmed) ||
+        /^mailto:/i.test(trimmed)
+      ) {
+        return match;
+      }
+      try {
+        const abs = new URL(trimmed, sourceUrl).href;
+        return `${attr}=${quote}${abs}${quote}`;
+      } catch (_) {
+        return match;
+      }
+    });
+
+    const darkStyleBlock = `
+<style id="sword-drills-dark-theme">
+  :root { color-scheme: dark; }
+  html, body {
+    background: #0b0f19 !important;
+    color: #e2e8f0 !important;
+    font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif !important;
+    margin: 0 !important;
+    padding: 16px !important;
+    max-width: 100% !important;
+    overflow-x: auto !important;
+    box-sizing: border-box !important;
+  }
+  *, *::before, *::after {
+    box-sizing: border-box !important;
+  }
+  p, div, span, font, td, th, li, h1, h2, h3, h4, strong, b {
+    color: #e2e8f0 !important;
+    font-family: inherit !important;
+  }
+  .style1, .stylesize8, .stylesize18 {
+    color: #e2e8f0 !important;
+    font-size: 13px !important;
+  }
+  .stylesize18 {
+    font-size: 18px !important;
+    font-weight: 800 !important;
+    color: #f8fafc !important;
+  }
+  .style2 {
+    color: #f8fafc !important;
+  }
+  h1, h2, h3 {
+    color: #f8fafc !important;
+    font-weight: 800 !important;
+  }
+  table {
+    width: 100% !important;
+    max-width: 100% !important;
+    border-collapse: collapse !important;
+    background: #111827 !important;
+    border: 1px solid #334155 !important;
+    border-radius: 10px !important;
+    overflow: hidden !important;
+    margin-bottom: 12px !important;
+  }
+  th, td {
+    background-color: #111827 !important;
+    border: 1px solid #1e293b !important;
+    padding: 8px 10px !important;
+    color: #e2e8f0 !important;
+    font-size: 13px !important;
+  }
+  tr:nth-child(even) td {
+    background-color: #0f172a !important;
+  }
+  th, tr[bgcolor] td, td[bgcolor] {
+    background-color: #1e293b !important;
+    color: #f8fafc !important;
+  }
+  a, a:link, a:visited {
+    color: #38bdf8 !important;
+    text-decoration: underline !important;
+    text-underline-offset: 2px;
+  }
+  a:hover, a:active {
+    color: #7dd3fc !important;
+  }
+  hr {
+    border: none !important;
+    border-top: 1px solid #334155 !important;
+    margin: 14px 0 !important;
+  }
+  img {
+    max-width: 100% !important;
+    height: auto !important;
+  }
+</style>`;
+
+    const navBridgeScript = `
+<script>
+  document.addEventListener('click', function (e) {
+    var a = e.target && e.target.closest ? e.target.closest('a[href]') : null;
+    if (!a) return;
+    var href = a.getAttribute('href') || '';
+    if (!href || href.charAt(0) === '#') return;
+    try {
+      var u = new URL(href, '${sourceUrl}');
+      if (u.origin === 'https://upcquiz.com' && u.pathname.indexOf('/results/') === 0 && /\\.php$/i.test(u.pathname)) {
+        e.preventDefault();
+        var rel = u.pathname.slice('/results/'.length) + (u.search || '');
+        window.parent.postMessage({ type: 'upci-live-nav', page: rel }, '*');
+        return;
+      }
+      e.preventDefault();
+      window.open(u.href, '_blank', 'noopener,noreferrer');
+    } catch (_) {}
+  }, true);
+</script>`;
+
+    if (/<\/head>/i.test(html)) {
+      html = html.replace(/<\/head>/i, `${darkStyleBlock}\n</head>`);
+    } else {
+      html = `${darkStyleBlock}\n${html}`;
+    }
+
+    if (/<\/body>/i.test(html)) {
+      html = html.replace(/<\/body>/i, `${navBridgeScript}\n</body>`);
+    } else {
+      html = `${html}\n${navBridgeScript}`;
+    }
+
+    return html;
+  }
+
+  router.get('/upci-live', async (req, res) => {
+    const rawPage = req.query.page !== undefined ? String(req.query.page).trim() : '';
+    const page = rawPage || UPCI_LIVE_DEFAULT_PAGE;
+
+    if (
+      page.includes('..') ||
+      page.startsWith('/') ||
+      /^[a-zA-Z]+:/.test(page) ||
+      !UPCI_LIVE_PATH_RE.test(page)
+    ) {
+      return res.status(400).json({ error: 'Invalid UPCI Live page path.' });
+    }
+
+    let resolvedUrl;
+    try {
+      const u = new URL(page, UPCI_LIVE_BASE);
+      if (u.origin !== 'https://upcquiz.com' || !u.pathname.startsWith('/results/')) {
+        return res.status(400).json({ error: 'Invalid UPCI Live target URL.' });
+      }
+      resolvedUrl = u.href;
+    } catch (_) {
+      return res.status(400).json({ error: 'Invalid UPCI Live URL.' });
+    }
+
+    const now = Date.now();
+    const force = req.query.refresh === '1';
+    const cachedEntry = upciLiveCache.get(page);
+    if (!force && cachedEntry && now - cachedEntry.cachedAt < UPCI_LIVE_CACHE_TTL_MS) {
+      return res.json({
+        ...cachedEntry.payload,
+        cached: true
+      });
+    }
+
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 10000);
+    try {
+      const upstream = await fetch(resolvedUrl, {
+        signal: controller.signal,
+        headers: {
+          'User-Agent': 'SwordDrills-UPCI-LiveViewer/1.0',
+          Accept: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.8'
+        }
+      });
+      if (!upstream.ok) {
+        return res.status(502).json({
+          error: `upcquiz.com returned HTTP ${upstream.status}. Please try again in a moment.`
+        });
+      }
+      const rawHtml = await upstream.text();
+      const hasLiveQuizzes = !/there are no live quizzes at this time/i.test(rawHtml);
+      const rewrittenHtml = rewriteUpciLiveHtml(rawHtml, resolvedUrl);
+      const payload = {
+        ok: true,
+        page,
+        sourceUrl: resolvedUrl,
+        hasLiveQuizzes,
+        fetchedAt: new Date().toISOString(),
+        cached: false,
+        html: rewrittenHtml
+      };
+      upciLiveCache.set(page, { cachedAt: now, payload });
+      if (upciLiveCache.size > 40) {
+        const oldestKey = upciLiveCache.keys().next().value;
+        upciLiveCache.delete(oldestKey);
+      }
+      res.json(payload);
+    } catch (_) {
+      res.status(502).json({
+        error: 'Could not reach upcquiz.com right now. Please try again in a moment.'
+      });
+    } finally {
+      clearTimeout(timeoutId);
+    }
+  });
+
   return router;
 }
 

@@ -13,6 +13,7 @@ import QuotingSessionPage from './pages/QuotingSessionPage';
 import ChannelsPage from './pages/ChannelsPage';
 import SchedulePage from './pages/SchedulePage';
 import RuleManualPage from './pages/RuleManualPage';
+import UpciLivePage from './pages/UpciLivePage';
 
 function AppShell() {
   const { currentUser, authLoading, activeTab } = useApp();
@@ -43,6 +44,7 @@ function AppShell() {
       {activeTab === 'mockquiz' && <MockQuizPage />}
       {activeTab === 'quoting' && <QuotingSessionPage />}
       {activeTab === 'channels' && <ChannelsPage />}
+      {activeTab === 'upcilive' && <UpciLivePage />}
       {activeTab === 'schedule' && <SchedulePage />}
       {activeTab === 'rules' && <RuleManualPage />}
     </Layout>

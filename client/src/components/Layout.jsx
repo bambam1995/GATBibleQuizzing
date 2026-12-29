@@ -34,7 +34,8 @@ import {
   History,
   Eye,
   Lock,
-  ShieldCheck
+  ShieldCheck,
+  Radio
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { apiFetch, downloadWithAuth, formatRelativeTime, urlBase64ToUint8Array, MEMORIZATION_METHODS } from '../utils/api';
@@ -62,6 +63,7 @@ const NAV_GROUPS = [
     title: 'Team & Resources',
     items: [
       { id: 'channels', label: 'Channels', icon: MessageSquare },
+      { id: 'upcilive', label: 'UPCI Live', icon: Radio },
       { id: 'schedule', label: 'Schedule', icon: Calendar },
       { id: 'rules', label: 'Rule Manual', icon: FileText }
     ]
@@ -1068,7 +1070,7 @@ export default function Layout({ children }) {
             Sword Drills • <span className="text-slate-400 font-semibold">{currentUser.team?.name || 'UPCI Bible Quizzing'}</span>
           </div>
           <div className="flex items-center gap-4">
-            {['dashboard', 'history', 'study', 'questionsets', 'channels', 'schedule', 'rules']
+            {['dashboard', 'history', 'study', 'questionsets', 'channels', 'upcilive', 'schedule', 'rules']
               .filter((id) => visibleNav.some((n) => n.id === id))
               .map((id) => {
                 const item = visibleNav.find((n) => n.id === id);
