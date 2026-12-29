@@ -2580,6 +2580,54 @@ function createApiRouter(io, getNetworkInfo, port) {
     res.json({ ok: true });
   });
 
+  function defaultMatchMeta() {
+    return {
+      red_on_time: false,
+      blue_on_time: false,
+      red_sub_to_left: 1,
+      blue_sub_to_left: 1,
+      red_denied_contests: 0,
+      blue_denied_contests: 0,
+      red_withdrawn_contests: 0,
+      blue_withdrawn_contests: 0,
+      in_overtime: false,
+      ot_timeout_awarded: false,
+      pending_reread_team: null,
+      pending_reread_points: null,
+      match_decided: false
+    };
+  }
+
+  function normalizeMatchRoster(rawRoster = {}) {
+    const normalizeSide = (side, list = []) => {
+      const safeList = Array.isArray(list) ? list : [];
+      const result = [];
+      for (let seat = 1; seat <= 5; seat++) {
+        const existing = safeList.find((s) => Number(s.seat) === seat) || safeList[seat - 1];
+        const isActive = seat <= 3;
+        result.push({
+          seat,
+          active: existing?.active !== undefined ? Boolean(existing.active) : isActive,
+          is_captain: seat === 3,
+          quizzer_id: existing?.quizzer_id || null,
+          name: existing?.name || (isActive ? `${side === 'red' ? 'Red' : 'Blue'} Seat ${seat}` : `${side === 'red' ? 'Red' : 'Blue'} Sub ${seat - 3}`),
+          correct: Number(existing?.correct || 0),
+          errors: Number(existing?.errors || 0),
+          fouls: Number(existing?.fouls || 0),
+          points: Number(existing?.points || 0),
+          quizzed_out: Boolean(existing?.quizzed_out),
+          errored_out: Boolean(existing?.errored_out),
+          fouled_out: Boolean(existing?.fouled_out)
+        });
+      }
+      return result;
+    };
+    return {
+      red: normalizeSide('red', rawRoster.red),
+      blue: normalizeSide('blue', rawRoster.blue)
+    };
+  }
+
   function hydrateMatch(matchRow) {
     if (!matchRow) return null;
     const events = db.prepare(`
@@ -2592,25 +2640,41 @@ function createApiRouter(io, getNetworkInfo, port) {
       ...e,
       verse_ref: e.book ? `${e.book} ${e.chapter}:${e.verse}` : null
     }));
+    let parsedMeta = {};
+    try {
+      parsedMeta = JSON.parse(matchRow.meta_json || '{}');
+    } catch (_) {}
+    let parsedRoster = {};
+    try {
+      parsedRoster = JSON.parse(matchRow.roster_json || '{}');
+    } catch (_) {}
     return {
       ...matchRow,
       rules: JSON.parse(matchRow.rules_json || '{}'),
-      roster: JSON.parse(matchRow.roster_json || '{}'),
+      roster: normalizeMatchRoster(parsedRoster),
+      meta: { ...defaultMatchMeta(), ...parsedMeta },
       events
     };
   }
 
   router.get('/matches', (req, res) => {
-    const rows = db.prepare('SELECT * FROM matches WHERE team_id = ? ORDER BY id DESC LIMIT 20').all(req.user.team_id);
-    res.json(rows.map((m) => ({
-      ...m,
-      rules: JSON.parse(m.rules_json || '{}'),
-      roster: JSON.parse(m.roster_json || '{}')
-    })));
+    const rows = db.prepare('SELECT * FROM matches WHERE team_id = ? ORDER BY id DESC LIMIT 50').all(req.user.team_id);
+    res.json(rows.map((m) => {
+      let parsedMeta = {};
+      let parsedRoster = {};
+      try { parsedMeta = JSON.parse(m.meta_json || '{}'); } catch (_) {}
+      try { parsedRoster = JSON.parse(m.roster_json || '{}'); } catch (_) {}
+      return {
+        ...m,
+        rules: JSON.parse(m.rules_json || '{}'),
+        roster: normalizeMatchRoster(parsedRoster),
+        meta: { ...defaultMatchMeta(), ...parsedMeta }
+      };
+    }));
   });
 
-  router.post('/matches', (req, res) => {
-    const { division = 'junior', red_team_name = 'Red Team', blue_team_name = 'Blue Team', roster } = req.body;
+  router.post('/matches', async (req, res) => {
+    const { division = 'junior', red_team_name = 'Red Team', blue_team_name = 'Blue Team', roster } = req.body || {};
     const rawDiv = String(division || 'junior').toLowerCase();
     const normalizedPresetId =
       rawDiv.includes('senior') || rawDiv.includes('intermediate') || rawDiv.includes('experienced') ? 'senior' : 'junior';
@@ -2618,40 +2682,46 @@ function createApiRouter(io, getNetworkInfo, port) {
       || db.prepare('SELECT * FROM division_presets LIMIT 1').get();
 
     const quizzers = db.prepare("SELECT id, name FROM users WHERE team_id = ? AND role = 'quizzer' ORDER BY id ASC").all(req.user.team_id);
-    const makeEmptySeat = (side, seatNum, linkedUser = null) => ({
+    const makeSeat = (side, seatNum, linkedUser = null) => ({
       seat: seatNum,
+      active: seatNum <= 3,
+      is_captain: seatNum === 3,
       quizzer_id: linkedUser?.id || null,
-      name: linkedUser?.name || `${side === 'red' ? 'Red' : 'Blue'} Seat ${seatNum}`,
+      name: linkedUser?.name || (seatNum <= 3 ? `${side === 'red' ? 'Red' : 'Blue'} Seat ${seatNum}` : `${side === 'red' ? 'Red' : 'Blue'} Sub ${seatNum - 3}`),
       correct: 0,
       errors: 0,
       fouls: 0,
+      points: 0,
       quizzed_out: false,
       errored_out: false,
       fouled_out: false
     });
-    const seatCount = 3;
-    const defaultRoster = roster || {
-      red: Array.from({ length: seatCount }, (_, idx) => makeEmptySeat('red', idx + 1, idx === 0 ? quizzers[0] : null)),
-      blue: Array.from({ length: seatCount }, (_, idx) => makeEmptySeat('blue', idx + 1, idx === 0 ? quizzers[1] : null))
-    };
+    const defaultRoster = roster
+      ? normalizeMatchRoster(roster)
+      : {
+          red: [1, 2, 3, 4, 5].map((s) => makeSeat('red', s, s === 1 ? quizzers[0] : null)),
+          blue: [1, 2, 3, 4, 5].map((s) => makeSeat('blue', s, s === 1 ? quizzers[1] : null))
+        };
 
     const id = db.prepare(`
       INSERT INTO matches (
         team_id, division, red_team_name, blue_team_name,
         red_timeouts_left, blue_timeouts_left,
-        rules_json, roster_json
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        rules_json, roster_json, meta_json, status
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'active')
     `).run(
       req.user.team_id,
       preset.name,
-      red_team_name,
-      blue_team_name,
+      String(red_team_name || 'Red Team').trim(),
+      String(blue_team_name || 'Blue Team').trim(),
       preset.timeouts_per_team,
       preset.timeouts_per_team,
       JSON.stringify(preset),
-      JSON.stringify(defaultRoster)
+      JSON.stringify(defaultRoster),
+      JSON.stringify(defaultMatchMeta())
     ).lastInsertRowid;
 
+    await syncCloudDb();
     const created = db.prepare('SELECT * FROM matches WHERE id = ?').get(id);
     res.status(201).json(hydrateMatch(created));
   });
@@ -2662,44 +2732,51 @@ function createApiRouter(io, getNetworkInfo, port) {
     res.json(hydrateMatch(row));
   });
 
-  router.patch('/matches/:id/roster', (req, res) => {
-    const { red_team_name, blue_team_name, roster } = req.body;
+  router.delete('/matches/:id', async (req, res) => {
+    const match = db.prepare('SELECT id, team_id FROM matches WHERE id = ? AND team_id = ?').get(req.params.id, req.user.team_id);
+    if (!match) return res.status(404).json({ error: 'Match not found' });
+    db.prepare('DELETE FROM match_events WHERE match_id = ?').run(match.id);
+    db.prepare('DELETE FROM matches WHERE id = ? AND team_id = ?').run(match.id, req.user.team_id);
+    await syncCloudDb();
+    res.json({ ok: true });
+  });
+
+  router.patch('/matches/:id/roster', async (req, res) => {
+    const { red_team_name, blue_team_name, roster } = req.body || {};
     const match = db.prepare('SELECT * FROM matches WHERE id = ? AND team_id = ?').get(req.params.id, req.user.team_id);
     if (!match) return res.status(404).json({ error: 'Match not found' });
+    const nextRoster = roster ? normalizeMatchRoster(roster) : null;
     db.prepare(`
       UPDATE matches
       SET red_team_name = ?, blue_team_name = ?, roster_json = ?, updated_at = datetime('now')
       WHERE id = ?
     `).run(
-      red_team_name || match.red_team_name,
-      blue_team_name || match.blue_team_name,
-      roster ? JSON.stringify(roster) : match.roster_json,
+      red_team_name ? String(red_team_name).trim() : match.red_team_name,
+      blue_team_name ? String(blue_team_name).trim() : match.blue_team_name,
+      nextRoster ? JSON.stringify(nextRoster) : match.roster_json,
       match.id
     );
+    await syncCloudDb();
     res.json(hydrateMatch(db.prepare('SELECT * FROM matches WHERE id = ?').get(match.id)));
   });
 
-  router.post('/matches/:id/events', (req, res) => {
+  router.post('/matches/:id/substitute', async (req, res) => {
     const matchId = Number(req.params.id);
-    const {
-      team,
-      seat,
-      quizzer_id,
-      quizzer_name,
-      verse_id,
-      result,
-      foul_type,
-      question_type = 'Question',
-      question_points = null,
-      response_time_sec = null,
-      notes = ''
-    } = req.body;
-
+    const { team, activeSeat, benchSeat, useSubTimeout = false, notes = '' } = req.body || {};
+    if (!['red', 'blue'].includes(team)) {
+      return res.status(400).json({ error: 'Invalid team side' });
+    }
     const match = db.prepare('SELECT * FROM matches WHERE id = ? AND team_id = ?').get(matchId, req.user.team_id);
     if (!match) return res.status(404).json({ error: 'Match not found' });
 
-    const rules = JSON.parse(match.rules_json || '{}');
-    const roster = JSON.parse(match.roster_json || '{"red":[],"blue":[]}');
+    const roster = normalizeMatchRoster(JSON.parse(match.roster_json || '{}'));
+    const meta = { ...defaultMatchMeta(), ...JSON.parse(match.meta_json || '{}') };
+    const sideList = roster[team];
+    const activeSlot = sideList.find((s) => s.seat === Number(activeSeat) && s.seat <= 3);
+    const benchSlot = sideList.find((s) => s.seat === Number(benchSeat) && s.seat >= 4);
+    if (!activeSlot || !benchSlot) {
+      return res.status(400).json({ error: 'Select one active seat (#1–3) and one bench sub (#4–5).' });
+    }
 
     const prevMatchState = {
       red_score: match.red_score,
@@ -2711,7 +2788,127 @@ function createApiRouter(io, getNetworkInfo, port) {
       red_timeouts_left: match.red_timeouts_left,
       blue_timeouts_left: match.blue_timeouts_left,
       current_question: match.current_question,
-      roster_json: match.roster_json
+      roster_json: match.roster_json,
+      meta_json: match.meta_json || '{}',
+      status: match.status || 'active'
+    };
+
+    const outName = activeSlot.name;
+    const inName = benchSlot.name;
+
+    // Swap player identity & accumulated stats between active & bench slots
+    const fields = ['quizzer_id', 'name', 'correct', 'errors', 'fouls', 'points', 'quizzed_out', 'errored_out', 'fouled_out'];
+    for (const f of fields) {
+      const tmp = activeSlot[f];
+      activeSlot[f] = benchSlot[f];
+      benchSlot[f] = tmp;
+    }
+
+    let subNote = `Sub: ${inName} IN for ${outName} (Seat #${activeSlot.seat})`;
+    if (useSubTimeout) {
+      const key = `${team}_sub_to_left`;
+      if (meta[key] > 0) {
+        meta[key] -= 1;
+        subNote += ' [Used Sub TO]';
+      } else {
+        subNote += ' [Free Sub]';
+      }
+    } else {
+      subNote += ' [Free Sub]';
+    }
+    if (notes) subNote += ` — ${notes}`;
+
+    db.transaction(() => {
+      db.prepare(`
+        INSERT INTO match_events (
+          match_id, question_number, team, quizzer_id, quizzer_name,
+          result, question_type, points_delta, prev_match_state_json, notes
+        ) VALUES (?, ?, ?, ?, ?, 'substitution', 'Sub', 0, ?, ?)
+      `).run(matchId, match.current_question, team, activeSlot.quizzer_id, inName, JSON.stringify(prevMatchState), subNote);
+
+      db.prepare(`
+        UPDATE matches SET roster_json = ?, meta_json = ?, updated_at = datetime('now') WHERE id = ?
+      `).run(JSON.stringify(roster), JSON.stringify(meta), matchId);
+    })();
+
+    await syncCloudDb();
+    res.json({ ok: true, match: hydrateMatch(db.prepare('SELECT * FROM matches WHERE id = ?').get(matchId)) });
+  });
+
+  router.post('/matches/:id/complete', async (req, res) => {
+    const matchId = Number(req.params.id);
+    const match = db.prepare('SELECT * FROM matches WHERE id = ? AND team_id = ?').get(matchId, req.user.team_id);
+    if (!match) return res.status(404).json({ error: 'Match not found' });
+
+    const roster = normalizeMatchRoster(JSON.parse(match.roster_json || '{}'));
+    const meta = { ...defaultMatchMeta(), ...JSON.parse(match.meta_json || '{}'), match_decided: true };
+
+    db.transaction(() => {
+      db.prepare(`
+        UPDATE matches SET status = 'completed', meta_json = ?, updated_at = datetime('now') WHERE id = ?
+      `).run(JSON.stringify(meta), matchId);
+
+      const seenIds = new Set();
+      for (const side of ['red', 'blue']) {
+        for (const s of roster[side] || []) {
+          if (!s.quizzer_id || seenIds.has(s.quizzer_id)) continue;
+          if (s.correct === 0 && s.errors === 0 && s.fouls === 0) continue;
+          seenIds.add(s.quizzer_id);
+          logActivity(
+            req.user.team_id,
+            s.quizzer_id,
+            req.user,
+            'game',
+            `Mock Quiz — ${match.red_team_name} vs ${match.blue_team_name}`,
+            `${s.points} pts • ${s.correct}✓ ${s.errors}✗ ${s.fouls}F${s.quizzed_out ? ' • Quiz-Out' : ''} (Final: ${match.red_score}–${match.blue_score})`,
+            { source_ref: `match:${matchId}:q:${s.quizzer_id}`, match_id: matchId, points: s.points, correct: s.correct, errors: s.errors }
+          );
+        }
+      }
+    })();
+
+    await syncCloudDb();
+    res.json({ ok: true, match: hydrateMatch(db.prepare('SELECT * FROM matches WHERE id = ?').get(matchId)) });
+  });
+
+  router.post('/matches/:id/events', async (req, res) => {
+    const matchId = Number(req.params.id);
+    const {
+      team,
+      seat,
+      quizzer_id,
+      quizzer_name,
+      verse_id,
+      result,
+      foul_type,
+      question_type = 'Direct',
+      question_points = null,
+      response_time_sec = null,
+      interrupted = false,
+      is_coach_foul = false,
+      notes = ''
+    } = req.body || {};
+
+    const match = db.prepare('SELECT * FROM matches WHERE id = ? AND team_id = ?').get(matchId, req.user.team_id);
+    if (!match) return res.status(404).json({ error: 'Match not found' });
+
+    const rules = JSON.parse(match.rules_json || '{}');
+    const roster = normalizeMatchRoster(JSON.parse(match.roster_json || '{}'));
+    const meta = { ...defaultMatchMeta(), ...JSON.parse(match.meta_json || '{}') };
+
+    const prevMatchState = {
+      red_score: match.red_score,
+      blue_score: match.blue_score,
+      red_errors: match.red_errors,
+      blue_errors: match.blue_errors,
+      red_fouls: match.red_fouls,
+      blue_fouls: match.blue_fouls,
+      red_timeouts_left: match.red_timeouts_left,
+      blue_timeouts_left: match.blue_timeouts_left,
+      current_question: match.current_question,
+      roster_json: match.roster_json,
+      meta_json: match.meta_json || '{}',
+      status: match.status || 'active'
     };
 
     let redScore = match.red_score;
@@ -2727,176 +2924,184 @@ function createApiRouter(io, getNetworkInfo, port) {
     let pointsDelta = 0;
     let bonusAwardedText = '';
     let triggerRebound = false;
+    let questionAdvanced = false;
+    let autoFoulNote = '';
 
+    const regCount = Number(rules.question_count) || (String(match.division || '').toLowerCase().includes('senior') ? 20 : 15);
+    const oppTeam = team === 'red' ? 'blue' : 'red';
     const teamRoster = team ? (roster[team] || []) : [];
-    const seatObj = seat ? teamRoster.find((s) => s.seat === Number(seat)) : null;
-    const effectiveQuizzerId = quizzer_id || seatObj?.quizzer_id || null;
-    const effectiveQuizzerName = quizzer_name || seatObj?.name || (team === 'red' ? match.red_team_name : match.blue_team_name);
+    const seatObj = !is_coach_foul && seat ? teamRoster.find((s) => s.seat === Number(seat)) : null;
+    const effectiveQuizzerId = is_coach_foul ? null : (quizzer_id || seatObj?.quizzer_id || null);
+    const effectiveQuizzerName = is_coach_foul
+      ? `${team === 'red' ? match.red_team_name : match.blue_team_name} Coach`
+      : (quizzer_name || seatObj?.name || (team === 'red' ? match.red_team_name : match.blue_team_name));
 
     const qVal = Number(question_points) > 0 ? Number(question_points) : (rules.points_correct || 20);
 
-    if (result === 'correct' || result === 'bonus_correct' || result === 'reread_correct') {
-      const basePts = result === 'bonus_correct' ? Math.round(qVal / 2) : qVal;
-      pointsDelta = basePts;
-
-      if (seatObj) {
-        const hadCorrectBefore = seatObj.correct > 0;
-        const wasQuizzedOutBefore = Boolean(seatObj.quizzed_out);
-        seatObj.correct += 1;
-        if (seatObj.correct >= (rules.quiz_out_correct || 6)) {
-          seatObj.quizzed_out = true;
-          if (!wasQuizzedOutBefore && (result === 'correct' || result === 'reread_correct')) {
-            pointsDelta += 10;
-            bonusAwardedText += ' (+10 Quiz-Out Bonus)';
-          }
-        }
-        if (!hadCorrectBefore && (result === 'correct' || result === 'reread_correct')) {
-          const scorersCount = teamRoster.filter((s) => s.correct > 0).length;
-          if (scorersCount === 3 && rules.third_quizzer_bonus) {
-            pointsDelta += rules.third_quizzer_bonus;
-            bonusAwardedText += ` (+${rules.third_quizzer_bonus} 3rd-Quizzer Bonus)`;
-          } else if (scorersCount === 4 && rules.fourth_quizzer_bonus) {
-            pointsDelta += rules.fourth_quizzer_bonus;
-            bonusAwardedText += ` (+${rules.fourth_quizzer_bonus} 4th-Quizzer Bonus)`;
-          } else if (scorersCount === 5 && rules.fifth_quizzer_bonus) {
-            pointsDelta += rules.fifth_quizzer_bonus;
-            bonusAwardedText += ` (+${rules.fifth_quizzer_bonus} 5th-Quizzer Bonus)`;
-          }
-        }
+    if (result === 'on_time') {
+      if (meta[`${team}_on_time`]) {
+        return res.status(400).json({ error: 'On-Time bonus has already been awarded to this team.' });
       }
-
-      if (team === 'red') redScore += pointsDelta;
-      if (team === 'blue') blueScore += pointsDelta;
-      currentQuestion += 1;
-    } else if (result === 'on_time') {
+      meta[`${team}_on_time`] = true;
       pointsDelta = 10;
       if (team === 'red') redScore += 10;
       if (team === 'blue') blueScore += 10;
-      bonusAwardedText = ' (+10 On-Time Bonus)';
-    } else if (result === 'error' || result === 'bonus_error') {
+      bonusAwardedText = ' (+10 On-Time Reporting Bonus)';
+    } else if (result === 'correct' || result === 'reread_correct' || result === 'bonus_correct') {
+      const basePts = result === 'bonus_correct' ? Math.round(qVal / 2) : qVal;
+      pointsDelta = basePts;
+      if (seatObj) {
+        const wasQuizzedOutBefore = Boolean(seatObj.quizzed_out);
+        seatObj.correct += 1;
+        seatObj.points += basePts;
+        if (seatObj.correct >= (rules.quiz_out_correct || 6)) {
+          seatObj.quizzed_out = true;
+          if (!wasQuizzedOutBefore) {
+            pointsDelta += 10;
+            seatObj.points += 10;
+            bonusAwardedText += ' (+10 Quiz-Out Bonus)';
+          }
+        }
+      }
+      if (team === 'red') redScore += pointsDelta;
+      if (team === 'blue') blueScore += pointsDelta;
+      meta.pending_reread_team = null;
+      meta.pending_reread_points = null;
+      currentQuestion += 1;
+      questionAdvanced = true;
+    } else if (result === 'error' || result === 'reread_error' || result === 'bonus_error') {
       const errPenalty = -Math.round(qVal / 2);
-      if (seatObj) {
-        seatObj.errors += 1;
-        if (seatObj.errors >= (rules.error_out_errors || 5)) {
-          seatObj.errored_out = true;
-        }
-      }
-      if (team === 'red') {
-        redErrors += 1;
-        if (result === 'error' && redErrors >= (rules.team_error_threshold || 1)) {
-          pointsDelta = errPenalty;
-          redScore += pointsDelta;
-        }
-      } else if (team === 'blue') {
-        blueErrors += 1;
-        if (result === 'error' && blueErrors >= (rules.team_error_threshold || 1)) {
-          pointsDelta = errPenalty;
-          blueScore += pointsDelta;
-        }
-      }
-      if (result === 'error') {
-        triggerRebound = true;
-      } else {
+      if (result === 'bonus_error') {
+        meta.pending_reread_team = null;
+        meta.pending_reread_points = null;
         currentQuestion += 1;
-      }
-    } else if (result === 'foul') {
-      if (seatObj) {
-        seatObj.fouls += 1;
-        if (seatObj.fouls >= 3) {
-          seatObj.fouled_out = true;
+        questionAdvanced = true;
+      } else {
+        if (seatObj) {
+          seatObj.errors += 1;
+          seatObj.points += errPenalty;
+          if (seatObj.errors >= (rules.error_out_errors || 5)) {
+            seatObj.errored_out = true;
+          }
+        }
+        if (team === 'red') {
+          redErrors += 1;
+          if (redErrors >= (rules.team_error_threshold || 1)) {
+            pointsDelta = errPenalty;
+            redScore += pointsDelta;
+          }
+        } else if (team === 'blue') {
+          blueErrors += 1;
+          if (blueErrors >= (rules.team_error_threshold || 1)) {
+            pointsDelta = errPenalty;
+            blueScore += pointsDelta;
+          }
+        }
+        if (result === 'error' && interrupted) {
+          meta.pending_reread_team = oppTeam;
+          meta.pending_reread_points = qVal;
+          triggerRebound = true;
+          bonusAwardedText = ' [Interrupted — Reread to opposing team for full value]';
+        } else {
+          meta.pending_reread_team = null;
+          meta.pending_reread_points = null;
+          currentQuestion += 1;
+          questionAdvanced = true;
         }
       }
-      const threshold = rules.foul_threshold || 1;
-      const penalty = rules.foul_penalty || -5;
+    } else if (result === 'no_jump' || result === 'reread_no_response') {
+      meta.pending_reread_team = null;
+      meta.pending_reread_points = null;
+      currentQuestion += 1;
+      questionAdvanced = true;
+    } else if (result === 'foul' || result === 'reread_opposing_foul' || result === 'reread_erring_foul') {
+      const penalty = Number(rules.foul_penalty) || -5;
+      if (seatObj && !is_coach_foul) {
+        seatObj.fouls += 1;
+        seatObj.points += penalty;
+        if (seatObj.fouls >= 3) seatObj.fouled_out = true;
+      }
       if (team === 'red') {
         redFouls += 1;
-        if (redFouls >= threshold) {
+        if (redFouls >= (rules.foul_threshold || 1)) {
           pointsDelta = penalty;
           redScore += pointsDelta;
         }
       } else if (team === 'blue') {
         blueFouls += 1;
-        if (blueFouls >= threshold) {
+        if (blueFouls >= (rules.foul_threshold || 1)) {
           pointsDelta = penalty;
           blueScore += pointsDelta;
         }
+      }
+      if (result === 'reread_opposing_foul') {
+        meta.pending_reread_team = null;
+        meta.pending_reread_points = null;
+        currentQuestion += 1;
+        questionAdvanced = true;
+        bonusAwardedText = ' [Reread Opposing Jump — Question Closed]';
+      } else if (result === 'reread_erring_foul') {
+        bonusAwardedText = ' [Erring Team Jump — Restart Reread]';
       }
     } else if (result === 'timeout') {
       if (team === 'red' && redTimeouts > 0) redTimeouts -= 1;
       if (team === 'blue' && blueTimeouts > 0) blueTimeouts -= 1;
     } else if (result === 'sub_timeout') {
-      // Substitution Timeout (UPCI JBQ & SBQ each allow 1 free substitution timeout without consuming 60s timeouts)
-      bonusAwardedText = bonusAwardedText || ' (Substitution Timeout)';
+      const key = `${team}_sub_to_left`;
+      if (meta[key] > 0) meta[key] -= 1;
+      bonusAwardedText = ' (Substitution Timeout)';
+    } else if (result === 'contest_denied') {
+      meta[`${team}_denied_contests`] = (meta[`${team}_denied_contests`] || 0) + 1;
+      bonusAwardedText = ` [Denied #${meta[`${team}_denied_contests`]}]`;
+    } else if (result === 'contest_withdrawn') {
+      const nextW = (meta[`${team}_withdrawn_contests`] || 0) + 1;
+      meta[`${team}_withdrawn_contests`] = nextW;
+      if (nextW === 3 || nextW === 4) {
+        meta[`${team}_denied_contests`] = (meta[`${team}_denied_contests`] || 0) + 1;
+        bonusAwardedText = ` [Withdrawn #${nextW} — counts as Denied #${meta[`${team}_denied_contests`]}]`;
+      } else if (nextW >= 5) {
+        const penalty = Number(rules.foul_penalty) || -5;
+        pointsDelta = penalty;
+        if (team === 'red') { redFouls += 1; redScore += penalty; }
+        if (team === 'blue') { blueFouls += 1; blueScore += penalty; }
+        autoFoulNote = ` [5th+ Withdrawal = ${penalty} Foul]`;
+        bonusAwardedText = autoFoulNote;
+      } else {
+        bonusAwardedText = ` [Withdrawn #${nextW}]`;
+      }
+    } else if (result === 'contest_granted') {
+      bonusAwardedText = ' [Contest Granted / Reversed]';
+    } else if (result === 'point_of_order') {
+      bonusAwardedText = ' [Point of Order]';
     }
 
-    let masteryChange = null;
-    let prevLevel = null;
-    let prevStreak = null;
-    let newLevel = null;
-
-    const tx = db.transaction(() => {
-      if (effectiveQuizzerId && verse_id && ['correct', 'bonus_correct', 'reread_correct', 'error', 'bonus_error'].includes(result)) {
-        const prog = db.prepare(
-          'SELECT * FROM quizzer_progress WHERE quizzer_id = ? AND verse_id = ?'
-        ).get(effectiveQuizzerId, verse_id);
-
-        prevLevel = prog ? prog.mastery_level : 1;
-        prevStreak = prog ? prog.correct_streak : 0;
-        let totalCorrect = prog ? prog.total_correct : 0;
-        let totalErrors = prog ? prog.total_errors : 0;
-        let nextStreak = prevStreak;
-        newLevel = prevLevel;
-
-        if (result === 'correct' || result === 'bonus_correct' || result === 'reread_correct') {
-          totalCorrect += 1;
-          nextStreak = prevStreak + 1;
-          if (prevLevel <= 2) {
-            newLevel = 3;
-          } else if (prevLevel === 3) {
-            if (nextStreak >= 2 || (response_time_sec !== null && Number(response_time_sec) <= 12)) {
-              newLevel = 4;
-            }
-          }
-        } else if (result === 'error' || result === 'bonus_error') {
-          totalErrors += 1;
-          nextStreak = 0;
-          if (prevLevel > 2) {
-            newLevel = prevLevel - 1;
-          }
+    // Automatic 2027 UPCI Overtime & Match Decided detection
+    if (questionAdvanced && currentQuestion > regCount) {
+      if (redScore === blueScore) {
+        meta.in_overtime = true;
+        meta.match_decided = false;
+        if (!meta.ot_timeout_awarded) {
+          meta.ot_timeout_awarded = true;
+          redTimeouts += 1;
+          blueTimeouts += 1;
+          bonusAwardedText += ' [OVERTIME! +1 TO each team]';
         }
-
-        db.prepare(`
-          INSERT INTO quizzer_progress (quizzer_id, verse_id, mastery_level, correct_streak, total_correct, total_errors, last_quizzed_at, updated_at)
-          VALUES (?, ?, ?, ?, ?, ?, datetime('now'), datetime('now'))
-          ON CONFLICT(quizzer_id, verse_id) DO UPDATE SET
-            mastery_level = excluded.mastery_level,
-            correct_streak = excluded.correct_streak,
-            total_correct = excluded.total_correct,
-            total_errors = excluded.total_errors,
-            last_quizzed_at = datetime('now'),
-            updated_at = datetime('now')
-        `).run(effectiveQuizzerId, verse_id, newLevel, nextStreak, totalCorrect, totalErrors);
-
-        const verseRow = db.prepare('SELECT book, chapter, verse FROM verses WHERE id = ?').get(verse_id);
-        if (newLevel >= 3) {
-          autoCompleteTodayAssignment(effectiveQuizzerId, verse_id, req.user.team_id);
-        }
-        masteryChange = {
-          quizzer_id: effectiveQuizzerId,
-          quizzerName: effectiveQuizzerName,
-          verse_id,
-          verseRef: verseRow ? `${verseRow.book} ${verseRow.chapter}:${verseRow.verse}` : `Verse #${verse_id}`,
-          prevLevel,
-          newLevel
-        };
+      } else if (
+        currentQuestion === regCount + 1 ||
+        currentQuestion === regCount + 4 ||
+        currentQuestion > regCount + 4
+      ) {
+        meta.match_decided = true;
       }
+    }
 
+    db.transaction(() => {
       db.prepare(`
         INSERT INTO match_events (
           match_id, question_number, team, quizzer_id, quizzer_name, verse_id,
           result, foul_type, question_type, points_delta, response_time_sec,
           prev_level, prev_streak, new_level, prev_match_state_json, notes
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?, ?)
       `).run(
         matchId,
         match.current_question,
@@ -2906,12 +3111,9 @@ function createApiRouter(io, getNetworkInfo, port) {
         verse_id || null,
         result,
         foul_type || null,
-        question_type,
+        interrupted && question_type ? `${question_type} (Int)` : question_type,
         pointsDelta,
         response_time_sec !== null ? Number(response_time_sec) : null,
-        prevLevel,
-        prevStreak,
-        newLevel,
         JSON.stringify(prevMatchState),
         `${notes}${bonusAwardedText}`.trim()
       );
@@ -2922,33 +3124,29 @@ function createApiRouter(io, getNetworkInfo, port) {
           red_errors = ?, blue_errors = ?,
           red_fouls = ?, blue_fouls = ?,
           red_timeouts_left = ?, blue_timeouts_left = ?,
-          current_question = ?, roster_json = ?,
+          current_question = ?, roster_json = ?, meta_json = ?,
           updated_at = datetime('now')
         WHERE id = ?
       `).run(
         redScore, blueScore, redErrors, blueErrors, redFouls, blueFouls,
-        redTimeouts, blueTimeouts, currentQuestion, JSON.stringify(roster), matchId
+        redTimeouts, blueTimeouts, currentQuestion, JSON.stringify(roster), JSON.stringify(meta), matchId
       );
-    });
+    })();
 
-    tx();
-
-    if (masteryChange) {
-      io.to(`team:${req.user.team_id}`).emit('progress:updated', masteryChange);
-    }
-
+    await syncCloudDb();
     const updatedMatch = hydrateMatch(db.prepare('SELECT * FROM matches WHERE id = ?').get(matchId));
     res.json({
       match: updatedMatch,
-      masteryChange,
-      prevLevel,
-      newLevel,
+      masteryChange: null,
+      prevLevel: null,
+      newLevel: null,
       triggerRebound,
-      reboundTeam: team === 'red' ? 'blue' : 'red'
+      reboundTeam: oppTeam,
+      autoFoul: Boolean(autoFoulNote)
     });
   });
 
-  router.post('/matches/:id/undo', (req, res) => {
+  router.post('/matches/:id/undo', async (req, res) => {
     const matchId = Number(req.params.id);
     const match = db.prepare('SELECT id, team_id FROM matches WHERE id = ? AND team_id = ?').get(matchId, req.user.team_id);
     if (!match) return res.status(404).json({ error: 'Match not found' });
@@ -2963,14 +3161,14 @@ function createApiRouter(io, getNetworkInfo, port) {
 
     const prevState = JSON.parse(lastEvent.prev_match_state_json || '{}');
 
-    const tx = db.transaction(() => {
+    db.transaction(() => {
       db.prepare(`
         UPDATE matches SET
           red_score = ?, blue_score = ?,
           red_errors = ?, blue_errors = ?,
           red_fouls = ?, blue_fouls = ?,
           red_timeouts_left = ?, blue_timeouts_left = ?,
-          current_question = ?, roster_json = ?,
+          current_question = ?, roster_json = ?, meta_json = ?, status = ?,
           updated_at = datetime('now')
         WHERE id = ?
       `).run(
@@ -2984,39 +3182,15 @@ function createApiRouter(io, getNetworkInfo, port) {
         prevState.blue_timeouts_left ?? 2,
         prevState.current_question ?? 1,
         prevState.roster_json ?? '{}',
+        prevState.meta_json ?? '{}',
+        prevState.status ?? 'active',
         matchId
       );
 
-      if (lastEvent.quizzer_id && lastEvent.verse_id && lastEvent.prev_level !== null) {
-        const isCorrect = lastEvent.result === 'correct' || lastEvent.result === 'bonus_correct' || lastEvent.result === 'reread_correct';
-        const isError = lastEvent.result === 'error' || lastEvent.result === 'bonus_error';
-        db.prepare(`
-          UPDATE quizzer_progress SET
-            mastery_level = ?,
-            correct_streak = ?,
-            total_correct = MAX(0, total_correct - ?),
-            total_errors = MAX(0, total_errors - ?),
-            updated_at = datetime('now')
-          WHERE quizzer_id = ? AND verse_id = ?
-        `).run(
-          lastEvent.prev_level,
-          lastEvent.prev_streak ?? 0,
-          isCorrect ? 1 : 0,
-          isError ? 1 : 0,
-          lastEvent.quizzer_id,
-          lastEvent.verse_id
-        );
-      }
-
       db.prepare('DELETE FROM match_events WHERE id = ?').run(lastEvent.id);
-    });
+    })();
 
-    tx();
-
-    if (lastEvent.quizzer_id && lastEvent.verse_id) {
-      io.to(`team:${req.user.team_id}`).emit('progress:updated', { quizzer_id: lastEvent.quizzer_id, verse_id: lastEvent.verse_id });
-    }
-
+    await syncCloudDb();
     const updatedMatch = hydrateMatch(db.prepare('SELECT * FROM matches WHERE id = ?').get(matchId));
     res.json({ ok: true, undoneEvent: lastEvent, match: updatedMatch });
   });
@@ -3027,29 +3201,36 @@ function createApiRouter(io, getNetworkInfo, port) {
 
     const format = (req.query.format || 'json').toLowerCase();
     if (format === 'csv') {
-      const headers = ['Question', 'Team', 'Quizzer', 'Result', 'Type', 'FoulType', 'Points', 'ResponseSec', 'Verse', 'MasteryChange', 'Notes', 'Timestamp'];
-      const rows = [...match.events].reverse().map((e) => [
-        e.question_number,
-        e.team || '',
-        `"${(e.quizzer_name || '').replace(/"/g, '""')}"`,
-        e.result,
-        e.question_type || '',
-        e.foul_type || '',
-        e.points_delta,
-        e.response_time_sec ?? '',
-        `"${e.verse_ref || ''}"`,
-        e.prev_level && e.new_level ? `L${e.prev_level}->L${e.new_level}` : '',
-        `"${(e.notes || '').replace(/"/g, '""')}"`,
-        e.created_at
-      ].join(','));
+      const headers = ['Question', 'Team', 'Quizzer', 'Result', 'Type', 'FoulType', 'Points', 'RedTotal', 'BlueTotal', 'ResponseSec', 'Verse', 'Notes', 'Timestamp'];
+      let runRed = 0;
+      let runBlue = 0;
+      const rows = [...match.events].reverse().map((e) => {
+        if (e.team === 'red') runRed += Number(e.points_delta || 0);
+        if (e.team === 'blue') runBlue += Number(e.points_delta || 0);
+        return [
+          e.question_number,
+          e.team || '',
+          `"${(e.quizzer_name || '').replace(/"/g, '""')}"`,
+          e.result,
+          e.question_type || '',
+          e.foul_type || '',
+          e.points_delta,
+          runRed,
+          runBlue,
+          e.response_time_sec ?? '',
+          `"${e.verse_ref || ''}"`,
+          `"${(e.notes || '').replace(/"/g, '""')}"`,
+          e.created_at
+        ].join(',');
+      });
       const csv = [headers.join(','), ...rows].join('\n');
       res.setHeader('Content-Type', 'text/csv');
-      res.setHeader('Content-Disposition', `attachment; filename="match_${match.id}_summary.csv"`);
+      res.setHeader('Content-Disposition', `attachment; filename="match_${match.id}_scoresheet.csv"`);
       return res.send(csv);
     }
 
     res.setHeader('Content-Type', 'application/json');
-    res.setHeader('Content-Disposition', `attachment; filename="match_${match.id}_summary.json"`);
+    res.setHeader('Content-Disposition', `attachment; filename="match_${match.id}_scoresheet.json"`);
     res.send(JSON.stringify(match, null, 2));
   });
 

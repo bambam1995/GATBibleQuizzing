@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useRef } from 'react';
+import React, { useEffect, useState, useRef, useMemo, useCallback } from 'react';
 import {
   Zap,
   CheckCircle2,
@@ -17,18 +17,47 @@ import {
   ClipboardList,
   ChevronLeft,
   ChevronRight,
+  ChevronDown,
+  ChevronUp,
   Eye,
-  EyeOff
+  EyeOff,
+  BookOpen,
+  History,
+  Printer,
+  ArrowLeftRight,
+  Trophy,
+  Scale,
+  Check
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
-import { apiFetch, downloadWithAuth, MASTERY_META } from '../utils/api';
+import { apiFetch, downloadWithAuth } from '../utils/api';
+import {
+  isSeniorMatch,
+  getOfficialQuestionPoints,
+  computeMatchLockStatus
+} from '../utils/matchCalculations';
+import ScoresheetGrid from '../components/mockquiz/ScoresheetGrid';
+import VerseLookupDrawer from '../components/mockquiz/VerseLookupDrawer';
+import MatchHistoryPanel from '../components/mockquiz/MatchHistoryPanel';
 
-const QUESTION_TYPES = ['Quote', 'Question', 'According-To', 'Completion', 'Bonus/Rebound'];
+const QUESTION_TYPES = [
+  'Direct',
+  'Quotation',
+  'Quotation Completion',
+  'Two-Part',
+  'Three-Part',
+  'Cross Reference',
+  'Cross Reference Quotation'
+];
+
 const FOUL_TYPES = [
-  'Jump Foul / Anticipation',
-  'Mouthing / Talking',
-  'Out of Seat',
-  'Interference'
+  'Buzzer Hold / Table Posture',
+  'Intro Jump Foul (before "Question.")',
+  'Conferring / Eye / Hand Signal',
+  'Unauthorized Response',
+  'Exaggerated Movement / Dropping Buzzer',
+  'Electronics / Looking at Material',
+  'Improper Point of Order / Contest'
 ];
 
 export default function MockQuizPage() {
@@ -41,11 +70,28 @@ export default function MockQuizPage() {
     clearMockQuizQuestionSetId,
     addToast
   } = useApp();
-  const quizzers = users.filter((u) => u.role === 'quizzer');
+  const quizzers = useMemo(() => users.filter((u) => u.role === 'quizzer'), [users]);
 
   const [presets, setPresets] = useState([]);
   const [verses, setVerses] = useState([]);
+  const [concordance, setConcordance] = useState(null);
+  const [matchesList, setMatchesList] = useState([]);
   const [match, setMatch] = useState(null);
+
+  // Mode toggle: Both (Scoresheet + Quizmaster) vs Scoresheet Only
+  const [showQuizmaster, setShowQuizmaster] = useState(true);
+  const [showLog, setShowLog] = useState(true);
+  const [showBenchByTeam, setShowBenchByTeam] = useState({ red: false, blue: false });
+
+  // Drawers / Modals
+  const [lookupOpen, setLookupOpen] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [showFoulModal, setShowFoulModal] = useState(false);
+  const [foulType, setFoulType] = useState(FOUL_TYPES[0]);
+  const [foulIsCoach, setFoulIsCoach] = useState(false);
+  const [showContestModal, setShowContestModal] = useState(false);
+  const [contestNote, setContestNote] = useState('');
+  const [subModal, setSubModal] = useState(null); // null | { team, activeSeat }
 
   // Uploaded Question Set integration
   const [questionSets, setQuestionSets] = useState([]);
@@ -54,7 +100,7 @@ export default function MockQuizPage() {
   const [setQIdx, setSetQIdx] = useState(0);
   const [showSetAnswer, setShowSetAnswer] = useState(false);
 
-  // Setup controls (UPCI: Junior vs Senior only)
+  // New match setup controls
   const [division, setDivision] = useState(() => {
     const hasSenior = activeDivisions?.some((d) => d === 'Experienced' || d === 'Senior' || d === 'Intermediate');
     const hasJunior = activeDivisions?.some((d) => d === 'Junior' || d === 'Beginner');
@@ -66,13 +112,11 @@ export default function MockQuizPage() {
 
   // Active question & seat selection
   const [selectedVerseId, setSelectedVerseId] = useState('');
-  const [questionType, setQuestionType] = useState('Quote');
-  const [questionPoints, setQuestionPoints] = useState(20);
+  const [questionType, setQuestionType] = useState('Direct');
+  const [questionPoints, setQuestionPoints] = useState(10);
+  const [interrupted, setInterrupted] = useState(false);
   const [selectedTeam, setSelectedTeam] = useState('red');
   const [selectedSeat, setSelectedSeat] = useState(1);
-
-  // Rebound banner state
-  const [reboundTeam, setReboundTeam] = useState(null);
 
   // Timers
   const [jumpClock, setJumpClock] = useState(5);
@@ -82,34 +126,42 @@ export default function MockQuizPage() {
   const [timeoutClock, setTimeoutClock] = useState(0);
   const [timeoutTeam, setTimeoutTeam] = useState(null);
 
-  // Foul modal
-  const [showFoulModal, setShowFoulModal] = useState(false);
-  const [foulType, setFoulType] = useState(FOUL_TYPES[0]);
-
   const answerStartRef = useRef(null);
 
+  const refreshMatchesList = useCallback(async () => {
+    try {
+      const mList = await apiFetch('/api/matches');
+      setMatchesList(Array.isArray(mList) ? mList : []);
+      return mList;
+    } catch {
+      return [];
+    }
+  }, []);
+
   useEffect(() => {
+    const scopeParam = encodeURIComponent(verseScope);
     Promise.all([
       apiFetch('/api/division-presets'),
-      apiFetch(`/api/verses?division=${encodeURIComponent(verseScope)}`),
-      apiFetch('/api/matches')
-    ]).then(([pList, vList, mList]) => {
-      setPresets(pList);
-      setVerses(vList);
-      if (vList.length > 0 && !vList.some((v) => String(v.id) === String(selectedVerseId))) {
+      apiFetch(`/api/verses?division=${scopeParam}`),
+      apiFetch(`/api/concordance?division=${scopeParam}`).catch(() => null),
+      refreshMatchesList()
+    ]).then(([pList, vList, conc, mList]) => {
+      setPresets(Array.isArray(pList) ? pList : []);
+      setVerses(Array.isArray(vList) ? vList : []);
+      setConcordance(conc || null);
+      if (Array.isArray(vList) && vList.length > 0 && !vList.some((v) => String(v.id) === String(selectedVerseId))) {
         setSelectedVerseId(String(vList[0].id));
       }
-      if (mList.length > 0 && !match) {
+      if (Array.isArray(mList) && mList.length > 0 && !match) {
         apiFetch(`/api/matches/${mList[0].id}`).then((loaded) => {
           setMatch(loaded);
-          const isSen = String(loaded?.division || '').toLowerCase().includes('senior');
-          setVerseScope(isSen ? 'Experienced' : 'Junior');
+          setVerseScope(isSeniorMatch(loaded) ? 'Experienced' : 'Junior');
         });
       }
     });
   }, [versesVersion, verseScope]);
 
-  // Load uploaded question sets metadata
+  // Load uploaded question sets
   useEffect(() => {
     const loadQuestionSets = () => {
       apiFetch('/api/question-sets')
@@ -122,15 +174,14 @@ export default function MockQuizPage() {
     return () => socket.off('question-sets:updated', loadQuestionSets);
   }, [socket]);
 
-  // Honor Run in Mock Quiz preset from Question Sets page
   useEffect(() => {
     if (mockQuizQuestionSetId) {
       setSelectedSetId(String(mockQuizQuestionSetId));
+      setShowQuizmaster(true);
       clearMockQuizQuestionSetId();
     }
   }, [mockQuizQuestionSetId, clearMockQuizQuestionSetId]);
 
-  // Fetch full parsed questions when a set is chosen
   useEffect(() => {
     if (!selectedSetId) {
       setActiveSet(null);
@@ -144,9 +195,7 @@ export default function MockQuizPage() {
         setSetQIdx(0);
         setShowSetAnswer(false);
       })
-      .catch(() => {
-        setActiveSet(null);
-      });
+      .catch(() => setActiveSet(null));
   }, [selectedSetId]);
 
   const activeSetQuestions = Array.isArray(activeSet?.questions) ? activeSet.questions : [];
@@ -163,27 +212,13 @@ export default function MockQuizPage() {
   }, [activeSet?.id, setQIdx]);
 
   // Auto-default UPCI question point tier when question changes
-  // Junior (15Q): Q1-6=10pt, Q7-12=20pt, Q13-15=30pt, OT 16+=20pt
-  // Senior (20Q): Q1-8=10pt, Q9-17=20pt, Q18-20=30pt, OT Q21-28=20pt, Q29+=10pt
   useEffect(() => {
     if (!match) return;
-    const isSen = String(match.division || '').toLowerCase().includes('senior');
-    const q = Number(match.current_question || 1);
-    if (isSen) {
-      if (q <= 8) setQuestionPoints(10);
-      else if (q <= 17) setQuestionPoints(20);
-      else if (q <= 20) setQuestionPoints(30);
-      else if (q <= 28) setQuestionPoints(20);
-      else setQuestionPoints(10);
-    } else {
-      if (q <= 6) setQuestionPoints(10);
-      else if (q <= 12) setQuestionPoints(20);
-      else if (q <= 15) setQuestionPoints(30);
-      else setQuestionPoints(20);
-    }
+    const info = getOfficialQuestionPoints(match.current_question || 1, isSeniorMatch(match));
+    setQuestionPoints(info.points);
   }, [match?.id, match?.current_question, match?.division]);
 
-  // 5-second jump clock countdown
+  // Clocks
   useEffect(() => {
     if (!jumpRunning) return;
     const id = setInterval(() => {
@@ -198,7 +233,6 @@ export default function MockQuizPage() {
     return () => clearInterval(id);
   }, [jumpRunning]);
 
-  // 30-second answer clock countdown
   useEffect(() => {
     if (!answerRunning) return;
     const id = setInterval(() => {
@@ -213,7 +247,6 @@ export default function MockQuizPage() {
     return () => clearInterval(id);
   }, [answerRunning]);
 
-  // 60-second timeout clock countdown
   useEffect(() => {
     if (timeoutClock <= 0) return;
     const id = setInterval(() => {
@@ -233,38 +266,58 @@ export default function MockQuizPage() {
         })
       });
       setMatch(created);
-      setReboundTeam(null);
+      setInterrupted(false);
       setAnswerClock(created.rules?.answer_timer_sec || 30);
       setJumpClock(created.rules?.jump_timer_sec || 5);
-      setVerseScope(String(created.division || '').toLowerCase().includes('senior') ? 'Experienced' : 'Junior');
+      setVerseScope(isSeniorMatch(created) ? 'Experienced' : 'Junior');
+      await refreshMatchesList();
       addToast({ type: 'success', title: 'New Match Started', body: `${created.division} (${created.rules.question_count} Questions)` });
     } catch (err) {
       addToast({ type: 'error', title: 'Error', body: err.message });
     }
   };
 
-  const handleJumpBuzzer = () => {
-    const ansSec = match?.rules?.answer_timer_sec || 30;
-    setJumpRunning(false);
-    setAnswerClock(ansSec);
-    setAnswerRunning(true);
-    answerStartRef.current = Date.now();
+  const handleOpenSavedMatch = async (matchId) => {
+    try {
+      const loaded = await apiFetch(`/api/matches/${matchId}`);
+      setMatch(loaded);
+      setInterrupted(false);
+      setVerseScope(isSeniorMatch(loaded) ? 'Experienced' : 'Junior');
+    } catch (err) {
+      addToast({ type: 'error', title: 'Open Failed', body: err.message });
+    }
   };
 
-  const handleStartJumpClock = () => {
-    const jSec = match?.rules?.jump_timer_sec || 5;
-    setJumpClock(jSec);
-    setJumpRunning(true);
-    setAnswerRunning(false);
+  const handleDeleteSavedMatch = async (matchId) => {
+    try {
+      await apiFetch(`/api/matches/${matchId}`, { method: 'DELETE' });
+      const list = await refreshMatchesList();
+      if (match?.id === matchId) {
+        if (list.length > 0) handleOpenSavedMatch(list[0].id);
+        else setMatch(null);
+      }
+      addToast({ type: 'info', title: 'Match Deleted' });
+    } catch (err) {
+      addToast({ type: 'error', title: 'Delete Failed', body: err.message });
+    }
   };
 
-  const pickRandomVerse = () => {
-    if (verses.length === 0) return;
-    const rnd = verses[Math.floor(Math.random() * verses.length)];
-    setSelectedVerseId(String(rnd.id));
+  const handleCompleteMatch = async () => {
+    if (!match) return;
+    if (!window.confirm('Mark this match Completed and save final stats to Activity History?')) return;
+    try {
+      const res = await apiFetch(`/api/matches/${match.id}/complete`, { method: 'POST' });
+      setMatch(res.match);
+      await refreshMatchesList();
+      addToast({
+        type: 'success',
+        title: 'Match Completed!',
+        body: `Final: ${res.match.red_team_name} ${res.match.red_score} – ${res.match.blue_team_name} ${res.match.blue_score}`
+      });
+    } catch (err) {
+      addToast({ type: 'error', title: 'Failed', body: err.message });
+    }
   };
-
-  const activeVerse = verses.find((v) => String(v.id) === String(selectedVerseId)) || verses[0];
 
   const handleAssignSeatQuizzer = async (teamKey, seatNum, quizzerIdStr) => {
     if (!match) return;
@@ -273,7 +326,7 @@ export default function MockQuizPage() {
     if (!seatObj) return;
     if (!quizzerIdStr) {
       seatObj.quizzer_id = null;
-      seatObj.name = `${teamKey === 'red' ? 'Red' : 'Blue'} Seat ${seatNum}`;
+      seatObj.name = seatNum <= 3 ? `${teamKey === 'red' ? 'Red' : 'Blue'} Seat ${seatNum}` : `${teamKey === 'red' ? 'Red' : 'Blue'} Sub ${seatNum - 3}`;
     } else {
       const q = quizzers.find((x) => x.id === Number(quizzerIdStr));
       seatObj.quizzer_id = q ? q.id : null;
@@ -286,6 +339,29 @@ export default function MockQuizPage() {
     setMatch(updated);
   };
 
+  const handleSubstitute = async (teamKey, activeSeat, benchSeat, useSubTimeout) => {
+    if (!match) return;
+    try {
+      const res = await apiFetch(`/api/matches/${match.id}/substitute`, {
+        method: 'POST',
+        body: JSON.stringify({ team: teamKey, activeSeat, benchSeat, useSubTimeout })
+      });
+      setMatch(res.match);
+      setSubModal(null);
+      if (useSubTimeout && !isSeniorMatch(match)) {
+        setTimeoutTeam(`${teamKey === 'red' ? match.red_team_name : match.blue_team_name} Sub`);
+        setTimeoutClock(10);
+      }
+      addToast({
+        type: 'success',
+        title: 'Substitution Complete',
+        body: useSubTimeout ? 'Used Substitution Timeout (no conferring).' : 'Free automatic substitution recorded.'
+      });
+    } catch (err) {
+      addToast({ type: 'error', title: 'Substitution Failed', body: err.message });
+    }
+  };
+
   const recordEvent = async (result, extra = {}) => {
     if (!match) return;
     setAnswerRunning(false);
@@ -296,63 +372,55 @@ export default function MockQuizPage() {
       : null;
     answerStartRef.current = null;
 
-    const teamKey = extra.team || selectedTeam;
+    const teamKey = extra.team !== undefined ? extra.team : selectedTeam;
     const seatNum = extra.seat !== undefined ? extra.seat : selectedSeat;
-    const seatObj = (match.roster?.[teamKey] || []).find((s) => s.seat === seatNum);
+    const isCoachFoul = Boolean(extra.is_coach_foul);
+    const seatObj = !isCoachFoul && teamKey && seatNum ? (match.roster?.[teamKey] || []).find((s) => s.seat === seatNum) : null;
+    const activeVerse = verses.find((v) => String(v.id) === String(selectedVerseId)) || verses[0];
 
     try {
       const res = await apiFetch(`/api/matches/${match.id}/events`, {
         method: 'POST',
         body: JSON.stringify({
           team: teamKey,
-          seat: seatNum,
-          quizzer_id: seatObj?.quizzer_id || null,
-          quizzer_name: seatObj?.name || null,
+          seat: isCoachFoul ? null : seatNum,
+          quizzer_id: isCoachFoul ? null : (seatObj?.quizzer_id || null),
+          quizzer_name: isCoachFoul ? null : (seatObj?.name || null),
           verse_id: activeVerse?.id || null,
           result,
           foul_type: extra.foul_type || null,
-          question_type: reboundTeam ? 'Bonus/Rebound' : questionType,
-          question_points: questionPoints,
+          question_type: result.startsWith('reread') ? 'Reread' : questionType,
+          question_points: extra.question_points || questionPoints,
           response_time_sec: elapsedSec,
+          interrupted: extra.interrupted !== undefined ? extra.interrupted : interrupted,
+          is_coach_foul: isCoachFoul,
           notes: extra.notes || ''
         })
       });
 
       setMatch(res.match);
+      refreshMatchesList();
 
-      // Handle Rebound prompt
+      if (res.autoFoul) {
+        addToast({ type: 'warning', title: '5th Withdrawn Contest = -5 Foul!', body: 'Automatic foul penalty applied per 2027 UPCI rules.' });
+      }
+
       if (res.triggerRebound) {
-        setReboundTeam(res.reboundTeam);
         setSelectedTeam(res.reboundTeam);
-      } else if (result !== 'foul' && result !== 'timeout' && result !== 'challenge') {
-        setReboundTeam(null);
+      } else if (
+        ['correct', 'reread_correct', 'reread_error', 'reread_no_response', 'reread_opposing_foul', 'no_jump', 'bonus_error'].includes(result) ||
+        (result === 'error' && !interrupted)
+      ) {
+        setInterrupted(false);
         if (activeSetQuestions.length > 0) {
           setSetQIdx((i) => (i + 1) % activeSetQuestions.length);
           setShowSetAnswer(false);
         } else {
-          // Auto-advance to next verse in list for smooth flow
           const curIdx = verses.findIndex((v) => v.id === activeVerse?.id);
           if (curIdx >= 0 && verses.length > 1) {
             setSelectedVerseId(String(verses[(curIdx + 1) % verses.length].id));
           }
         }
-      }
-
-      // Show Mastery Level-Up Toast!
-      if (res.masteryChange && res.newLevel > res.prevLevel) {
-        addToast({
-          type: 'success',
-          title: `Bumped ${res.masteryChange.verseRef} to ${MASTERY_META[res.newLevel].label}!`,
-          body: `${res.masteryChange.quizzerName} auto-synced from Level ${res.prevLevel} → Level ${res.newLevel}.`,
-          duration: 5000
-        });
-      } else if (res.masteryChange && res.newLevel < res.prevLevel) {
-        addToast({
-          type: 'warning',
-          title: `${res.masteryChange.verseRef} stepped down to Level ${res.newLevel}`,
-          body: `Added to Needs Attention for ${res.masteryChange.quizzerName}.`,
-          duration: 4000
-        });
       }
     } catch (err) {
       addToast({ type: 'error', title: 'Action Failed', body: err.message });
@@ -362,7 +430,7 @@ export default function MockQuizPage() {
   const handleTimeout = (teamKey) => {
     const left = teamKey === 'red' ? match.red_timeouts_left : match.blue_timeouts_left;
     if (left <= 0) {
-      addToast({ type: 'warning', title: 'No Timeouts Left', body: 'This team has used all timeouts.' });
+      addToast({ type: 'warning', title: 'No Timeouts Left', body: 'This team has used all official timeouts.' });
       return;
     }
     const dur = match.rules?.timeout_duration_sec || 60;
@@ -376,28 +444,41 @@ export default function MockQuizPage() {
     try {
       const res = await apiFetch(`/api/matches/${match.id}/undo`, { method: 'POST' });
       setMatch(res.match);
-      setReboundTeam(null);
-      addToast({
-        type: 'info',
-        title: 'Undid Last Action',
-        body: 'Scoreboard and quizzer mastery level reverted cleanly.'
-      });
+      setInterrupted(false);
+      await refreshMatchesList();
+      addToast({ type: 'info', title: 'Undid Last Action', body: 'Scoreboard, roster, contests, and question restored.' });
     } catch (err) {
       addToast({ type: 'error', title: 'Undo Failed', body: err.message });
     }
   };
 
+  const lockStatus = useMemo(() => computeMatchLockStatus(match), [match]);
+  const qInfo = useMemo(
+    () => (match ? getOfficialQuestionPoints(match.current_question || 1, isSeniorMatch(match)) : { points: 10, tierLabel: '10pt' }),
+    [match]
+  );
+
   const rules = match?.rules || {};
+  const meta = match?.meta || {};
+  const pendingRereadTeam = meta.pending_reread_team;
+  const rereadPts = meta.pending_reread_points || questionPoints;
+  const activeVerse = verses.find((v) => String(v.id) === String(selectedVerseId)) || verses[0];
+  const senior = match ? isSeniorMatch(match) : false;
+
+  const teamOutNeedsSub = (side) =>
+    (match?.roster?.[side] || []).some(
+      (s) => s.seat <= 3 && (s.quizzed_out || s.errored_out || s.fouled_out)
+    ) && (match?.roster?.[side] || []).some((s) => s.seat >= 4 && !s.quizzed_out && !s.errored_out && !s.fouled_out);
 
   return (
-    <div className="space-y-5">
-      {/* Match Setup & Division Preset Bar */}
-      <div className="rounded-2xl bg-[#111827] border border-slate-800 p-4 flex flex-wrap items-center justify-between gap-3">
+    <div className="space-y-4">
+      {/* Top Bar: Setup + Modes + Utilities */}
+      <div className="print:hidden rounded-2xl bg-[#111827] border border-slate-800 p-3.5 sm:p-4 flex flex-wrap items-center justify-between gap-2.5">
         <div className="flex flex-wrap items-center gap-2">
           <select
             value={division}
             onChange={(e) => setDivision(e.target.value)}
-            className="bg-[#0b0f19] border border-slate-700 rounded-xl px-3 py-2 text-xs font-bold text-white"
+            className="bg-[#0b0f19] border border-slate-700 rounded-xl px-2.5 py-2 text-xs font-bold text-white"
           >
             {presets.map((p) => (
               <option key={p.id} value={p.id}>
@@ -418,62 +499,169 @@ export default function MockQuizPage() {
             placeholder="Blue Team"
           />
           <button
+            type="button"
             onClick={handleStartNewMatch}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-xs font-bold text-white"
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-xs font-bold text-white"
           >
             <Plus className="w-3.5 h-3.5" /> New Match
           </button>
         </div>
 
-        {match && (
-          <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-1.5">
+          {match && (
             <button
-              onClick={handleUndo}
-              disabled={!match.events?.length}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 disabled:opacity-40 border border-amber-500/40 text-amber-300 text-xs font-bold"
+              type="button"
+              onClick={() => setShowQuizmaster((v) => !v)}
+              className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold border transition ${
+                showQuizmaster
+                  ? 'bg-indigo-500/20 border-indigo-500/40 text-indigo-200'
+                  : 'bg-slate-900 border-slate-700 text-slate-300 hover:text-white'
+              }`}
+              title="Toggle Quizmaster prompt panel"
             >
-              <Undo2 className="w-3.5 h-3.5" /> Undo Last Action
+              <ClipboardList className="w-3.5 h-3.5" />
+              {showQuizmaster ? 'Scoresheet + QM' : 'Scoresheet Only'}
             </button>
-            <button
-              onClick={() => downloadWithAuth(`/api/matches/${match.id}/export?format=csv`)}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-semibold"
-            >
-              <Download className="w-3.5 h-3.5" /> CSV
-            </button>
-            <button
-              onClick={() => downloadWithAuth(`/api/matches/${match.id}/export?format=json`)}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-semibold"
-            >
-              <Download className="w-3.5 h-3.5" /> JSON
-            </button>
-          </div>
-        )}
+          )}
+          <button
+            type="button"
+            onClick={() => setHistoryOpen(true)}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-xs font-bold text-amber-300"
+          >
+            <History className="w-3.5 h-3.5" /> Matches ({matchesList.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setLookupOpen(true)}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-xs font-bold text-sky-300"
+          >
+            <BookOpen className="w-3.5 h-3.5" /> Lookup
+          </button>
+          {match && (
+            <>
+              <button
+                type="button"
+                onClick={handleUndo}
+                disabled={!match.events?.length}
+                className="inline-flex items-center gap-1 px-2.5 py-2 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 disabled:opacity-40 border border-amber-500/40 text-amber-300 text-xs font-bold"
+              >
+                <Undo2 className="w-3.5 h-3.5" /> Undo
+              </button>
+              <button
+                type="button"
+                onClick={() => window.print()}
+                className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200"
+                title="Print Official Scoresheet"
+              >
+                <Printer className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => downloadWithAuth(`/api/matches/${match.id}/export?format=csv`)}
+                className="inline-flex items-center gap-1 px-2.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-semibold"
+              >
+                <Download className="w-3 h-3" /> CSV
+              </button>
+              <button
+                type="button"
+                onClick={() => downloadWithAuth(`/api/matches/${match.id}/export?format=json`)}
+                className="inline-flex items-center gap-1 px-2.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-semibold"
+              >
+                <Download className="w-3 h-3" /> JSON
+              </button>
+              {match.status !== 'completed' && (
+                <button
+                  type="button"
+                  onClick={handleCompleteMatch}
+                  className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/40 text-emerald-200 text-xs font-bold"
+                >
+                  <Check className="w-3.5 h-3.5" /> Finish
+                </button>
+              )}
+            </>
+          )}
+        </div>
       </div>
 
       {!match ? (
         <div className="rounded-2xl bg-[#111827] border border-slate-800 p-10 text-center space-y-3">
-          <Zap className="w-10 h-10 text-indigo-400 mx-auto" />
-          <h3 className="text-lg font-extrabold text-white">Ready for a Mock Quiz Round?</h3>
+          <Trophy className="w-10 h-10 text-amber-400 mx-auto" />
+          <h3 className="text-lg font-extrabold text-white">Tournament Scoresheet &amp; Mock Quiz Ready</h3>
           <p className="text-xs text-slate-400 max-w-md mx-auto">
-            Select your UPCI division preset above and start a live match. Every Correct and Error automatically syncs to the quizzer's Levels 1–4 mastery!
+            Start a Junior (15Q) or Senior (20Q) match with 5-quizzer rosters, 2027 contest tracking, automatic overtime, mathematical lock alerts, and printable scoresheets. Mock Quiz never auto-changes L1–L4 mastery levels.
           </p>
           <button
+            type="button"
             onClick={handleStartNewMatch}
             className="px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-sm font-bold text-white"
           >
-            Launch Mock Match
+            Launch Tournament Match
           </button>
         </div>
       ) : (
         <>
+          {/* Live Match Status, Points Remaining & Mathematical Lock Banner */}
+          <div
+            className={`rounded-2xl border px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs ${
+              lockStatus.decided || match.status === 'completed'
+                ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-100'
+                : lockStatus.isLocked
+                ? 'bg-amber-500/20 border-amber-400/50 text-amber-100'
+                : qInfo.isOvertime
+                ? 'bg-rose-500/15 border-rose-500/40 text-rose-100'
+                : 'bg-[#0f172a] border-slate-800 text-slate-300'
+            }`}
+          >
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-bold">
+              <span className="text-white">
+                {match.status === 'completed'
+                  ? 'FINAL SCORE'
+                  : qInfo.isOvertime
+                  ? `${qInfo.isSuddenDeath ? 'SUDDEN DEATH' : 'OVERTIME'} Q${match.current_question}`
+                  : `Q${match.current_question} / ${rules.question_count || (senior ? 20 : 15)}`}
+              </span>
+              <span className="px-2 py-0.5 rounded-full bg-indigo-500/25 text-indigo-200 border border-indigo-500/40 text-[10px]">
+                {qInfo.tierLabel}
+              </span>
+              {!qInfo.isOvertime && match.status !== 'completed' && (
+                <span className="text-slate-400 font-semibold">
+                  {lockStatus.questionsRemaining} Q left • {lockStatus.basePointsRemaining} base pts ({lockStatus.maxPossibleSwing} max w/ QO)
+                </span>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 font-black">
+              {lockStatus.decided || match.status === 'completed' ? (
+                <span className="inline-flex items-center gap-1.5 text-emerald-300">
+                  <Trophy className="w-4 h-4" />
+                  {lockStatus.leadingTeam === 'tie'
+                    ? 'TIED'
+                    : `${lockStatus.leadingTeam === 'red' ? match.red_team_name : match.blue_team_name} WINS by ${lockStatus.lead}!`}
+                </span>
+              ) : lockStatus.isLocked ? (
+                <span className="inline-flex items-center gap-1.5 text-amber-300">
+                  <Trophy className="w-4 h-4" />
+                  MATCH LOCKED — {lockStatus.leadingTeam === 'red' ? match.red_team_name : match.blue_team_name} (+{lockStatus.lead})
+                </span>
+              ) : (
+                <span className="text-slate-400 font-semibold">
+                  {lockStatus.leadingTeam === 'tie'
+                    ? 'Tied Score'
+                    : `${lockStatus.leadingTeam === 'red' ? match.red_team_name : match.blue_team_name} leads by ${lockStatus.lead}`}
+                </span>
+              )}
+            </div>
+          </div>
+
           {/* Timeout Active Banner */}
           {timeoutClock > 0 && (
-            <div className="rounded-xl bg-amber-500/20 border border-amber-500/50 p-3 flex items-center justify-between">
+            <div className="print:hidden rounded-xl bg-amber-500/20 border border-amber-500/50 p-3 flex items-center justify-between">
               <div className="flex items-center gap-2 text-amber-200 text-sm font-bold">
                 <Timer className="w-4 h-4 animate-spin" />
-                Official Timeout ({timeoutTeam}): {timeoutClock}s remaining
+                Timeout ({timeoutTeam}): {timeoutClock}s remaining
               </div>
               <button
+                type="button"
                 onClick={() => setTimeoutClock(0)}
                 className="px-2.5 py-1 rounded-lg bg-amber-500 text-slate-950 text-xs font-bold"
               >
@@ -482,535 +670,845 @@ export default function MockQuizPage() {
             </div>
           )}
 
-          {/* Reread Prompt Banner (Interrupted Miss) */}
-          {reboundTeam && (
-            <div className="rounded-xl bg-sky-500/20 border border-sky-400/60 p-3.5 flex flex-wrap items-center justify-between gap-2">
-              <div className="text-sm font-extrabold text-sky-200">
-                ⚡ REREAD OPPORTUNITY (Interrupted Miss) for{' '}
-                {reboundTeam === 'red' ? match.red_team_name : match.blue_team_name}!
+          {/* Active Interrupted Reread Banner */}
+          {pendingRereadTeam && (
+            <div className="print:hidden rounded-2xl bg-sky-500/15 border-2 border-sky-400/60 p-4 space-y-2.5">
+              <div className="text-sm font-black text-sky-200 flex flex-wrap items-center justify-between gap-2">
+                <span>
+                  ⚡ UNINTERRUPTED REREAD ({rereadPts} pts) →{' '}
+                  {pendingRereadTeam === 'red' ? match.red_team_name : match.blue_team_name}
+                </span>
+                <span className="text-[11px] font-semibold text-sky-300/90">
+                  No half-value rebound • Full points
+                </span>
               </div>
               <div className="flex flex-wrap gap-2">
                 <button
-                  onClick={() => recordEvent('reread_correct', { team: reboundTeam, notes: 'Interrupted Reread Correct' })}
-                  className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-bold text-white"
+                  type="button"
+                  onClick={() => recordEvent('reread_correct', { team: pendingRereadTeam, question_points: rereadPts, notes: 'Reread Correct' })}
+                  className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs font-extrabold text-white"
                 >
-                  Reread Correct (+{questionPoints})
+                  Reread Correct (+{rereadPts})
                 </button>
                 <button
-                  onClick={() => recordEvent('bonus_error', { team: reboundTeam })}
-                  className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-bold text-slate-200"
+                  type="button"
+                  onClick={() => recordEvent('reread_error', { team: pendingRereadTeam, question_points: rereadPts, notes: 'Reread Error' })}
+                  className="px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-xs font-extrabold text-white"
                 >
-                  Uninterrupted / No Response (Next Q)
+                  Reread Error (-{Math.round(rereadPts / 2)})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => recordEvent('reread_opposing_foul', { team: pendingRereadTeam, notes: 'Opposing team jumped during reread' })}
+                  className="px-3 py-2 rounded-xl bg-amber-600/80 hover:bg-amber-600 text-xs font-bold text-white"
+                >
+                  Opp. Jump Foul (-5, Close Q)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => recordEvent('reread_erring_foul', { team: pendingRereadTeam === 'red' ? 'blue' : 'red', seat: null, is_coach_foul: false, notes: 'Erring team jumped during reread' })}
+                  className="px-3 py-2 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/50 text-xs font-bold text-amber-200"
+                >
+                  Erring Jump Foul (-5, Restart)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => recordEvent('reread_no_response', { team: pendingRereadTeam, seat: null, notes: 'No response on reread' })}
+                  className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-bold text-slate-200"
+                >
+                  No Response (Next Q)
                 </button>
               </div>
             </div>
           )}
 
-          {/* DUAL-TEAM LIVE SCOREBOARD */}
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          {/* Dual-Team Scoreboard with 5-Quizzer Roster & 2027 Controls */}
+          <div className="print:hidden grid grid-cols-1 lg:grid-cols-2 gap-4">
             {[
-              { key: 'red', name: match.red_team_name, score: match.red_score, errors: match.red_errors, fouls: match.red_fouls, timeouts: match.red_timeouts_left, border: 'border-rose-500/40', header: 'from-rose-500/20 to-transparent', text: 'text-rose-300', ring: 'ring-rose-500' },
-              { key: 'blue', name: match.blue_team_name, score: match.blue_score, errors: match.blue_errors, fouls: match.blue_fouls, timeouts: match.blue_timeouts_left, border: 'border-sky-500/40', header: 'from-sky-500/20 to-transparent', text: 'text-sky-300', ring: 'ring-sky-500' }
-            ].map((t) => (
-              <div
-                key={t.key}
-                className={`rounded-2xl bg-[#111827] border ${t.border} overflow-hidden shadow-lg`}
-              >
-                <div className={`bg-gradient-to-r ${t.header} px-4 py-3.5 border-b border-slate-800 flex items-center justify-between`}>
-                  <div>
-                    <div className={`text-sm font-extrabold uppercase tracking-wide ${t.text}`}>
-                      {t.name}
-                    </div>
-                    <div className="text-[11px] text-slate-400 mt-0.5">
-                      Errors: <strong className="text-slate-200">{t.errors}</strong> (Penalty @{rules.team_error_threshold}) •
-                      Fouls: <strong className="text-slate-200">{t.fouls}</strong> (Penalty @{rules.foul_threshold})
-                    </div>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => recordEvent('on_time', { team: t.key, seat: null, notes: 'On-Time Reporting Bonus' })}
-                      className="px-2 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-[11px] font-bold text-emerald-300"
-                      title="Award +10 On-Time Reporting Bonus"
-                    >
-                      +10 On-Time
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const isSen = String(match.division || '').toLowerCase().includes('senior');
-                        if (!isSen) {
-                          setTimeoutTeam(`${t.name} Sub`);
-                          setTimeoutClock(10);
-                          recordEvent('sub_timeout', { team: t.key, seat: null, notes: '10s Substitution Timeout' });
-                        } else {
-                          recordEvent('sub_timeout', {
-                            team: t.key,
-                            seat: null,
-                            notes: 'Substitution Timeout (Coach only, no conferring)'
-                          });
-                        }
-                      }}
-                      className="px-2 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-[11px] font-bold text-amber-300"
-                      title="Substitution Timeout (Coach only, no conferring)"
-                    >
-                      {String(match.division || '').toLowerCase().includes('senior') ? 'Sub TO' : 'Sub 10s'}
-                    </button>
-                    <button
-                      onClick={() => handleTimeout(t.key)}
-                      className="px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-[11px] font-bold text-slate-300"
-                    >
-                      TO ({t.timeouts})
-                    </button>
-                    <div className="text-3xl sm:text-4xl font-black text-white tabular-nums">
-                      {t.score}
-                    </div>
-                  </div>
-                </div>
+              {
+                key: 'red',
+                name: match.red_team_name,
+                score: match.red_score,
+                errors: match.red_errors,
+                fouls: match.red_fouls,
+                timeouts: match.red_timeouts_left,
+                subTo: meta.red_sub_to_left ?? 1,
+                onTime: meta.red_on_time,
+                denied: meta.red_denied_contests || 0,
+                withdrawn: meta.red_withdrawn_contests || 0,
+                border: 'border-rose-500/40',
+                header: 'from-rose-500/20 to-transparent',
+                text: 'text-rose-300',
+                ring: 'ring-rose-500'
+              },
+              {
+                key: 'blue',
+                name: match.blue_team_name,
+                score: match.blue_score,
+                errors: match.blue_errors,
+                fouls: match.blue_fouls,
+                timeouts: match.blue_timeouts_left,
+                subTo: meta.blue_sub_to_left ?? 1,
+                onTime: meta.blue_on_time,
+                denied: meta.blue_denied_contests || 0,
+                withdrawn: meta.blue_withdrawn_contests || 0,
+                border: 'border-sky-500/40',
+                header: 'from-sky-500/20 to-transparent',
+                text: 'text-sky-300',
+                ring: 'ring-sky-500'
+              }
+            ].map((t) => {
+              const sideSlots = match.roster?.[t.key] || [];
+              const activeSeats = sideSlots.filter((s) => s.seat <= 3);
+              const benchSeats = sideSlots.filter((s) => s.seat >= 4);
+              const needsSub = teamOutNeedsSub(t.key);
 
-                {/* Individual Quizzer Seats */}
-                <div className="p-3 space-y-2">
-                  {(match.roster?.[t.key] || []).map((s) => {
-                    const isSelected = selectedTeam === t.key && selectedSeat === s.seat;
-                    return (
-                      <div
-                        key={s.seat}
-                        onClick={() => {
-                          setSelectedTeam(t.key);
-                          setSelectedSeat(s.seat);
-                        }}
-                        className={`rounded-xl p-2.5 border cursor-pointer transition flex flex-wrap items-center justify-between gap-2 ${
-                          isSelected
-                            ? `bg-slate-800/90 border-white/40 ring-1 ${t.ring}`
-                            : 'bg-slate-900/70 border-slate-800 hover:border-slate-700'
-                        }`}
-                      >
-                        <div className="flex items-center gap-2">
-                          <span className="w-6 h-6 rounded-lg bg-slate-800 text-[11px] font-bold text-slate-300 flex items-center justify-center">
-                            #{s.seat}
-                          </span>
-                          <select
-                            value={s.quizzer_id || ''}
-                            onClick={(e) => e.stopPropagation()}
-                            onChange={(e) => handleAssignSeatQuizzer(t.key, s.seat, e.target.value)}
-                            className="bg-transparent text-xs font-bold text-white focus:outline-none"
-                          >
-                            <option value="" className="bg-slate-900">
-                              {t.key === 'red' ? 'Red' : 'Blue'} Seat {s.seat} (Guest)
-                            </option>
-                            {quizzers.map((q) => (
-                              <option key={q.id} value={q.id} className="bg-slate-900">
-                                {q.name} (Auto-Sync)
-                              </option>
-                            ))}
-                          </select>
-                          {s.quizzed_out && (
-                            <span className="px-1.5 py-0.5 rounded bg-emerald-500/25 text-emerald-300 text-[10px] font-extrabold inline-flex items-center gap-0.5">
-                              <Award className="w-3 h-3" /> QUIZ-OUT
-                            </span>
-                          )}
-                          {s.errored_out && (
-                            <span className="px-1.5 py-0.5 rounded bg-rose-500/25 text-rose-300 text-[10px] font-extrabold inline-flex items-center gap-0.5">
-                              <ShieldAlert className="w-3 h-3" /> ERR-OUT
-                            </span>
-                          )}
-                          {(s.fouled_out || s.fouls >= 3) && (
-                            <span className="px-1.5 py-0.5 rounded bg-amber-500/25 text-amber-300 text-[10px] font-extrabold inline-flex items-center gap-0.5">
-                              <AlertOctagon className="w-3 h-3" /> FOUL-OUT
-                            </span>
-                          )}
-                        </div>
-
-                        <div className="flex items-center gap-2.5 text-[11px] font-bold">
-                          <span className="text-emerald-400">{s.correct}✓</span>
-                          <span className="text-rose-400">{s.errors}✗</span>
-                          <span className="text-amber-400">{s.fouls}F</span>
+              return (
+                <div key={t.key} className={`rounded-2xl bg-[#111827] border ${t.border} overflow-hidden shadow-lg`}>
+                  <div className={`bg-gradient-to-r ${t.header} px-4 py-3 border-b border-slate-800 space-y-2`}>
+                    <div className="flex items-center justify-between gap-2">
+                      <div>
+                        <div className={`text-sm font-black uppercase tracking-wide ${t.text}`}>{t.name}</div>
+                        <div className="text-[11px] text-slate-400">
+                          Err: <strong className="text-slate-200">{t.errors}</strong> • Foul:{' '}
+                          <strong className="text-slate-200">{t.fouls}</strong> • Contests:{' '}
+                          <strong className={t.denied >= 2 ? 'text-rose-300' : 'text-amber-200'}>D {t.denied}/2</strong>{' '}
+                          <strong className={t.withdrawn >= 3 ? 'text-amber-300' : 'text-slate-300'}>W {t.withdrawn}/4</strong>
                         </div>
                       </div>
-                    );
-                  })}
-                </div>
-              </div>
-            ))}
-          </div>
+                      <div className="text-4xl font-black text-white tabular-nums">{t.score}</div>
+                    </div>
 
-          {/* UPCI Official Rules Strip */}
-          <div className="rounded-xl bg-[#0f172a] border border-slate-800 px-4 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-300">
-            <div className="font-bold text-indigo-300">
-              {match.division} Rules Active
-            </div>
-            <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
-              <span>Quiz-Out: <strong className="text-emerald-300">{rules.quiz_out_correct || 6}✓ (+10)</strong></span>
-              <span>Error-Out: <strong className="text-rose-300">{rules.error_out_errors || 5}✗</strong></span>
-              <span>Error Penalty: <strong className="text-slate-100">-½ pts @{rules.team_error_threshold || 1}</strong></span>
-              <span>Foul: <strong className="text-amber-300">{rules.foul_penalty} @{rules.foul_threshold} (3F = Out)</strong></span>
-              <span>
-                Timeouts:{' '}
-                <strong className="text-sky-300">
-                  {rules.timeouts_per_team}×{rules.timeout_duration_sec}s +{' '}
-                  {String(match.division || '').toLowerCase().includes('senior') ? '1 Sub TO' : '1×10s Sub'}
-                </strong>
-              </span>
-            </div>
-          </div>
-
-          {/* QUESTION PROMPT + BUZZER / CLOCKS + SCORING CONTROLS */}
-          <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-            <div className="lg:col-span-2 rounded-2xl bg-[#111827] border border-slate-800 p-5 space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="px-2.5 py-1 rounded-lg bg-indigo-500/20 border border-indigo-500/40 text-indigo-300 text-xs font-extrabold">
-                    Question {match.current_question} / {rules.question_count || 20}
-                  </span>
-                  <div className="inline-flex bg-[#0b0f19] border border-slate-700 rounded-lg p-0.5 gap-0.5">
-                    {[10, 20, 30].map((pts) => (
+                    <div className="flex flex-wrap items-center gap-1.5">
                       <button
-                        key={pts}
                         type="button"
-                        onClick={() => setQuestionPoints(pts)}
-                        className={`px-2 py-0.5 rounded-md text-[11px] font-extrabold transition ${
-                          questionPoints === pts
-                            ? 'bg-emerald-600 text-white'
-                            : 'text-slate-400 hover:text-white'
-                        }`}
+                        disabled={t.onTime}
+                        onClick={() => recordEvent('on_time', { team: t.key, seat: null, notes: 'On-Time Reporting Bonus' })}
+                        className="px-2 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 disabled:opacity-40 border border-emerald-500/30 text-[10px] font-bold text-emerald-300"
                       >
-                        {pts}pt
+                        {t.onTime ? '✓ On-Time' : '+10 On-Time'}
                       </button>
-                    ))}
+                      <button
+                        type="button"
+                        onClick={() => handleTimeout(t.key)}
+                        className="px-2 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-[10px] font-bold text-slate-200"
+                      >
+                        TO ({t.timeouts})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (!senior) {
+                            setTimeoutTeam(`${t.name} Sub`);
+                            setTimeoutClock(10);
+                          }
+                          recordEvent('sub_timeout', { team: t.key, seat: null, notes: senior ? 'Sub TO (Coach only)' : '10s Sub TO' });
+                        }}
+                        className="px-2 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-[10px] font-bold text-amber-300"
+                      >
+                        Sub TO ({t.subTo})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedTeam(t.key);
+                          setFoulIsCoach(true);
+                          setShowFoulModal(true);
+                        }}
+                        className="px-2 py-1 rounded-lg bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/30 text-[10px] font-bold text-amber-200"
+                      >
+                        Coach Foul (-5)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedTeam(t.key);
+                          setContestNote('');
+                          setShowContestModal(true);
+                        }}
+                        className="px-2 py-1 rounded-lg bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-500/30 text-[10px] font-bold text-indigo-200 inline-flex items-center gap-1"
+                      >
+                        <Scale className="w-3 h-3" /> Contest / PO
+                      </button>
+                    </div>
+                  </div>
+
+                  {needsSub && (
+                    <div className="bg-amber-500/15 border-b border-amber-500/30 px-3 py-1.5 text-[11px] font-bold text-amber-200">
+                      ⚠️ Seat Out detected — tap <strong>Sub</strong> on the exited seat for a free automatic replacement!
+                    </div>
+                  )}
+
+                  {/* 3 Active Seats */}
+                  <div className="p-3 space-y-1.5">
+                    {activeSeats.map((s) => {
+                      const isSelected = selectedTeam === t.key && selectedSeat === s.seat;
+                      const isOut = s.quizzed_out || s.errored_out || s.fouled_out;
+                      return (
+                        <div
+                          key={s.seat}
+                          onClick={() => {
+                            setSelectedTeam(t.key);
+                            setSelectedSeat(s.seat);
+                          }}
+                          className={`rounded-xl p-2 border cursor-pointer transition flex flex-wrap items-center justify-between gap-2 ${
+                            isSelected
+                              ? `bg-slate-800/90 border-white/40 ring-1 ${t.ring}`
+                              : isOut
+                              ? 'bg-slate-900/40 border-amber-500/30'
+                              : 'bg-slate-900/70 border-slate-800 hover:border-slate-700'
+                          }`}
+                        >
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <span className="w-6 h-6 rounded-lg bg-slate-800 text-[10px] font-bold text-slate-300 flex items-center justify-center shrink-0">
+                              #{s.seat}
+                            </span>
+                            {s.is_captain && (
+                              <span
+                                className="px-1 py-0.5 rounded bg-amber-500/25 border border-amber-500/40 text-amber-300 text-[9px] font-black shrink-0"
+                                title="Team Captain (Seat #3)"
+                              >
+                                C
+                              </span>
+                            )}
+                            <select
+                              value={s.quizzer_id || ''}
+                              onClick={(e) => e.stopPropagation()}
+                              onChange={(e) => handleAssignSeatQuizzer(t.key, s.seat, e.target.value)}
+                              className="bg-transparent text-xs font-bold text-white focus:outline-none max-w-[140px] sm:max-w-none"
+                            >
+                              <option value="" className="bg-slate-900">
+                                {t.key === 'red' ? 'Red' : 'Blue'} Seat {s.seat} (Guest)
+                              </option>
+                              {quizzers.map((q) => (
+                                <option key={q.id} value={q.id} className="bg-slate-900">
+                                  {q.name}
+                                </option>
+                              ))}
+                            </select>
+                            {s.quizzed_out && (
+                              <span className="px-1.5 py-0.5 rounded bg-emerald-500/25 text-emerald-300 text-[9px] font-black inline-flex items-center gap-0.5">
+                                <Award className="w-2.5 h-2.5" /> QO
+                              </span>
+                            )}
+                            {s.errored_out && (
+                              <span className="px-1.5 py-0.5 rounded bg-rose-500/25 text-rose-300 text-[9px] font-black inline-flex items-center gap-0.5">
+                                <ShieldAlert className="w-2.5 h-2.5" /> EO
+                              </span>
+                            )}
+                            {s.fouled_out && (
+                              <span className="px-1.5 py-0.5 rounded bg-amber-500/25 text-amber-300 text-[9px] font-black inline-flex items-center gap-0.5">
+                                <AlertOctagon className="w-2.5 h-2.5" /> FO
+                              </span>
+                            )}
+                          </div>
+
+                          <div className="flex items-center gap-2 text-[11px] font-bold">
+                            <span className="text-emerald-400">{s.correct}✓</span>
+                            <span className="text-rose-400">{s.errors}✗</span>
+                            <span className="text-amber-400">{s.fouls}F</span>
+                            <span className="text-white tabular-nums min-w-[26px] text-right">{s.points}</span>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setSubModal({ team: t.key, activeSeat: s.seat });
+                              }}
+                              className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-indigo-600/40 border border-slate-700 text-[10px] text-slate-300 hover:text-white inline-flex items-center gap-0.5"
+                              title="Substitute quizzer"
+                            >
+                              <ArrowLeftRight className="w-2.5 h-2.5" /> Sub
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+
+                    {/* Collapsible Bench Subs (#4 & #5) */}
+                    <button
+                      type="button"
+                      onClick={() => setShowBenchByTeam((p) => ({ ...p, [t.key]: !p[t.key] }))}
+                      className="w-full pt-1 flex items-center justify-between text-[10px] font-bold uppercase tracking-wider text-slate-400 hover:text-white"
+                    >
+                      <span>Bench Subs (#4 &amp; #5)</span>
+                      {showBenchByTeam[t.key] ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                    </button>
+                    {showBenchByTeam[t.key] && (
+                      <div className="space-y-1.5 pt-1">
+                        {benchSeats.map((b) => (
+                          <div key={b.seat} className="rounded-lg p-2 bg-[#0b0f19] border border-slate-800 flex items-center justify-between gap-2 text-xs">
+                            <div className="flex items-center gap-1.5">
+                              <span className="text-[10px] font-mono text-slate-500">B{b.seat - 3}</span>
+                              <select
+                                value={b.quizzer_id || ''}
+                                onChange={(e) => handleAssignSeatQuizzer(t.key, b.seat, e.target.value)}
+                                className="bg-transparent text-xs font-semibold text-slate-200 focus:outline-none"
+                              >
+                                <option value="" className="bg-slate-900">
+                                  {t.key === 'red' ? 'Red' : 'Blue'} Sub {b.seat - 3} (Empty)
+                                </option>
+                                {quizzers.map((q) => (
+                                  <option key={q.id} value={q.id} className="bg-slate-900">
+                                    {q.name}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+                            <span className="text-[10px] text-slate-400 font-bold">
+                              {b.correct}✓ {b.errors}✗ {b.fouls}F • {b.points}p
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 </div>
+              );
+            })}
+          </div>
 
+          {/* Scoring Controls + Clocks (+ Optional Collapsible Quizmaster Panel) */}
+          <div className="print:hidden grid grid-cols-1 lg:grid-cols-3 gap-4">
+            <div className="lg:col-span-2 rounded-2xl bg-[#111827] border border-slate-800 p-4 space-y-3.5">
+              {/* Point Tier + Question Type + Interrupted Toggle */}
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-1.5">
-                  {QUESTION_TYPES.map((qt) => (
+                  <span className="px-2.5 py-1 rounded-lg bg-indigo-500/20 border border-indigo-500/40 text-indigo-200 text-xs font-black">
+                    Q{match.current_question}
+                  </span>
+                  {[10, 20, 30].map((pts) => (
                     <button
-                      key={qt}
-                      onClick={() => setQuestionType(qt)}
-                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border ${
-                        questionType === qt
-                          ? 'bg-indigo-600 text-white border-indigo-500'
-                          : 'bg-slate-900 text-slate-400 border-slate-700 hover:text-white'
+                      key={pts}
+                      type="button"
+                      onClick={() => setQuestionPoints(pts)}
+                      className={`px-2.5 py-1 rounded-lg text-xs font-extrabold border transition ${
+                        questionPoints === pts
+                          ? 'bg-emerald-600 border-emerald-400 text-white'
+                          : 'bg-slate-900 border-slate-700 text-slate-400 hover:text-white'
                       }`}
                     >
-                      {qt}
+                      {pts}pt
                     </button>
                   ))}
-                </div>
-              </div>
-
-              {/* Optional Loaded Question Set Selector */}
-              {questionSets.some((s) => s.question_count > 0) && (
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="inline-flex items-center gap-1.5 text-[11px] font-bold text-indigo-300 shrink-0">
-                    <ClipboardList className="w-3.5 h-3.5" /> Question Set:
-                  </span>
-                  <select
-                    value={selectedSetId}
-                    onChange={(e) => setSelectedSetId(e.target.value)}
-                    className="flex-1 min-w-[200px] bg-[#0b0f19] border border-indigo-500/40 rounded-xl px-3 py-2 text-xs font-bold text-white"
-                  >
-                    <option value="">None — Use Bible Verses</option>
-                    {questionSets
-                      .filter((s) => s.question_count > 0)
-                      .map((s) => (
-                        <option key={s.id} value={s.id}>
-                          {s.title} ({s.question_count} Q • {s.division})
-                        </option>
-                      ))}
-                  </select>
-                  {activeSetQuestions.length > 1 && (
-                    <div className="flex items-center gap-1">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setSetQIdx((i) => (i - 1 + activeSetQuestions.length) % activeSetQuestions.length);
-                          setShowSetAnswer(false);
-                        }}
-                        className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200"
-                        title="Previous Question"
-                      >
-                        <ChevronLeft className="w-4 h-4" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setSetQIdx((i) => (i + 1) % activeSetQuestions.length);
-                          setShowSetAnswer(false);
-                        }}
-                        className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200"
-                        title="Next Question"
-                      >
-                        <ChevronRight className="w-4 h-4" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setSetQIdx(Math.floor(Math.random() * activeSetQuestions.length));
-                          setShowSetAnswer(false);
-                        }}
-                        className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200"
-                        title="Random Question from Set"
-                      >
-                        <Shuffle className="w-4 h-4" />
-                      </button>
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {/* Verse Material Scope & Reference Picker (when no Question Set is loaded) */}
-              {!activeSetQ && (
-                <div className="flex flex-wrap items-center gap-2">
-                  <div className="inline-flex bg-[#0b0f19] border border-slate-700 rounded-xl p-0.5 gap-0.5">
-                    {[
-                      { id: 'Junior', label: 'Junior Mat. (Beg/Jr)' },
-                      { id: 'Experienced', label: 'Senior Mat. (Int/Exp)' },
-                      { id: 'All', label: 'All' }
-                    ].map((sc) => (
-                      <button
-                        key={sc.id}
-                        type="button"
-                        onClick={() => setVerseScope(sc.id)}
-                        className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold transition ${
-                          verseScope === sc.id
-                            ? 'bg-indigo-600 text-white'
-                            : 'text-slate-400 hover:text-white'
-                        }`}
-                      >
-                        {sc.label}
-                      </button>
-                    ))}
-                  </div>
-                  <select
-                    value={selectedVerseId}
-                    onChange={(e) => setSelectedVerseId(e.target.value)}
-                    className="flex-1 min-w-[200px] bg-[#0b0f19] border border-slate-700 rounded-xl px-3 py-2 text-xs font-bold text-white"
-                  >
-                    {verses.map((v) => (
-                      <option key={v.id} value={v.id}>
-                        {v.reference} — {v.text.slice(0, 65)}...
-                      </option>
-                    ))}
-                  </select>
                   <button
-                    onClick={pickRandomVerse}
-                    className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200"
-                    title="Random Verse"
+                    type="button"
+                    onClick={() => setInterrupted((v) => !v)}
+                    className={`px-2.5 py-1 rounded-lg text-xs font-extrabold border transition ${
+                      interrupted
+                        ? 'bg-amber-500 border-amber-300 text-slate-950'
+                        : 'bg-slate-900 border-slate-700 text-slate-300 hover:text-white'
+                    }`}
+                    title="When ON, an error triggers an uninterrupted full-value reread to the opposing team"
                   >
-                    <Shuffle className="w-4 h-4" />
+                    {interrupted ? '⚡ Interrupted' : 'Uninterrupted'}
                   </button>
                 </div>
-              )}
 
-              {activeSetQ ? (
-                <div className="rounded-xl bg-slate-900/90 border border-indigo-500/40 p-4 space-y-2.5">
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
-                    <div className="font-bold uppercase tracking-wider text-indigo-300">
-                      Set Q{setQIdx + 1}/{activeSetQuestions.length} (#{activeSetQ.number}) • {activeSetQ.type} ({questionPoints} pts)
-                    </div>
-                    <div className="flex items-center gap-2">
-                      {activeSetQ.reference && (
-                        <span className="px-2 py-0.5 rounded-md bg-amber-500/20 border border-amber-500/40 text-amber-300 font-bold">
-                          {activeSetQ.reference}
-                        </span>
+                <select
+                  value={questionType}
+                  onChange={(e) => setQuestionType(e.target.value)}
+                  className="bg-[#0b0f19] border border-slate-700 rounded-lg px-2.5 py-1 text-xs font-bold text-indigo-200"
+                >
+                  {QUESTION_TYPES.map((qt) => (
+                    <option key={qt} value={qt}>{qt}</option>
+                  ))}
+                </select>
+              </div>
+
+              {/* Collapsible Quizmaster Prompt Box */}
+              {showQuizmaster && (
+                <div className="space-y-2.5 rounded-xl bg-[#0b0f19] border border-slate-800 p-3.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {[
+                        { key: 'Junior', label: 'Beg/Jr' },
+                        { key: 'Experienced', label: 'Int/Exp' },
+                        { key: 'All', label: 'All' }
+                      ].map((s) => (
+                        <button
+                          key={s.key}
+                          type="button"
+                          onClick={() => {
+                            setSelectedSetId('');
+                            setVerseScope(s.key);
+                          }}
+                          className={`px-2 py-1 rounded-lg text-[11px] font-bold border ${
+                            !selectedSetId && verseScope === s.key
+                              ? 'bg-indigo-600 border-indigo-400 text-white'
+                              : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-white'
+                          }`}
+                        >
+                          {s.label}
+                        </button>
+                      ))}
+                      {questionSets.length > 0 && (
+                        <select
+                          value={selectedSetId}
+                          onChange={(e) => setSelectedSetId(e.target.value)}
+                          className="bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-[11px] font-bold text-emerald-300 max-w-[200px]"
+                        >
+                          <option value="">Use Verse Pool…</option>
+                          {questionSets.map((qs) => (
+                            <option key={qs.id} value={qs.id}>
+                              Set: {qs.title} ({qs.question_count}Q)
+                            </option>
+                          ))}
+                        </select>
                       )}
-                      <button
-                        type="button"
-                        onClick={() => setShowSetAnswer((v) => !v)}
-                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold"
-                      >
-                        {showSetAnswer ? <EyeOff className="w-3 h-3" /> : <Eye className="w-3 h-3" />}
-                        {showSetAnswer ? 'Hide Answer' : 'Show Answer'}
-                      </button>
                     </div>
+
+                    {activeSetQ ? (
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => { setSetQIdx((i) => Math.max(0, i - 1)); setShowSetAnswer(false); }}
+                          className="p-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300"
+                        >
+                          <ChevronLeft className="w-3.5 h-3.5" />
+                        </button>
+                        <span className="text-[11px] font-bold text-slate-300">
+                          {setQIdx + 1}/{activeSetQuestions.length}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => { setSetQIdx((i) => (i + 1) % activeSetQuestions.length); setShowSetAnswer(false); }}
+                          className="p-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300"
+                        >
+                          <ChevronRight className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <select
+                          value={selectedVerseId}
+                          onChange={(e) => setSelectedVerseId(e.target.value)}
+                          className="bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-[11px] text-white max-w-[200px]"
+                        >
+                          {verses.map((v) => (
+                            <option key={v.id} value={v.id}>{v.reference} — {v.text.slice(0, 35)}</option>
+                          ))}
+                        </select>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (verses.length) {
+                              setSelectedVerseId(String(verses[Math.floor(Math.random() * verses.length)].id));
+                            }
+                          }}
+                          className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300"
+                          title="Random verse"
+                        >
+                          <Shuffle className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    )}
                   </div>
-                  <p className="text-sm sm:text-base font-bold text-white leading-relaxed">{activeSetQ.question}</p>
-                  {showSetAnswer && (
-                    <div className="pt-2 border-t border-slate-800 text-xs sm:text-sm text-emerald-200 leading-relaxed">
-                      <span className="font-bold text-emerald-400 mr-1.5">Answer:</span>
-                      {activeSetQ.answer || 'No separate answer parsed.'}
+
+                  {activeSetQ ? (
+                    <div className="space-y-1.5 text-xs">
+                      <p className="text-white font-semibold leading-relaxed">{activeSetQ.question}</p>
+                      <div className="flex items-center justify-between gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setShowSetAnswer((v) => !v)}
+                          className="text-[11px] font-bold text-indigo-300 inline-flex items-center gap-1"
+                        >
+                          {showSetAnswer ? <EyeOff className="w-3 h-3" /> : <Eye className="w-3 h-3" />}
+                          {showSetAnswer ? 'Hide Answer' : 'Show Answer'}
+                        </button>
+                        {activeSetQ.reference && (
+                          <span className="text-[11px] text-slate-400">{activeSetQ.reference}</span>
+                        )}
+                      </div>
+                      {showSetAnswer && (
+                        <p className="text-emerald-200 bg-emerald-500/10 border border-emerald-500/30 rounded-lg p-2">
+                          {activeSetQ.answer}
+                        </p>
+                      )}
                     </div>
-                  )}
+                  ) : activeVerse ? (
+                    <div className="space-y-1 text-xs">
+                      <div className="text-[10px] font-bold uppercase tracking-wider text-indigo-300">
+                        {questionType} ({questionPoints} pts) — {activeVerse.reference}
+                      </div>
+                      <p className="text-slate-100 leading-relaxed">{activeVerse.text}</p>
+                    </div>
+                  ) : null}
                 </div>
-              ) : (
-                activeVerse && (
-                  <div className="rounded-xl bg-slate-900/90 border border-slate-800 p-4 space-y-1.5">
-                    <div className="text-[11px] font-bold uppercase tracking-wider text-indigo-400">
-                      {questionType} Prompt ({questionPoints} pts) — {activeVerse.reference}
-                    </div>
-                    <p className="text-sm text-slate-200 leading-relaxed">{activeVerse.text}</p>
-                  </div>
-                )
               )}
 
-              {/* Scoring Action Buttons */}
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 pt-1">
+              {/* Primary Scoring Action Buttons */}
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
                 <button
+                  type="button"
                   onClick={() => recordEvent('correct')}
-                  className="py-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold text-xs sm:text-sm flex items-center justify-center gap-1.5 shadow-lg shadow-emerald-500/20"
+                  className="py-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-xs sm:text-sm inline-flex items-center justify-center gap-1.5"
                 >
                   <CheckCircle2 className="w-4 h-4" /> Correct (+{questionPoints})
                 </button>
                 <button
+                  type="button"
                   onClick={() => recordEvent('error')}
-                  className="py-3 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-extrabold text-xs sm:text-sm flex items-center justify-center gap-1.5 shadow-lg shadow-rose-500/20"
+                  className="py-3 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-black text-xs sm:text-sm inline-flex items-center justify-center gap-1.5"
                 >
                   <XCircle className="w-4 h-4" /> Error (-{Math.round(questionPoints / 2)})
                 </button>
                 <button
-                  onClick={() => setShowFoulModal(true)}
-                  className="py-3 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/50 text-amber-300 font-extrabold text-xs sm:text-sm flex items-center justify-center gap-1.5"
+                  type="button"
+                  onClick={() => recordEvent('no_jump', { team: null, seat: null, notes: 'No jump / time expired' })}
+                  className="py-3 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-bold text-xs inline-flex items-center justify-center gap-1"
                 >
-                  <AlertOctagon className="w-4 h-4" /> Foul ({rules.foul_penalty || -5})
+                  No Jump
                 </button>
                 <button
-                  onClick={() => recordEvent('challenge', { notes: 'Coach Challenge / Appeal logged' })}
-                  className="py-3 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-bold text-xs sm:text-sm flex items-center justify-center gap-1.5"
+                  type="button"
+                  onClick={() => {
+                    setFoulIsCoach(false);
+                    setShowFoulModal(true);
+                  }}
+                  className="py-3 rounded-xl bg-amber-600/80 hover:bg-amber-600 text-white font-extrabold text-xs inline-flex items-center justify-center gap-1"
                 >
-                  <Flag className="w-4 h-4" /> Appeal
+                  <AlertOctagon className="w-4 h-4" /> Foul (-5)
                 </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setContestNote('');
+                    setShowContestModal(true);
+                  }}
+                  className="col-span-2 sm:col-span-1 py-3 rounded-xl bg-indigo-600/25 hover:bg-indigo-600/35 border border-indigo-500/40 text-indigo-200 font-extrabold text-xs inline-flex items-center justify-center gap-1"
+                >
+                  <Flag className="w-3.5 h-3.5" /> Contest
+                </button>
+              </div>
+              <div className="text-[11px] text-slate-400">
+                Active seat: <strong className={selectedTeam === 'red' ? 'text-rose-300' : 'text-sky-300'}>
+                  {selectedTeam === 'red' ? match.red_team_name : match.blue_team_name} Seat #{selectedSeat}
+                </strong>{' '}
+                • Errors on <strong>Interrupted</strong> trigger full-value reread. L1–L4 mastery levels stay manual.
               </div>
             </div>
 
-            {/* BUZZER & TIMERS CARD */}
-            <div className="rounded-2xl bg-[#111827] border border-slate-800 p-5 flex flex-col justify-between gap-4">
+            {/* Clocks Card */}
+            <div className="rounded-2xl bg-[#111827] border border-slate-800 p-4 flex flex-col justify-between gap-3">
               <button
-                onClick={handleJumpBuzzer}
-                className="w-full py-6 rounded-2xl bg-gradient-to-b from-amber-400 to-orange-500 hover:from-amber-300 hover:to-orange-400 active:scale-[0.98] text-slate-950 font-black text-2xl tracking-wider shadow-xl shadow-amber-500/25 flex items-center justify-center gap-2 transition"
+                type="button"
+                onClick={() => {
+                  const ansSec = rules.answer_timer_sec || 30;
+                  setJumpRunning(false);
+                  setAnswerClock(ansSec);
+                  setAnswerRunning(true);
+                  answerStartRef.current = Date.now();
+                }}
+                className="w-full py-5 rounded-2xl bg-amber-500 hover:bg-amber-400 active:scale-[0.98] text-slate-950 font-black text-2xl shadow-lg shadow-amber-500/20 inline-flex items-center justify-center gap-2 transition"
               >
-                <Zap className="w-7 h-7 fill-current" /> JUMP!
+                <Zap className="w-6 h-6 fill-current" /> JUMP!
               </button>
 
-              <div className="grid grid-cols-2 gap-3 text-center">
-                <div className={`rounded-xl p-3 border ${answerRunning ? 'bg-emerald-500/15 border-emerald-500/50' : 'bg-slate-900 border-slate-800'}`}>
+              <div className="grid grid-cols-2 gap-2.5">
+                <div className={`rounded-xl border p-3 text-center ${answerRunning ? 'bg-indigo-500/15 border-indigo-400' : 'bg-[#0b0f19] border-slate-800'}`}>
                   <div className="text-[10px] font-bold uppercase text-slate-400">30s Answer</div>
-                  <div className={`text-3xl font-black tabular-nums mt-1 ${answerClock <= 5 ? 'text-rose-400 animate-pulse' : 'text-white'}`}>
+                  <div className={`text-2xl font-black tabular-nums mt-0.5 ${answerClock <= 5 ? 'text-rose-400 animate-pulse' : 'text-white'}`}>
                     {answerClock}s
                   </div>
                 </div>
-
-                <div className={`rounded-xl p-3 border ${jumpRunning ? 'bg-amber-500/15 border-amber-500/50' : 'bg-slate-900 border-slate-800'}`}>
-                  <div className="text-[10px] font-bold uppercase text-slate-400">5s Jump Clock</div>
-                  <div className={`text-3xl font-black tabular-nums mt-1 ${jumpClock === 0 ? 'text-rose-400' : 'text-amber-300'}`}>
+                <div className={`rounded-xl border p-3 text-center ${jumpRunning ? 'bg-amber-500/15 border-amber-400' : 'bg-[#0b0f19] border-slate-800'}`}>
+                  <div className="text-[10px] font-bold uppercase text-slate-400">5s Jump</div>
+                  <div className={`text-2xl font-black tabular-nums mt-0.5 ${jumpClock <= 1 ? 'text-rose-400' : 'text-amber-300'}`}>
                     {jumpClock}s
                   </div>
                 </div>
               </div>
 
-              <div className="flex gap-2">
+              <div className="grid grid-cols-2 gap-2">
                 <button
-                  onClick={handleStartJumpClock}
-                  className="flex-1 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-bold text-slate-200 inline-flex items-center justify-center gap-1"
+                  type="button"
+                  onClick={() => {
+                    setJumpClock(rules.jump_timer_sec || 5);
+                    setJumpRunning(true);
+                    setAnswerRunning(false);
+                  }}
+                  className="py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-bold text-slate-200 inline-flex items-center justify-center gap-1"
                 >
-                  <Play className="w-3.5 h-3.5" /> 5s Clock
+                  <Play className="w-3 h-3" /> 5s Clock
                 </button>
                 <button
+                  type="button"
                   onClick={() => {
-                    setAnswerRunning(false);
                     setJumpRunning(false);
-                    setAnswerClock(rules.answer_timer_sec || 30);
+                    setAnswerRunning(false);
                     setJumpClock(rules.jump_timer_sec || 5);
+                    setAnswerClock(rules.answer_timer_sec || 30);
                   }}
-                  className="flex-1 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-bold text-slate-200 inline-flex items-center justify-center gap-1"
+                  className="py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-bold text-slate-200 inline-flex items-center justify-center gap-1"
                 >
-                  <RotateCcw className="w-3.5 h-3.5" /> Reset Clocks
+                  <RotateCcw className="w-3 h-3" /> Reset
                 </button>
               </div>
             </div>
           </div>
 
-          {/* RUNNING PLAY LOG */}
-          <div className="rounded-2xl bg-[#111827] border border-slate-800 p-5 space-y-3">
-            <div className="flex items-center justify-between">
-              <h3 className="text-sm font-bold text-white">Match Play-by-Play Log ({match.events?.length || 0})</h3>
-              <span className="text-[11px] text-slate-500">Auto-synced to SQLite quizzer_progress</span>
-            </div>
-            <div className="max-h-60 overflow-y-auto divide-y divide-slate-800/80 text-xs">
-              {(match.events || []).length === 0 ? (
-                <div className="py-6 text-center text-slate-500">
-                  No events yet. Select a seat and tap JUMP! or record a score.
-                </div>
-              ) : (
-                match.events.map((ev) => (
-                  <div key={ev.id} className="py-2.5 flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <span className="font-mono text-slate-500">Q{ev.question_number}</span>
-                      <span className={`font-bold uppercase ${ev.team === 'red' ? 'text-rose-400' : 'text-sky-400'}`}>
-                        {ev.quizzer_name}
-                      </span>
-                      <span className="px-2 py-0.5 rounded bg-slate-800 text-slate-200 font-bold uppercase text-[10px]">
-                        {ev.result.replace('_', ' ')}
-                      </span>
-                      {ev.foul_type && <span className="text-amber-300">({ev.foul_type})</span>}
-                      {ev.verse_ref && <span className="text-indigo-300">{ev.verse_ref}</span>}
-                      {ev.prev_level && ev.new_level && ev.prev_level !== ev.new_level && (
-                        <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 text-[10px] font-bold">
-                          Mastery L{ev.prev_level}→L{ev.new_level}
+          {/* Official BQScore-Grade Scoresheet Grid */}
+          <ScoresheetGrid match={match} onPrint={() => window.print()} />
+
+          {/* Collapsible Play-by-Play Log */}
+          <div className="print:hidden rounded-2xl bg-[#111827] border border-slate-800 overflow-hidden">
+            <button
+              type="button"
+              onClick={() => setShowLog((v) => !v)}
+              className="w-full px-4 py-3 flex items-center justify-between text-xs font-black text-white hover:bg-slate-800/40"
+            >
+              <span>Match Play-by-Play Log ({match.events?.length || 0})</span>
+              {showLog ? <ChevronUp className="w-4 h-4 text-slate-400" /> : <ChevronDown className="w-4 h-4 text-slate-400" />}
+            </button>
+            {showLog && (
+              <div className="border-t border-slate-800 divide-y divide-slate-800/70 max-h-72 overflow-y-auto">
+                {(match.events || []).length === 0 ? (
+                  <div className="p-6 text-center text-xs text-slate-500">No events logged yet.</div>
+                ) : (
+                  match.events.map((ev) => (
+                    <div key={ev.id} className="px-4 py-2.5 flex items-center justify-between gap-3 text-xs">
+                      <div className="flex flex-wrap items-center gap-2 min-w-0">
+                        <span className="font-mono text-[11px] text-slate-500">Q{ev.question_number}</span>
+                        {ev.team && (
+                          <span className={`font-black uppercase text-[10px] ${ev.team === 'red' ? 'text-rose-300' : 'text-sky-300'}`}>
+                            {ev.quizzer_name || ev.team}
+                          </span>
+                        )}
+                        <span className="px-1.5 py-0.5 rounded bg-slate-800 text-[10px] font-bold text-slate-200 uppercase">
+                          {ev.result.replace(/_/g, ' ')}
                         </span>
-                      )}
-                      {ev.notes && <span className="text-slate-400">{ev.notes}</span>}
+                        {ev.verse_ref && <span className="text-indigo-300 font-semibold">{ev.verse_ref}</span>}
+                        {ev.notes && <span className="text-slate-400 truncate max-w-[260px]">{ev.notes}</span>}
+                      </div>
+                      <span
+                        className={`font-black tabular-nums shrink-0 ${
+                          ev.points_delta > 0 ? 'text-emerald-400' : ev.points_delta < 0 ? 'text-rose-400' : 'text-slate-500'
+                        }`}
+                      >
+                        {ev.points_delta > 0 ? `+${ev.points_delta}` : ev.points_delta}
+                      </span>
                     </div>
-                    <div className="font-extrabold tabular-nums">
-                      {ev.points_delta > 0 ? (
-                        <span className="text-emerald-400">+{ev.points_delta}</span>
-                      ) : ev.points_delta < 0 ? (
-                        <span className="text-rose-400">{ev.points_delta}</span>
-                      ) : (
-                        <span className="text-slate-500">0</span>
-                      )}
-                    </div>
-                  </div>
-                ))
-              )}
-            </div>
+                  ))
+                )}
+              </div>
+            )}
           </div>
         </>
       )}
 
-      {/* Foul Type Picker Modal */}
+      {/* Foul Modal (Seat vs Coach Foul) */}
       {showFoulModal && (
-        <div className="fixed inset-0 bg-black/75 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-          <div className="bg-[#111827] border border-slate-700 rounded-2xl w-full max-w-sm p-5 space-y-4">
-            <h3 className="font-bold text-white flex items-center gap-2">
-              <AlertOctagon className="w-5 h-5 text-amber-400" /> Record Official Foul
+        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4 print:hidden">
+          <div className="w-full max-w-md rounded-2xl bg-[#111827] border border-slate-700 p-5 space-y-4">
+            <h3 className="text-base font-black text-white">
+              Assess {foulIsCoach ? 'Coach' : 'Seat'} Foul (-5 pts)
             </h3>
-            <p className="text-xs text-slate-400">
-              Fouls do not affect memorization mastery levels. Points auto-deduct ({rules.foul_penalty || -5}) on foul threshold ({rules.foul_threshold || 2}).
-            </p>
-            <div className="space-y-2">
-              {FOUL_TYPES.map((ft) => (
-                <button
-                  key={ft}
-                  onClick={() => setFoulType(ft)}
-                  className={`w-full text-left px-3.5 py-2.5 rounded-xl text-xs font-bold border ${
-                    foulType === ft
-                      ? 'bg-amber-500/20 border-amber-500/50 text-amber-200'
-                      : 'bg-slate-900 border-slate-800 text-slate-300'
-                  }`}
-                >
-                  {ft}
-                </button>
-              ))}
-            </div>
-            <div className="flex justify-end gap-2 pt-2">
+            <div className="grid grid-cols-2 gap-2">
               <button
+                type="button"
+                onClick={() => setFoulIsCoach(false)}
+                className={`py-2 rounded-xl text-xs font-bold border ${!foulIsCoach ? 'bg-amber-500 text-slate-950 border-amber-300' : 'bg-slate-900 border-slate-700 text-slate-300'}`}
+              >
+                Active Seat #{selectedSeat}
+              </button>
+              <button
+                type="button"
+                onClick={() => setFoulIsCoach(true)}
+                className={`py-2 rounded-xl text-xs font-bold border ${foulIsCoach ? 'bg-amber-500 text-slate-950 border-amber-300' : 'bg-slate-900 border-slate-700 text-slate-300'}`}
+              >
+                Coach (No Foul-Out)
+              </button>
+            </div>
+            <select
+              value={foulType}
+              onChange={(e) => setFoulType(e.target.value)}
+              className="w-full bg-[#0b0f19] border border-slate-700 rounded-xl px-3 py-2.5 text-xs text-white"
+            >
+              {FOUL_TYPES.map((ft) => (
+                <option key={ft} value={ft}>{ft}</option>
+              ))}
+            </select>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
                 onClick={() => setShowFoulModal(false)}
-                className="px-3.5 py-2 rounded-xl bg-slate-800 text-xs font-semibold text-slate-300"
+                className="px-4 py-2 rounded-xl bg-slate-800 text-xs font-bold text-slate-300"
               >
                 Cancel
               </button>
               <button
+                type="button"
                 onClick={() => {
+                  recordEvent('foul', {
+                    team: selectedTeam,
+                    seat: foulIsCoach ? null : selectedSeat,
+                    is_coach_foul: foulIsCoach,
+                    foul_type: foulType,
+                    notes: foulType
+                  });
                   setShowFoulModal(false);
-                  recordEvent('foul', { foul_type: foulType });
                 }}
-                className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-extrabold"
+                className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-xs font-black text-slate-950"
               >
-                Confirm Foul
+                Log Foul (-5)
               </button>
             </div>
           </div>
         </div>
       )}
+
+      {/* 2027 Contest & Point of Order Modal */}
+      {showContestModal && match && (
+        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4 print:hidden">
+          <div className="w-full max-w-md rounded-2xl bg-[#111827] border border-slate-700 p-5 space-y-4">
+            <h3 className="text-base font-black text-white flex items-center gap-2">
+              <Scale className="w-4 h-4 text-indigo-400" />
+              2027 Contest / Point of Order ({selectedTeam === 'red' ? match.red_team_name : match.blue_team_name})
+            </h3>
+            <p className="text-[11px] text-slate-400 leading-relaxed">
+              Max <strong>2 denied</strong> &amp; <strong>4 withdrawn</strong> contests per match. 3rd &amp; 4th withdrawals count as denied; 5th withdrawal draws an automatic <strong>-5 foul</strong>.
+            </p>
+            <input
+              type="text"
+              placeholder="Optional note (e.g., verse wording / pronunciation)"
+              value={contestNote}
+              onChange={(e) => setContestNote(e.target.value)}
+              className="w-full bg-[#0b0f19] border border-slate-700 rounded-xl px-3 py-2 text-xs text-white"
+            />
+            <div className="grid grid-cols-1 gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  recordEvent('contest_granted', { team: selectedTeam, seat: null, notes: contestNote || 'Contest Granted' });
+                  setShowContestModal(false);
+                }}
+                className="py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs font-extrabold text-white"
+              >
+                Contest Granted (No Penalty)
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  recordEvent('contest_denied', { team: selectedTeam, seat: null, notes: contestNote || 'Contest Denied' });
+                  setShowContestModal(false);
+                }}
+                className="py-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-xs font-extrabold text-white"
+              >
+                Contest Denied (+1 Denied)
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  recordEvent('contest_withdrawn', { team: selectedTeam, seat: null, notes: contestNote || 'Contest Withdrawn' });
+                  setShowContestModal(false);
+                }}
+                className="py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-xs font-extrabold text-slate-950"
+              >
+                Contest Withdrawn (+1 Withdrawn)
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  recordEvent('point_of_order', { team: selectedTeam, seat: null, notes: contestNote || 'Point of Order' });
+                  setShowContestModal(false);
+                }}
+                className="py-2.5 rounded-xl bg-indigo-600/30 hover:bg-indigo-600/40 border border-indigo-500/40 text-xs font-bold text-indigo-200"
+              >
+                Log Point of Order
+              </button>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowContestModal(false)}
+              className="w-full py-2 rounded-xl bg-slate-800 text-xs font-bold text-slate-300"
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Substitution Modal */}
+      {subModal && match && (() => {
+        const sideList = match.roster?.[subModal.team] || [];
+        const activeSlot = sideList.find((s) => s.seat === subModal.activeSeat);
+        const benchSlots = sideList.filter((s) => s.seat >= 4);
+        const isFreeOutSub = Boolean(activeSlot?.quizzed_out || activeSlot?.errored_out || activeSlot?.fouled_out);
+        return (
+          <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4 print:hidden">
+            <div className="w-full max-w-md rounded-2xl bg-[#111827] border border-slate-700 p-5 space-y-4">
+              <h3 className="text-base font-black text-white flex items-center gap-2">
+                <ArrowLeftRight className="w-4 h-4 text-indigo-400" />
+                Substitute Seat #{subModal.activeSeat} ({activeSlot?.name})
+              </h3>
+              <p className="text-xs text-slate-400">
+                {isFreeOutSub
+                  ? 'Free automatic replacement (no Substitution Timeout used).'
+                  : 'Choose a bench sub (#4 or #5) to swap into the active seat.'}
+              </p>
+              <div className="space-y-2">
+                {benchSlots.map((b) => (
+                  <div key={b.seat} className="rounded-xl bg-[#0b0f19] border border-slate-800 p-3 flex items-center justify-between gap-2">
+                    <div className="text-xs">
+                      <div className="font-bold text-white">{b.name}</div>
+                      <div className="text-[10px] text-slate-400">Bench B{b.seat - 3} • {b.correct}✓ {b.errors}✗ {b.fouls}F • {b.points}p</div>
+                    </div>
+                    <div className="flex gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => handleSubstitute(subModal.team, subModal.activeSeat, b.seat, false)}
+                        className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-[11px] font-bold text-white"
+                      >
+                        Free Sub
+                      </button>
+                      {!isFreeOutSub && (
+                        <button
+                          type="button"
+                          onClick={() => handleSubstitute(subModal.team, subModal.activeSeat, b.seat, true)}
+                          className="px-2.5 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-[11px] font-bold text-slate-950"
+                        >
+                          Use Sub TO
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+              <button
+                type="button"
+                onClick={() => setSubModal(null)}
+                className="w-full py-2 rounded-xl bg-slate-800 text-xs font-bold text-slate-300"
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* Quick Verse & Word Lookup Drawer */}
+      <VerseLookupDrawer
+        open={lookupOpen}
+        onClose={() => setLookupOpen(false)}
+        verses={verses}
+        concordance={concordance}
+        onSelectVerse={(v) => {
+          setSelectedSetId('');
+          setSelectedVerseId(String(v.id));
+          setShowQuizmaster(true);
+        }}
+      />
+
+      {/* Saved Matches & MVP Leaderboard Modal */}
+      <MatchHistoryPanel
+        open={historyOpen}
+        onClose={() => setHistoryOpen(false)}
+        matches={matchesList}
+        activeMatchId={match?.id}
+        onOpenMatch={handleOpenSavedMatch}
+        onDeleteMatch={handleDeleteSavedMatch}
+      />
     </div>
   );
 }

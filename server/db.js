@@ -414,6 +414,7 @@ function initSchema() {
       status TEXT NOT NULL DEFAULT 'active',
       rules_json TEXT NOT NULL DEFAULT '{}',
       roster_json TEXT NOT NULL DEFAULT '{}',
+      meta_json TEXT NOT NULL DEFAULT '{}',
       created_at TEXT DEFAULT (datetime('now')),
       updated_at TEXT DEFAULT (datetime('now'))
     );
@@ -934,6 +935,12 @@ function migrateTeamsAndParentLinks() {
     if (!cols.includes('team_id')) {
       db.exec(`ALTER TABLE ${tbl} ADD COLUMN team_id INTEGER DEFAULT 1`);
       db.exec(`UPDATE ${tbl} SET team_id = 1 WHERE team_id IS NULL`);
+    }
+  }
+  {
+    const matchCols = db.prepare('PRAGMA table_info(matches)').all().map((c) => c.name);
+    if (!matchCols.includes('meta_json')) {
+      db.exec("ALTER TABLE matches ADD COLUMN meta_json TEXT NOT NULL DEFAULT '{}'");
     }
   }
 
