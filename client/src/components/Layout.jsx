@@ -35,7 +35,9 @@ import {
   Eye,
   Lock,
   ShieldCheck,
-  Radio
+  Radio,
+  Send,
+  Trash2
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { apiFetch, downloadWithAuth, formatRelativeTime, urlBase64ToUint8Array, MEMORIZATION_METHODS } from '../utils/api';
@@ -133,6 +135,9 @@ export default function Layout({ children }) {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [webhookUrl, setWebhookUrl] = useState(currentUser?.notification_webhook_url || '');
   const [pushBusy, setPushBusy] = useState(false);
+  const [pushDevices, setPushDevices] = useState([]);
+  const [thisDeviceEndpoint, setThisDeviceEndpoint] = useState(null);
+  const [testingPush, setTestingPush] = useState(false);
   const [savingSettings, setSavingSettings] = useState(false);
   const [savingDefaultMethodId, setSavingDefaultMethodId] = useState(null);
 
@@ -373,6 +378,37 @@ export default function Layout({ children }) {
     setShowNotifs(false);
   };
 
+  const detectDeviceLabel = () => {
+    const ua = navigator.userAgent || '';
+    const standalone =
+      window.matchMedia?.('(display-mode: standalone)').matches || window.navigator.standalone === true;
+    if (/iPhone/i.test(ua)) return standalone ? 'iPhone (Home Screen)' : 'iPhone (Safari)';
+    if (/iPad/i.test(ua)) return standalone ? 'iPad (Home Screen)' : 'iPad (Safari)';
+    if (/Android/i.test(ua)) return standalone ? 'Android (App)' : 'Android Phone';
+    if (/Windows/i.test(ua)) return 'Windows Desktop';
+    if (/Mac OS X|Macintosh/i.test(ua)) return 'Mac Desktop';
+    if (/Linux/i.test(ua)) return 'Linux Device';
+    return 'Browser Device';
+  };
+
+  const loadPushDevices = async () => {
+    try {
+      const res = await apiFetch('/api/push/devices');
+      setPushDevices(Array.isArray(res?.devices) ? res.devices : []);
+    } catch {
+      setPushDevices([]);
+    }
+    try {
+      if ('serviceWorker' in navigator) {
+        const reg = await navigator.serviceWorker.ready;
+        const sub = await reg.pushManager?.getSubscription();
+        setThisDeviceEndpoint(sub?.endpoint || null);
+      }
+    } catch {
+      setThisDeviceEndpoint(null);
+    }
+  };
+
   const openSettingsModal = () => {
     if (isParentChildMode) {
       openParentUnlock();
@@ -383,6 +419,7 @@ export default function Layout({ children }) {
     setLinkedIdsDraft(currentUser?.linked_quizzer_ids || []);
     setSettingsPinForm({ pin: '', currentCredential: '' });
     setShowSettings(true);
+    loadPushDevices();
   };
 
   const handleSaveLinkedKids = async () => {
@@ -497,22 +534,41 @@ export default function Layout({ children }) {
     }
   };
 
+  const isThisDeviceSubscribed = Boolean(
+    thisDeviceEndpoint && pushDevices.some((d) => d.endpoint === thisDeviceEndpoint)
+  );
+
   const handleToggleWebPush = async () => {
     setPushBusy(true);
     try {
-      const isEnabled = Boolean(currentUser.push_subscription_json);
-      if (isEnabled) {
-        await apiFetch('/api/push/subscribe', {
+      if (isThisDeviceSubscribed) {
+        try {
+          if ('serviceWorker' in navigator) {
+            const reg = await navigator.serviceWorker.ready;
+            const existingSub = await reg.pushManager?.getSubscription();
+            if (existingSub) await existingSub.unsubscribe();
+          }
+        } catch {}
+        const res = await apiFetch('/api/push/subscribe', {
           method: 'POST',
-          body: JSON.stringify({ userId: currentUser.id, subscription: null })
+          body: JSON.stringify({ userId: currentUser.id, endpoint: thisDeviceEndpoint, subscription: null })
         });
+        setPushDevices(Array.isArray(res?.devices) ? res.devices : []);
+        setThisDeviceEndpoint(null);
         await refreshUsers();
-        addToast({ type: 'info', title: 'Web Push Disabled', body: 'Browser lock-screen alerts turned off.' });
+        addToast({
+          type: 'info',
+          title: 'Notifications Turned Off on This Device',
+          body: 'Any other subscribed devices will keep receiving alerts.'
+        });
         return;
       }
 
       if (!('Notification' in window) || !('serviceWorker' in navigator)) {
         throw new Error('Browser Push notifications are not supported in this browser.');
+      }
+      if (isIOS && !isStandalone) {
+        throw new Error('On iPhone/iPad, tap Share → Add to Home Screen first, then open Sword Drills from your Home Screen icon.');
       }
       const perm = await Notification.requestPermission();
       if (perm !== 'granted') {
@@ -522,25 +578,66 @@ export default function Layout({ children }) {
       const { publicKey } = await apiFetch('/api/push/vapid-key');
       if (!publicKey) throw new Error('VAPID public key is not configured on the server.');
 
-      const sub = await reg.pushManager.subscribe({
-        userVisibleOnly: true,
-        applicationServerKey: urlBase64ToUint8Array(publicKey)
-      });
+      let sub = await reg.pushManager.getSubscription();
+      if (!sub) {
+        sub = await reg.pushManager.subscribe({
+          userVisibleOnly: true,
+          applicationServerKey: urlBase64ToUint8Array(publicKey)
+        });
+      }
 
-      await apiFetch('/api/push/subscribe', {
+      const deviceLabel = detectDeviceLabel();
+      const res = await apiFetch('/api/push/subscribe', {
         method: 'POST',
-        body: JSON.stringify({ userId: currentUser.id, subscription: sub })
+        body: JSON.stringify({ userId: currentUser.id, subscription: sub, deviceLabel })
       });
+      setThisDeviceEndpoint(sub.endpoint);
+      setPushDevices(Array.isArray(res?.devices) ? res.devices : []);
       await refreshUsers();
       addToast({
         type: 'success',
-        title: 'Notify Me When Paused Enabled!',
-        body: 'You will receive browser push alerts when a quoting session is paused.'
+        title: 'App & Channel Notifications Enabled!',
+        body: `${deviceLabel} is now subscribed for channels, mentions, and quoting alerts.`
       });
     } catch (err) {
       addToast({ type: 'error', title: 'Web Push Error', body: err.message });
     } finally {
       setPushBusy(false);
+    }
+  };
+
+  const handleSendTestPush = async () => {
+    setTestingPush(true);
+    try {
+      const res = await apiFetch('/api/push/test', {
+        method: 'POST',
+        body: JSON.stringify({})
+      });
+      addToast({
+        type: 'success',
+        title: 'Test Notification Sent!',
+        body: `Sent to ${res.sent} device(s)${res.removedExpired ? ` (${res.removedExpired} expired removed)` : ''}. Check your lock screen!`
+      });
+      if (res.removedExpired > 0) await loadPushDevices();
+    } catch (err) {
+      addToast({ type: 'error', title: 'Test Notification Failed', body: err.message });
+      await loadPushDevices();
+    } finally {
+      setTestingPush(false);
+    }
+  };
+
+  const handleRemovePushDevice = async (device) => {
+    try {
+      const res = await apiFetch(`/api/push/devices/${device.id}`, { method: 'DELETE' });
+      setPushDevices(Array.isArray(res?.devices) ? res.devices : []);
+      if (device.endpoint === thisDeviceEndpoint) {
+        setThisDeviceEndpoint(null);
+      }
+      await refreshUsers();
+      addToast({ type: 'info', title: 'Device Removed', body: device.device_label || 'Browser Device' });
+    } catch (err) {
+      addToast({ type: 'error', title: 'Remove Failed', body: err.message });
     }
   };
 
@@ -1638,33 +1735,98 @@ export default function Layout({ children }) {
                 </div>
               )}
 
-              {/* Parent / Coach Paused Session Notifications */}
-              {(currentUser.role === 'parent' || currentUser.role === 'coach') && (
-                <div className="rounded-xl bg-slate-900/80 border border-slate-800 p-4 space-y-4">
-                  <div className="flex items-center justify-between gap-3">
-                    <div>
-                      <div className="text-sm font-bold text-white flex items-center gap-2">
-                        <BellRing className="w-4 h-4 text-amber-400" />
-                        Notify Me When Paused (Web Push)
-                      </div>
-                      <p className="text-xs text-slate-400 mt-0.5">
-                        Receive native lock-screen alerts when the other parent pauses a quoting session.
-                      </p>
+              {/* Multi-Device App & Channel Push Notifications */}
+              <div className="rounded-xl bg-slate-900/80 border border-slate-800 p-4 space-y-4">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="min-w-0 flex-1">
+                    <div className="text-sm font-bold text-white flex items-center gap-2">
+                      <BellRing className="w-4 h-4 text-amber-400 shrink-0" />
+                      App &amp; Channel Notifications (Web Push)
                     </div>
-                    <button
-                      disabled={pushBusy}
-                      onClick={handleToggleWebPush}
-                      className={`px-3 py-1.5 rounded-lg text-xs font-bold transition shrink-0 ${
-                        currentUser.push_subscription_json
-                          ? 'bg-emerald-600 hover:bg-emerald-500 text-white'
-                          : 'bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-600'
-                      }`}
-                    >
-                      {pushBusy ? 'Working...' : currentUser.push_subscription_json ? 'Enabled' : 'Enable Push'}
-                    </button>
+                    <p className="text-xs text-slate-400 mt-0.5">
+                      Get lock-screen alerts for channel messages, <span className="text-slate-200 font-semibold">@parents</span> / <span className="text-slate-200 font-semibold">@coaches</span> mentions, and paused quoting sessions. Supports multiple devices (phone + computer).
+                    </p>
                   </div>
+                </div>
 
-                  <div>
+                {isIOS && !isStandalone && (
+                  <p className="text-[11px] text-amber-200 bg-amber-500/10 border border-amber-500/30 rounded-lg px-3 py-2">
+                    On iPhone/iPad, tap <strong>Share → Add to Home Screen</strong> first, then open from the Home Screen icon to enable push alerts.
+                  </p>
+                )}
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={pushBusy}
+                    onClick={handleToggleWebPush}
+                    className={`px-3.5 py-2 rounded-lg text-xs font-bold transition shrink-0 ${
+                      isThisDeviceSubscribed
+                        ? 'bg-emerald-600 hover:bg-emerald-500 text-white'
+                        : 'bg-indigo-600 hover:bg-indigo-500 text-white'
+                    }`}
+                  >
+                    {pushBusy
+                      ? 'Working...'
+                      : isThisDeviceSubscribed
+                      ? 'Enabled on This Device'
+                      : 'Enable on This Device'}
+                  </button>
+
+                  {(pushDevices.length > 0 || isThisDeviceSubscribed) && (
+                    <button
+                      type="button"
+                      disabled={testingPush}
+                      onClick={handleSendTestPush}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-60 border border-slate-600 text-xs font-bold text-sky-300"
+                    >
+                      <Send className="w-3.5 h-3.5" />
+                      {testingPush ? 'Sending...' : 'Send Test Notification'}
+                    </button>
+                  )}
+                </div>
+
+                {pushDevices.length > 0 && (
+                  <div className="space-y-1.5 pt-1">
+                    <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                      Connected Devices ({pushDevices.length})
+                    </div>
+                    <div className="space-y-1.5">
+                      {pushDevices.map((d) => {
+                        const isCurrent = d.endpoint === thisDeviceEndpoint;
+                        return (
+                          <div
+                            key={d.id}
+                            className="rounded-lg bg-[#0b0f19] border border-slate-800 px-3 py-2 flex items-center justify-between gap-2 text-xs"
+                          >
+                            <div className="flex items-center gap-2 min-w-0">
+                              <Smartphone className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                              <span className="font-semibold text-white truncate">
+                                {d.device_label || 'Browser Device'}
+                              </span>
+                              {isCurrent && (
+                                <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 border border-emerald-500/35 text-[10px] font-bold text-emerald-300 shrink-0">
+                                  This device
+                                </span>
+                              )}
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => handleRemovePushDevice(d)}
+                              className="p-1 rounded text-slate-400 hover:text-rose-300 hover:bg-rose-500/10 shrink-0"
+                              title="Remove device"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                {(currentUser.role === 'parent' || currentUser.role === 'coach') && (
+                  <div className="pt-2 border-t border-slate-800">
                     <label className="block text-xs font-semibold text-slate-300 mb-1">
                       Optional Webhook URL (Discord, Slack, ntfy, MacroDroid)
                     </label>
@@ -1685,8 +1847,8 @@ export default function Layout({ children }) {
                       </button>
                     </div>
                   </div>
-                </div>
-              )}
+                )}
+              </div>
 
               {/* Coach-Only Database Backup & Recovery */}
               {currentUser.role === 'coach' && (

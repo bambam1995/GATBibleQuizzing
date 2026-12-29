@@ -65,6 +65,102 @@ function getPublicVapidKey() {
   return publicVapidKey;
 }
 
+function syncLegacyPushColumn(userId) {
+  try {
+    const latest = db.prepare(
+      'SELECT subscription_json FROM push_subscriptions WHERE user_id = ? ORDER BY updated_at DESC, id DESC LIMIT 1'
+    ).get(userId);
+    db.prepare('UPDATE users SET push_subscription_json = ? WHERE id = ?').run(
+      latest ? latest.subscription_json : null,
+      userId
+    );
+  } catch (_) {}
+}
+
+async function sendPushToUser(userId, payloadObj, options = {}) {
+  const summary = {
+    attempted: 0,
+    sent: 0,
+    failed: 0,
+    removedExpired: 0,
+    errors: []
+  };
+
+  if (!vapidConfigured) {
+    summary.errors.push('Web Push VAPID keys are not configured on the server.');
+    return summary;
+  }
+
+  let rows = db.prepare(
+    'SELECT id, endpoint, subscription_json, device_label FROM push_subscriptions WHERE user_id = ? ORDER BY updated_at DESC, id DESC'
+  ).all(userId);
+
+  if (options.endpoint) {
+    const exact = rows.filter((r) => r.endpoint === options.endpoint);
+    if (exact.length > 0) rows = exact;
+  }
+
+  // Fallback for any legacy row not yet mirrored in push_subscriptions
+  if (rows.length === 0) {
+    const userRow = db.prepare('SELECT push_subscription_json FROM users WHERE id = ?').get(userId);
+    if (userRow?.push_subscription_json) {
+      try {
+        const parsed = JSON.parse(userRow.push_subscription_json);
+        if (parsed?.endpoint) {
+          rows = [{ id: null, endpoint: parsed.endpoint, subscription_json: userRow.push_subscription_json, device_label: 'Saved Device' }];
+        }
+      } catch (_) {}
+    }
+  }
+
+  const serialized = JSON.stringify(payloadObj);
+  for (const row of rows) {
+    let subscription;
+    try {
+      subscription = JSON.parse(row.subscription_json);
+    } catch (_) {
+      continue;
+    }
+    if (!subscription?.endpoint) continue;
+
+    summary.attempted += 1;
+    try {
+      await webpush.sendNotification(subscription, serialized);
+      summary.sent += 1;
+    } catch (err) {
+      summary.failed += 1;
+      const msg = err?.message || 'Push delivery failed';
+      summary.errors.push(msg);
+      console.warn(`⚠️ Web Push failed for user #${userId} (${row.device_label || 'device'}):`, msg);
+      if (err?.statusCode === 404 || err?.statusCode === 410) {
+        try {
+          db.prepare('DELETE FROM push_subscriptions WHERE endpoint = ?').run(row.endpoint);
+          summary.removedExpired += 1;
+        } catch (_) {}
+      }
+    }
+  }
+
+  if (summary.removedExpired > 0) {
+    syncLegacyPushColumn(userId);
+  }
+
+  return summary;
+}
+
+async function sendTestPushNotification(user, endpoint = null) {
+  return sendPushToUser(
+    user.id,
+    {
+      title: 'Sword Drills — Test Notification',
+      body: 'Push notifications are active on this device for channels, mentions, and quoting alerts!',
+      url: '/',
+      tag: `test-${Date.now()}`
+    },
+    { endpoint: endpoint || null }
+  );
+}
+
 async function sendPausedSessionNotifications({ io, session, quizzer, actingUserId, actingUserName, currentRef, verseNum, totalVerses }) {
   const title = `Quoting Paused — ${quizzer.name}`;
   const body = `${actingUserName} paused ${session.material_scope} at ${currentRef} (Verse ${verseNum} of ${totalVerses}). Tap to resume.`;
@@ -106,23 +202,13 @@ async function sendPausedSessionNotifications({ io, session, quizzer, actingUser
       io.to(`user:${recipient.id}`).emit('session:paused', payload);
     }
 
-    // 2. Browser Web Push (VAPID)
-    if (vapidConfigured && recipient.push_subscription_json) {
-      try {
-        const subscription = JSON.parse(recipient.push_subscription_json);
-        await webpush.sendNotification(
-          subscription,
-          JSON.stringify({
-            title,
-            body,
-            url: deepLink,
-            sessionId: session.id
-          })
-        );
-      } catch (err) {
-        console.warn(`⚠️ Web Push failed for user ${recipient.name}:`, err.message);
-      }
-    }
+    // 2. Browser Web Push (VAPID) — delivers to ALL subscribed devices for this user
+    await sendPushToUser(recipient.id, {
+      title,
+      body,
+      url: deepLink,
+      sessionId: session.id
+    });
 
     // 3. Optional Webhook Fallback (Discord / Slack / ntfy / MacroDroid)
     if (recipient.notification_webhook_url) {
@@ -158,7 +244,7 @@ async function sendChatChannelNotifications({ io, channel, message, teamId, ment
   } catch (_) {}
 
   const users = db.prepare(`
-    SELECT u.id, u.name, u.role, u.push_subscription_json,
+    SELECT u.id, u.name, u.role,
            COALESCE(p.notify_enabled, 1) AS notify_enabled
     FROM users u
     LEFT JOIN channel_notification_prefs p
@@ -182,31 +268,24 @@ async function sendChatChannelNotifications({ io, channel, message, teamId, ment
       });
     }
 
-    if (vapidConfigured && recipient.push_subscription_json) {
-      try {
-        const subscription = JSON.parse(recipient.push_subscription_json);
-        const pushTitle = isMentioned
-          ? `Mentioned in ${channel.name} — ${message.sender_name}`
-          : `${channel.name} — ${message.sender_name}`;
-        await webpush.sendNotification(
-          subscription,
-          JSON.stringify({
-            title: pushTitle,
-            body: String(message.content || '').slice(0, 140),
-            url: '/',
-            channelId: channel.id
-          })
-        );
-      } catch (err) {
-        console.warn(`⚠️ Chat Web Push failed for user ${recipient.name}:`, err.message);
-      }
-    }
+    const pushTitle = isMentioned
+      ? `Mentioned in ${channel.name} — ${message.sender_name}`
+      : `${channel.name} — ${message.sender_name}`;
+    await sendPushToUser(recipient.id, {
+      title: pushTitle,
+      body: String(message.content || '').slice(0, 140),
+      url: '/',
+      channelId: channel.id,
+      tag: `channel-${channel.id}-${message.id || Date.now()}`
+    });
   }
 }
 
 module.exports = {
   initWebPush,
   getPublicVapidKey,
+  sendPushToUser,
+  sendTestPushNotification,
   sendPausedSessionNotifications,
   sendChatChannelNotifications
 };

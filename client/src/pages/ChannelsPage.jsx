@@ -7,6 +7,7 @@ import {
   Shield,
   Plus,
   Pencil,
+  Check,
   X,
   Users,
   Bell,
@@ -156,6 +157,7 @@ const AUDIENCE_PRESETS = [
 export default function ChannelsPage() {
   const {
     currentUser,
+    realUser,
     socket,
     channels,
     refreshChannels,
@@ -180,6 +182,12 @@ export default function ChannelsPage() {
   const [reactionEmojiCatIdx, setReactionEmojiCatIdx] = useState(0);
   const [mentionQuery, setMentionQuery] = useState(null); // null | { start, end, query }
   const [mentionActiveIdx, setMentionActiveIdx] = useState(0);
+
+  // Inline message edit state
+  const [editingMsgId, setEditingMsgId] = useState(null);
+  const [editDraft, setEditDraft] = useState('');
+  const [savingEdit, setSavingEdit] = useState(false);
+  const myUserId = Number(realUser?.id || currentUser.id);
 
   // Create / Edit Channel Modal State (Coach Only)
   const [channelModal, setChannelModal] = useState(null); // null | { mode: 'create' | 'edit', id?: number, name: string, description: string, allowed_roles: string[] }
@@ -206,6 +214,8 @@ export default function ChannelsPage() {
     setReactionPickerMsgId(null);
     setExpandedReactionPicker(false);
     setMentionQuery(null);
+    setEditingMsgId(null);
+    setEditDraft('');
     clearChannelUnread(activeChannelId);
     apiFetch(`/api/channels/${activeChannelId}/messages`).then((msgs) => {
       setMessages(msgs);
@@ -236,6 +246,8 @@ export default function ChannelsPage() {
         setReactionPickerMsgId(null);
         setExpandedReactionPicker(false);
         setMentionQuery(null);
+        setEditingMsgId(null);
+        setEditDraft('');
       }
     };
     document.addEventListener('mousedown', onDocPointerDown);
@@ -416,6 +428,40 @@ export default function ChannelsPage() {
 
   const handleDelete = async (id) => {
     await apiFetch(`/api/messages/${id}`, { method: 'DELETE' });
+  };
+
+  const startEditingMessage = (m) => {
+    setEditingMsgId(m.id);
+    setEditDraft(m.content || '');
+    setReactionPickerMsgId(null);
+    setExpandedReactionPicker(false);
+  };
+
+  const cancelEditingMessage = () => {
+    setEditingMsgId(null);
+    setEditDraft('');
+  };
+
+  const handleSaveEdit = async (msgId) => {
+    const trimmed = editDraft.trim();
+    if (!trimmed) {
+      addToast({ type: 'error', title: 'Empty Message', body: 'Message content cannot be empty.' });
+      return;
+    }
+    setSavingEdit(true);
+    try {
+      const updated = await apiFetch(`/api/messages/${msgId}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ content: trimmed })
+      });
+      setMessages((prev) => prev.map((m) => (m.id === updated.id ? updated : m)));
+      setEditingMsgId(null);
+      setEditDraft('');
+    } catch (err) {
+      addToast({ type: 'error', title: 'Edit Failed', body: err.message });
+    } finally {
+      setSavingEdit(false);
+    }
   };
 
   const handleToggleReaction = async (messageId, emoji) => {
@@ -742,6 +788,14 @@ export default function ChannelsPage() {
                       <span className="text-[10px] text-slate-500">
                         {formatRelativeTime(m.created_at)}
                       </span>
+                      {m.edited_at && (
+                        <span
+                          className="text-[10px] text-slate-500 italic"
+                          title={`Edited ${formatRelativeTime(m.edited_at)}`}
+                        >
+                          (edited)
+                        </span>
+                      )}
                       {m.is_pinned ? (
                         <span className="text-[10px] text-amber-400 font-bold flex items-center gap-0.5">
                           <Pin className="w-3 h-3" /> Pinned
@@ -832,6 +886,17 @@ export default function ChannelsPage() {
                         )}
                       </div>
 
+                      {Number(m.sender_id) === myUserId && editingMsgId !== m.id && (
+                        <button
+                          type="button"
+                          onClick={() => startEditingMessage(m)}
+                          className="p-1 rounded-lg hover:bg-slate-800 text-slate-400 hover:text-sky-300"
+                          title="Edit message"
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+
                       {currentUser.role === 'coach' && (
                         <>
                           <button
@@ -855,9 +920,52 @@ export default function ChannelsPage() {
                     </div>
                   </div>
 
-                  <p className="text-sm text-slate-200 mt-1.5 whitespace-pre-wrap leading-relaxed">
-                    {renderMessageContent(m.content)}
-                  </p>
+                  {editingMsgId === m.id ? (
+                    <div className="mt-2 space-y-2">
+                      <textarea
+                        value={editDraft}
+                        onChange={(e) => setEditDraft(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' && !e.shiftKey) {
+                            e.preventDefault();
+                            handleSaveEdit(m.id);
+                          } else if (e.key === 'Escape') {
+                            e.preventDefault();
+                            cancelEditingMessage();
+                          }
+                        }}
+                        rows={Math.min(6, Math.max(2, editDraft.split('\n').length))}
+                        autoFocus
+                        disabled={savingEdit}
+                        className="w-full bg-[#0b0f19] border border-indigo-500/60 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-indigo-400 resize-y"
+                      />
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={savingEdit}
+                          onClick={() => handleSaveEdit(m.id)}
+                          className="inline-flex items-center gap-1 px-3 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-60 text-xs font-bold text-white"
+                        >
+                          <Check className="w-3.5 h-3.5" /> {savingEdit ? 'Saving...' : 'Save'}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={savingEdit}
+                          onClick={cancelEditingMessage}
+                          className="inline-flex items-center gap-1 px-3 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-semibold text-slate-200"
+                        >
+                          <X className="w-3.5 h-3.5" /> Cancel
+                        </button>
+                        <span className="hidden sm:inline text-[10px] text-slate-500">
+                          Enter to save • Shift+Enter for new line • Esc to cancel
+                        </span>
+                      </div>
+                    </div>
+                  ) : (
+                    <p className="text-sm text-slate-200 mt-1.5 whitespace-pre-wrap leading-relaxed">
+                      {renderMessageContent(m.content)}
+                    </p>
+                  )}
 
                   {reactions.length > 0 && (
                     <div className="flex flex-wrap items-center gap-1.5 mt-2">

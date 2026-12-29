@@ -1,5 +1,5 @@
 // Sword Drills Service Worker — Offline Shell + Apple/Android Web Push Lock-Screen Alerts
-const CACHE_NAME = 'sword-drills-v2';
+const CACHE_NAME = 'sword-drills-v3';
 
 self.addEventListener('install', (event) => {
   self.skipWaiting();
@@ -35,7 +35,7 @@ self.addEventListener('fetch', (event) => {
 });
 
 self.addEventListener('push', (event) => {
-  let data = { title: 'Sword Drills', body: 'A quoting session was paused.', url: '/parent/quote' };
+  let data = { title: 'Sword Drills', body: 'New update in Sword Drills.', url: '/' };
   try {
     if (event.data) {
       data = { ...data, ...event.data.json() };
@@ -44,21 +44,29 @@ self.addEventListener('push', (event) => {
     if (event.data) data.body = event.data.text();
   }
 
+  const tag =
+    data.tag ||
+    (data.sessionId
+      ? `quoting-session-${data.sessionId}`
+      : data.channelId
+      ? `channel-${data.channelId}-${Date.now()}`
+      : 'sword-drills');
+
   event.waitUntil(
     self.registration.showNotification(data.title, {
       body: data.body,
       icon: '/icon-192.png?v=2',
       badge: '/icon-192.png?v=2',
-      tag: data.sessionId ? `quoting-session-${data.sessionId}` : 'sword-drills',
+      tag,
       renotify: true,
-      data: { url: data.url || '/parent/quote' }
+      data: { url: data.url || '/' }
     })
   );
 });
 
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
-  const targetUrl = (event.notification.data && event.notification.data.url) || '/parent/quote';
+  const targetUrl = (event.notification.data && event.notification.data.url) || '/';
   event.waitUntil(
     clients.matchAll({ type: 'window', includeUncontrolled: true }).then((windowClients) => {
       for (const client of windowClients) {

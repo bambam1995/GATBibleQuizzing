@@ -476,6 +476,7 @@ function initSchema() {
       sender_role TEXT NOT NULL,
       content TEXT NOT NULL,
       is_pinned INTEGER NOT NULL DEFAULT 0,
+      edited_at TEXT,
       created_at TEXT DEFAULT (datetime('now')),
       FOREIGN KEY (channel_id) REFERENCES channels(id) ON DELETE CASCADE
     );
@@ -557,6 +558,18 @@ function initSchema() {
       FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
       FOREIGN KEY (channel_id) REFERENCES channels(id) ON DELETE CASCADE
     );
+
+    CREATE TABLE IF NOT EXISTS push_subscriptions (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL,
+      endpoint TEXT NOT NULL UNIQUE,
+      subscription_json TEXT NOT NULL,
+      device_label TEXT DEFAULT '',
+      created_at TEXT DEFAULT (datetime('now')),
+      updated_at TEXT DEFAULT (datetime('now')),
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS idx_push_subscriptions_user ON push_subscriptions(user_id);
 
     CREATE TABLE IF NOT EXISTS rule_manual_files (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -943,6 +956,12 @@ function migrateTeamsAndParentLinks() {
       db.exec("ALTER TABLE matches ADD COLUMN meta_json TEXT NOT NULL DEFAULT '{}'");
     }
   }
+  {
+    const msgCols = db.prepare('PRAGMA table_info(messages)').all().map((c) => c.name);
+    if (!msgCols.includes('edited_at')) {
+      db.exec('ALTER TABLE messages ADD COLUMN edited_at TEXT');
+    }
+  }
 
   // Backfill parent_quizzer_links from legacy users.linked_quizzer_id
   const parents = db.prepare("SELECT id, linked_quizzer_id FROM users WHERE role = 'parent' AND linked_quizzer_id IS NOT NULL").all();
@@ -950,6 +969,24 @@ function migrateTeamsAndParentLinks() {
   for (const p of parents) {
     insLink.run(p.id, p.linked_quizzer_id);
   }
+
+  // Backfill multi-device push_subscriptions from legacy users.push_subscription_json
+  try {
+    const legacySubs = db.prepare(
+      "SELECT id, push_subscription_json FROM users WHERE push_subscription_json IS NOT NULL AND TRIM(push_subscription_json) != ''"
+    ).all();
+    const insPush = db.prepare(
+      'INSERT OR IGNORE INTO push_subscriptions (user_id, endpoint, subscription_json, device_label) VALUES (?, ?, ?, ?)'
+    );
+    for (const row of legacySubs) {
+      try {
+        const parsed = JSON.parse(row.push_subscription_json);
+        if (parsed && typeof parsed.endpoint === 'string' && parsed.endpoint.trim()) {
+          insPush.run(row.id, parsed.endpoint.trim(), row.push_subscription_json, 'Saved Device');
+        }
+      } catch (_) {}
+    }
+  } catch (_) {}
 }
 
 function generateTeamCode(prefix = 'TEAM') {

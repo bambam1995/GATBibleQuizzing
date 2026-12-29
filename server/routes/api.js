@@ -33,7 +33,7 @@ const {
   normalizePoiReference,
   parsePoiEntriesFromText
 } = require('../poiData');
-const { getPublicVapidKey, sendPausedSessionNotifications, sendChatChannelNotifications } = require('../push');
+const { getPublicVapidKey, sendTestPushNotification, sendPausedSessionNotifications, sendChatChannelNotifications } = require('../push');
 const { hashPassword, verifyPassword, generateSessionToken, sanitizeUser } = require('../auth');
 
 const ALL_DIVISIONS = ['Beginner', 'Junior', 'Intermediate', 'Experienced'];
@@ -1348,17 +1348,85 @@ function createApiRouter(io, getNetworkInfo, port) {
     res.json(hydrateUser(updated));
   });
 
-  router.post('/push/subscribe', (req, res) => {
-    const { userId, subscription } = req.body || {};
+  function syncLegacyUserPushField(userId) {
+    const latest = db.prepare(
+      'SELECT subscription_json FROM push_subscriptions WHERE user_id = ? ORDER BY updated_at DESC, id DESC LIMIT 1'
+    ).get(userId);
+    db.prepare('UPDATE users SET push_subscription_json = ? WHERE id = ?').run(
+      latest ? latest.subscription_json : null,
+      userId
+    );
+  }
+
+  function listUserPushDevices(userId) {
+    return db.prepare(
+      'SELECT id, endpoint, device_label, created_at, updated_at FROM push_subscriptions WHERE user_id = ? ORDER BY updated_at DESC, id DESC'
+    ).all(userId);
+  }
+
+  router.get('/push/devices', (req, res) => {
+    const devices = listUserPushDevices(req.user.id);
+    res.json({ devices, count: devices.length });
+  });
+
+  router.delete('/push/devices/:id', async (req, res) => {
+    const deviceId = Number(req.params.id);
+    db.prepare('DELETE FROM push_subscriptions WHERE id = ? AND user_id = ?').run(deviceId, req.user.id);
+    syncLegacyUserPushField(req.user.id);
+    await syncCloudDb();
+    const devices = listUserPushDevices(req.user.id);
+    res.json({ ok: true, devices, count: devices.length });
+  });
+
+  router.post('/push/subscribe', async (req, res) => {
+    const { userId, subscription, endpoint, deviceLabel = '', allDevices = false } = req.body || {};
     const targetId = userId ? Number(userId) : req.user.id;
     if (req.user.role !== 'coach' && targetId !== req.user.id) {
       return res.status(403).json({ error: 'Forbidden' });
     }
-    db.prepare('UPDATE users SET push_subscription_json = ? WHERE id = ?').run(
-      subscription ? JSON.stringify(subscription) : null,
-      targetId
-    );
-    res.json({ ok: true, enabled: Boolean(subscription) });
+
+    if (subscription && typeof subscription === 'object' && typeof subscription.endpoint === 'string' && subscription.endpoint.trim()) {
+      const cleanEndpoint = subscription.endpoint.trim();
+      const cleanLabel = String(deviceLabel || '').trim().slice(0, 80) || 'Browser Device';
+      db.prepare(`
+        INSERT INTO push_subscriptions (user_id, endpoint, subscription_json, device_label, updated_at)
+        VALUES (?, ?, ?, ?, datetime('now'))
+        ON CONFLICT(endpoint) DO UPDATE SET
+          user_id = excluded.user_id,
+          subscription_json = excluded.subscription_json,
+          device_label = excluded.device_label,
+          updated_at = datetime('now')
+      `).run(targetId, cleanEndpoint, JSON.stringify(subscription), cleanLabel);
+    } else if (typeof endpoint === 'string' && endpoint.trim() && !allDevices) {
+      db.prepare('DELETE FROM push_subscriptions WHERE user_id = ? AND endpoint = ?').run(targetId, endpoint.trim());
+    } else {
+      db.prepare('DELETE FROM push_subscriptions WHERE user_id = ?').run(targetId);
+    }
+
+    syncLegacyUserPushField(targetId);
+    await syncCloudDb();
+    const devices = listUserPushDevices(targetId);
+    res.json({ ok: true, enabled: devices.length > 0, deviceCount: devices.length, devices });
+  });
+
+  router.post('/push/test', async (req, res) => {
+    const result = await sendTestPushNotification(req.user, req.body?.endpoint || null);
+    if (result.removedExpired > 0) {
+      syncLegacyUserPushField(req.user.id);
+      await syncCloudDb();
+    }
+    if (result.attempted === 0) {
+      return res.status(400).json({
+        error: 'No devices are subscribed to push notifications yet. Tap "Enable on This Device" first.'
+      });
+    }
+    if (result.sent === 0) {
+      return res.status(502).json({
+        error: result.errors?.[0] || 'Push delivery failed. Try turning notifications off and back on from this device.',
+        ...result
+      });
+    }
+    res.json({ ok: true, ...result });
   });
 
   // =========================================================================
@@ -4355,6 +4423,42 @@ function createApiRouter(io, getNetworkInfo, port) {
       mentions
     }).catch((err) => console.warn('⚠️ Chat notification error:', err.message));
     res.status(201).json(hydrated);
+  });
+
+  router.patch('/messages/:id', async (req, res) => {
+    const msg = db.prepare(`
+      SELECT m.*, c.team_id, c.allowed_roles_json
+      FROM messages m
+      JOIN channels c ON c.id = m.channel_id
+      WHERE m.id = ? AND c.team_id = ?
+    `).get(req.params.id, req.user.team_id);
+    if (!msg) return res.status(404).json({ error: 'Message not found' });
+
+    const allowed = JSON.parse(msg.allowed_roles_json || '[]');
+    if (!allowed.includes(req.user.role)) {
+      return res.status(403).json({ error: 'You do not have access to this channel.' });
+    }
+    if (Number(msg.sender_id) !== Number(req.user.id)) {
+      return res.status(403).json({ error: 'You can only edit your own messages.' });
+    }
+
+    const nextContent = String(req.body?.content || '').trim();
+    if (!nextContent) {
+      return res.status(400).json({ error: 'Message content cannot be empty.' });
+    }
+
+    if (nextContent !== msg.content) {
+      db.prepare("UPDATE messages SET content = ?, edited_at = datetime('now') WHERE id = ?").run(
+        nextContent,
+        msg.id
+      );
+      await syncCloudDb();
+    }
+
+    const updated = db.prepare('SELECT * FROM messages WHERE id = ?').get(msg.id);
+    const hydrated = hydrateMessagesWithReactions([updated])[0];
+    io.to(`team:${req.user.team_id}`).emit('chat:updated', hydrated);
+    res.json(hydrated);
   });
 
   router.patch('/messages/:id/pin', requireRole('coach'), (req, res) => {
