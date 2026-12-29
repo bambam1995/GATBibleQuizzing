@@ -1,17 +1,13 @@
 import React, { useEffect, useState, useRef, useMemo, useCallback } from 'react';
 import {
   Zap,
-  CheckCircle2,
-  XCircle,
-  AlertOctagon,
   Undo2,
   Download,
   Timer,
-  Flag,
-  Play,
   RotateCcw,
   Award,
   ShieldAlert,
+  AlertOctagon,
   Shuffle,
   Plus,
   ClipboardList,
@@ -21,13 +17,13 @@ import {
   ChevronUp,
   Eye,
   EyeOff,
-  BookOpen,
   History,
   Printer,
-  ArrowLeftRight,
   Trophy,
-  Scale,
-  Check
+  Check,
+  Search,
+  Save,
+  Hand
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { apiFetch, downloadWithAuth } from '../utils/api';
@@ -68,15 +64,14 @@ const QUESTION_TYPES = [
   'Cross Reference Quotation'
 ];
 
-const FOUL_TYPES = [
-  'Buzzer Hold / Table Posture',
-  'Intro Jump Foul (before "Question.")',
-  'Conferring / Eye / Hand Signal',
-  'Unauthorized Response',
-  'Exaggerated Movement / Dropping Buzzer',
-  'Electronics / Looking at Material',
-  'Improper Point of Order / Contest'
-];
+function shuffleArray(arr) {
+  const copy = [...arr];
+  for (let i = copy.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [copy[i], copy[j]] = [copy[j], copy[i]];
+  }
+  return copy;
+}
 
 export default function MockQuizPage() {
   const {
@@ -90,7 +85,6 @@ export default function MockQuizPage() {
   } = useApp();
   const quizzers = useMemo(() => users.filter((u) => u.role === 'quizzer'), [users]);
 
-  const [presets, setPresets] = useState([]);
   const [verses, setVerses] = useState([]);
   const [concordance, setConcordance] = useState(null);
   const [uniqueBeginnings, setUniqueBeginnings] = useState(null);
@@ -100,19 +94,15 @@ export default function MockQuizPage() {
   const [showPromptAnswer, setShowPromptAnswer] = useState(true);
   const usedVerseIdsRef = useRef(new Set());
 
-  // Mode toggle: Both (Scoresheet + Quizmaster) vs Scoresheet Only
+  // Mode toggles
   const [showQuizmaster, setShowQuizmaster] = useState(true);
-  const [showLog, setShowLog] = useState(true);
+  const [showLog, setShowLog] = useState(false);
   const [showBenchByTeam, setShowBenchByTeam] = useState({ red: false, blue: false });
 
   // Drawers / Modals
   const [lookupOpen, setLookupOpen] = useState(false);
+  const [lookupSeed, setLookupSeed] = useState('');
   const [historyOpen, setHistoryOpen] = useState(false);
-  const [showFoulModal, setShowFoulModal] = useState(false);
-  const [foulType, setFoulType] = useState(FOUL_TYPES[0]);
-  const [foulIsCoach, setFoulIsCoach] = useState(false);
-  const [showContestModal, setShowContestModal] = useState(false);
-  const [contestNote, setContestNote] = useState('');
   const [subModal, setSubModal] = useState(null); // null | { team, activeSeat }
 
   // Uploaded Question Set integration
@@ -126,23 +116,16 @@ export default function MockQuizPage() {
   // New match setup controls (exact 4 UPCI sub-divisions)
   const [division, setDivision] = useState(() => {
     const first = (activeDivisions || [])[0];
-    if (first) return String(first).toLowerCase();
-    return 'beginner';
+    return first ? String(first).toLowerCase() : 'beginner';
   });
   const [redName, setRedName] = useState('Red Team');
   const [blueName, setBlueName] = useState('Blue Team');
-  const [verseScope, setVerseScope] = useState(() => {
-    const first = (activeDivisions || [])[0];
-    return first || 'Beginner';
-  });
+  const [verseScope, setVerseScope] = useState(() => (activeDivisions || [])[0] || 'Beginner');
 
-  // Active question & seat selection
-  const [selectedVerseId, setSelectedVerseId] = useState('');
+  // Active question state + per-seat interruption toggle (`I` button)
   const [questionType, setQuestionType] = useState('Auto');
   const [questionPoints, setQuestionPoints] = useState(10);
-  const [interrupted, setInterrupted] = useState(false);
-  const [selectedTeam, setSelectedTeam] = useState('red');
-  const [selectedSeat, setSelectedSeat] = useState(1);
+  const [interruptedSeat, setInterruptedSeat] = useState(null); // null | { team: 'red'|'blue', seat: number }
 
   // Timers
   const [jumpClock, setJumpClock] = useState(5);
@@ -189,20 +172,17 @@ export default function MockQuizPage() {
         usedVerseIdsRef.current.add(Number(card.verseId));
       }
       setCurrentPrompt(card);
-      setSelectedVerseId(String(card.verseId || pool[0].id));
     }
   }, [verses, concordance, uniqueBeginnings, verseScope, match?.current_question, questionPoints, questionType]);
 
   useEffect(() => {
     const scopeParam = encodeURIComponent(verseScope);
     Promise.all([
-      apiFetch('/api/division-presets'),
       apiFetch(`/api/verses?division=${scopeParam}`),
       apiFetch(`/api/concordance?division=${scopeParam}`).catch(() => null),
       apiFetch(`/api/unique-beginnings?division=${scopeParam}`).catch(() => null),
       refreshMatchesList()
-    ]).then(([pList, vList, conc, ub, mList]) => {
-      setPresets(Array.isArray(pList) ? pList : []);
+    ]).then(([vList, conc, ub, mList]) => {
       const safeVerses = Array.isArray(vList) ? vList : [];
       setVerses(safeVerses);
       setConcordance(conc || null);
@@ -249,15 +229,6 @@ export default function MockQuizPage() {
     }
   }, [mockQuizQuestionSetId, clearMockQuizQuestionSetId]);
 
-  const shuffleArray = (arr) => {
-    const copy = [...arr];
-    for (let i = copy.length - 1; i > 0; i--) {
-      const j = Math.floor(Math.random() * (i + 1));
-      [copy[i], copy[j]] = [copy[j], copy[i]];
-    }
-    return copy;
-  };
-
   useEffect(() => {
     if (!selectedSetId) {
       setActiveSet(null);
@@ -269,8 +240,7 @@ export default function MockQuizPage() {
     apiFetch(`/api/question-sets/${selectedSetId}`)
       .then((full) => {
         setActiveSet(full);
-        const qs = Array.isArray(full?.questions) ? shuffleArray(full.questions) : [];
-        setShuffledSetQuestions(qs);
+        setShuffledSetQuestions(Array.isArray(full?.questions) ? shuffleArray(full.questions) : []);
         setSetQIdx(0);
         setShowSetAnswer(false);
       })
@@ -293,7 +263,7 @@ export default function MockQuizPage() {
     }
   }, [activeSet?.id, setQIdx]);
 
-  // Auto-default UPCI question point tier when question changes
+  // Auto-default UPCI point tier & fresh randomized prompt whenever question advances
   useEffect(() => {
     if (!match) return;
     const info = getOfficialQuestionPoints(match.current_question || 1, isSeniorMatch(match));
@@ -311,10 +281,7 @@ export default function MockQuizPage() {
     if (!jumpRunning) return;
     const id = setInterval(() => {
       setJumpClock((prev) => {
-        if (prev <= 1) {
-          setJumpRunning(false);
-          return 0;
-        }
+        if (prev <= 1) { setJumpRunning(false); return 0; }
         return prev - 1;
       });
     }, 1000);
@@ -325,10 +292,7 @@ export default function MockQuizPage() {
     if (!answerRunning) return;
     const id = setInterval(() => {
       setAnswerClock((prev) => {
-        if (prev <= 1) {
-          setAnswerRunning(false);
-          return 0;
-        }
+        if (prev <= 1) { setAnswerRunning(false); return 0; }
         return prev - 1;
       });
     }, 1000);
@@ -354,7 +318,7 @@ export default function MockQuizPage() {
         })
       });
       setMatch(created);
-      setInterrupted(false);
+      setInterruptedSeat(null);
       usedVerseIdsRef.current = new Set();
       setAnswerClock(created.rules?.answer_timer_sec || 30);
       setJumpClock(created.rules?.jump_timer_sec || 5);
@@ -370,7 +334,7 @@ export default function MockQuizPage() {
     try {
       const loaded = await apiFetch(`/api/matches/${matchId}`);
       setMatch(loaded);
-      setInterrupted(false);
+      setInterruptedSeat(null);
       usedVerseIdsRef.current = new Set();
       setVerseScope(inferMaterialScope(loaded?.division));
     } catch (err) {
@@ -401,7 +365,7 @@ export default function MockQuizPage() {
       await refreshMatchesList();
       addToast({
         type: 'success',
-        title: 'Match Completed!',
+        title: 'Match Saved & Completed!',
         body: `Final: ${res.match.red_team_name} ${res.match.red_score} – ${res.match.blue_team_name} ${res.match.blue_score}`
       });
     } catch (err) {
@@ -445,7 +409,7 @@ export default function MockQuizPage() {
       addToast({
         type: 'success',
         title: 'Substitution Complete',
-        body: useSubTimeout ? 'Used Substitution Timeout (no conferring).' : 'Free automatic substitution recorded.'
+        body: useSubTimeout ? 'Used Substitution Timeout (no conferring).' : 'Free substitution recorded.'
       });
     } catch (err) {
       addToast({ type: 'error', title: 'Substitution Failed', body: err.message });
@@ -462,11 +426,10 @@ export default function MockQuizPage() {
       : null;
     answerStartRef.current = null;
 
-    const teamKey = extra.team !== undefined ? extra.team : selectedTeam;
-    const seatNum = extra.seat !== undefined ? extra.seat : selectedSeat;
+    const teamKey = extra.team !== undefined ? extra.team : null;
+    const seatNum = extra.seat !== undefined ? extra.seat : null;
     const isCoachFoul = Boolean(extra.is_coach_foul);
     const seatObj = !isCoachFoul && teamKey && seatNum ? (match.roster?.[teamKey] || []).find((s) => s.seat === seatNum) : null;
-    const activeVerse = verses.find((v) => String(v.id) === String(selectedVerseId)) || verses[0];
 
     try {
       const res = await apiFetch(`/api/matches/${match.id}/events`, {
@@ -476,7 +439,7 @@ export default function MockQuizPage() {
           seat: isCoachFoul ? null : seatNum,
           quizzer_id: isCoachFoul ? null : (seatObj?.quizzer_id || null),
           quizzer_name: isCoachFoul ? null : (seatObj?.name || null),
-          verse_id: activeVerse?.id || null,
+          verse_id: currentPrompt?.verseId || null,
           result,
           foul_type: extra.foul_type || null,
           question_type: result.startsWith('reread')
@@ -484,7 +447,7 @@ export default function MockQuizPage() {
             : activeSetQ?.type || currentPrompt?.officialType || questionType,
           question_points: extra.question_points || questionPoints,
           response_time_sec: elapsedSec,
-          interrupted: extra.interrupted !== undefined ? extra.interrupted : interrupted,
+          interrupted: Boolean(extra.interrupted),
           is_coach_foul: isCoachFoul,
           notes: extra.notes || ''
         })
@@ -495,23 +458,68 @@ export default function MockQuizPage() {
 
       if (res.autoFoul) {
         addToast({ type: 'warning', title: '5th Withdrawn Contest = -5 Foul!', body: 'Automatic foul penalty applied per 2027 UPCI rules.' });
+      } else if (result === 'contest_denied') {
+        addToast({ type: 'warning', title: 'Contest Denied (D)', body: `${teamKey === 'red' ? match.red_team_name : match.blue_team_name} logged denied contest.` });
+      } else if (result === 'contest_withdrawn') {
+        addToast({ type: 'info', title: 'Contest Withdrawn (W)', body: '3rd & 4th withdrawals count as denied; 5th draws -5 foul.' });
+      } else if (result === 'contest_granted') {
+        addToast({ type: 'success', title: 'Contest Granted (G)', body: 'Ruling reversed — no penalty.' });
       }
 
-      if (res.triggerRebound) {
-        setSelectedTeam(res.reboundTeam);
-      } else if (
-        ['correct', 'reread_correct', 'reread_error', 'reread_no_response', 'reread_opposing_foul', 'no_jump', 'bonus_error'].includes(result) ||
-        (result === 'error' && !interrupted)
+      if (['correct', 'error', 'reread_correct', 'reread_error', 'reread_no_response', 'reread_opposing_foul', 'no_jump'].includes(result)) {
+        setInterruptedSeat(null);
+      }
+
+      if (
+        activeSetQuestions.length > 0 &&
+        ['correct', 'reread_correct', 'reread_error', 'reread_no_response', 'reread_opposing_foul', 'no_jump'].includes(result)
       ) {
-        setInterrupted(false);
-        if (activeSetQuestions.length > 0) {
-          setSetQIdx((i) => (i + 1) % activeSetQuestions.length);
-          setShowSetAnswer(false);
-        }
-        // Verse prompts auto-randomize in the match.current_question effect (never in sequential order!)
+        setSetQIdx((i) => (i + 1) % activeSetQuestions.length);
+        setShowSetAnswer(false);
       }
     } catch (err) {
       addToast({ type: 'error', title: 'Action Failed', body: err.message });
+    }
+  };
+
+  const handleSeatAction = (teamKey, seatNum, action) => {
+    const isRereadForTeam = pendingRereadTeam === teamKey;
+    const isRereadForOther = pendingRereadTeam && pendingRereadTeam !== teamKey;
+    const isInt = interruptedSeat?.team === teamKey && interruptedSeat?.seat === seatNum;
+
+    if (action === 'I') {
+      setInterruptedSeat((prev) =>
+        prev?.team === teamKey && prev?.seat === seatNum ? null : { team: teamKey, seat: seatNum }
+      );
+      return;
+    }
+
+    if (action === 'C') {
+      if (isRereadForTeam) {
+        recordEvent('reread_correct', { team: teamKey, seat: seatNum, question_points: rereadPts, notes: 'Reread Correct' });
+      } else {
+        recordEvent('correct', { team: teamKey, seat: seatNum, interrupted: isInt, question_points: questionPoints, notes: isInt ? 'Interrupted Correct' : '' });
+      }
+      return;
+    }
+
+    if (action === 'E') {
+      if (isRereadForTeam) {
+        recordEvent('reread_error', { team: teamKey, seat: seatNum, question_points: rereadPts, notes: 'Reread Error' });
+      } else {
+        recordEvent('error', { team: teamKey, seat: seatNum, interrupted: isInt, question_points: questionPoints, notes: isInt ? 'Interrupted Error' : '' });
+      }
+      return;
+    }
+
+    if (action === 'F') {
+      if (isRereadForTeam) {
+        recordEvent('reread_opposing_foul', { team: teamKey, seat: seatNum, notes: 'Opposing team jumped during reread' });
+      } else if (isRereadForOther) {
+        recordEvent('reread_erring_foul', { team: teamKey, seat: seatNum, notes: 'Erring team jumped during reread' });
+      } else {
+        recordEvent('foul', { team: teamKey, seat: seatNum, is_coach_foul: false, foul_type: 'Individual Seat Foul', notes: 'Seat Foul (-5)' });
+      }
     }
   };
 
@@ -524,7 +532,7 @@ export default function MockQuizPage() {
     const dur = match.rules?.timeout_duration_sec || 60;
     setTimeoutTeam(teamKey === 'red' ? match.red_team_name : match.blue_team_name);
     setTimeoutClock(dur);
-    recordEvent('timeout', { team: teamKey, seat: null, notes: `${dur}s Official Timeout` });
+    recordEvent('timeout', { team: teamKey, seat: null, notes: `${dur}s Timeout` });
   };
 
   const handleUndo = async () => {
@@ -532,11 +540,29 @@ export default function MockQuizPage() {
     try {
       const res = await apiFetch(`/api/matches/${match.id}/undo`, { method: 'POST' });
       setMatch(res.match);
-      setInterrupted(false);
+      setInterruptedSeat(null);
       await refreshMatchesList();
       addToast({ type: 'info', title: 'Undid Last Action', body: 'Scoreboard, roster, contests, and question restored.' });
     } catch (err) {
       addToast({ type: 'error', title: 'Undo Failed', body: err.message });
+    }
+  };
+
+  const handleStartClocks = (mode) => {
+    if (mode === 'answer') {
+      setJumpRunning(false);
+      setAnswerClock(rules.answer_timer_sec || 30);
+      setAnswerRunning(true);
+      answerStartRef.current = Date.now();
+    } else if (mode === 'jump') {
+      setAnswerRunning(false);
+      setJumpClock(rules.jump_timer_sec || 5);
+      setJumpRunning(true);
+    } else {
+      setJumpRunning(false);
+      setAnswerRunning(false);
+      setJumpClock(rules.jump_timer_sec || 5);
+      setAnswerClock(rules.answer_timer_sec || 30);
     }
   };
 
@@ -550,7 +576,6 @@ export default function MockQuizPage() {
   const meta = match?.meta || {};
   const pendingRereadTeam = meta.pending_reread_team;
   const rereadPts = meta.pending_reread_points || questionPoints;
-  const activeVerse = verses.find((v) => String(v.id) === String(selectedVerseId)) || verses[0];
   const senior = match ? isSeniorMatch(match) : false;
 
   const teamOutNeedsSub = (side) =>
@@ -559,14 +584,14 @@ export default function MockQuizPage() {
     ) && (match?.roster?.[side] || []).some((s) => s.seat >= 4 && !s.quizzed_out && !s.errored_out && !s.fouled_out);
 
   return (
-    <div className="space-y-4">
-      {/* Top Bar: Setup + Modes + Utilities */}
-      <div className="print:hidden rounded-2xl bg-[#111827] border border-slate-800 p-3.5 sm:p-4 flex flex-wrap items-center justify-between gap-2.5">
+    <div className="space-y-3">
+      {/* Match Setup & Mode Bar */}
+      <div className="print:hidden rounded-2xl bg-[#111827] border border-slate-800 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
           <select
             value={division}
             onChange={(e) => setDivision(e.target.value)}
-            className="bg-[#0b0f19] border border-slate-700 rounded-xl px-2.5 py-2 text-xs font-bold text-white"
+            className="bg-[#0b0f19] border border-slate-700 rounded-xl px-2.5 py-1.5 text-xs font-bold text-white"
           >
             {SUB_DIVISIONS.map((d) => (
               <option key={d.key} value={d.key}>{d.label}</option>
@@ -575,21 +600,21 @@ export default function MockQuizPage() {
           <input
             value={redName}
             onChange={(e) => setRedName(e.target.value)}
-            className="w-28 bg-[#0b0f19] border border-rose-500/40 rounded-xl px-2.5 py-2 text-xs text-rose-200 font-semibold"
+            className="w-24 sm:w-28 bg-[#0b0f19] border border-rose-500/40 rounded-xl px-2.5 py-1.5 text-xs text-rose-200 font-semibold"
             placeholder="Red Team"
           />
           <input
             value={blueName}
             onChange={(e) => setBlueName(e.target.value)}
-            className="w-28 bg-[#0b0f19] border border-sky-500/40 rounded-xl px-2.5 py-2 text-xs text-sky-200 font-semibold"
+            className="w-24 sm:w-28 bg-[#0b0f19] border border-sky-500/40 rounded-xl px-2.5 py-1.5 text-xs text-sky-200 font-semibold"
             placeholder="Blue Team"
           />
           <button
             type="button"
             onClick={handleStartNewMatch}
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-xs font-bold text-white"
+            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-xs font-bold text-white"
           >
-            <Plus className="w-3.5 h-3.5" /> New Match
+            <Plus className="w-3.5 h-3.5" /> New
           </button>
         </div>
 
@@ -598,45 +623,29 @@ export default function MockQuizPage() {
             <button
               type="button"
               onClick={() => setShowQuizmaster((v) => !v)}
-              className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold border transition ${
+              className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-bold border ${
                 showQuizmaster
                   ? 'bg-indigo-500/20 border-indigo-500/40 text-indigo-200'
-                  : 'bg-slate-900 border-slate-700 text-slate-300 hover:text-white'
+                  : 'bg-slate-900 border-slate-700 text-slate-300'
               }`}
-              title="Toggle Quizmaster prompt panel"
             >
               <ClipboardList className="w-3.5 h-3.5" />
-              {showQuizmaster ? 'Scoresheet + QM' : 'Scoresheet Only'}
+              {showQuizmaster ? 'QM On' : 'QM Off'}
             </button>
           )}
           <button
             type="button"
             onClick={() => setHistoryOpen(true)}
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-xs font-bold text-amber-300"
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-xs font-bold text-amber-300"
           >
-            <History className="w-3.5 h-3.5" /> Matches ({matchesList.length})
-          </button>
-          <button
-            type="button"
-            onClick={() => setLookupOpen(true)}
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-xs font-bold text-sky-300"
-          >
-            <BookOpen className="w-3.5 h-3.5" /> Lookup
+            <History className="w-3.5 h-3.5" /> ({matchesList.length})
           </button>
           {match && (
             <>
               <button
                 type="button"
-                onClick={handleUndo}
-                disabled={!match.events?.length}
-                className="inline-flex items-center gap-1 px-2.5 py-2 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 disabled:opacity-40 border border-amber-500/40 text-amber-300 text-xs font-bold"
-              >
-                <Undo2 className="w-3.5 h-3.5" /> Undo
-              </button>
-              <button
-                type="button"
                 onClick={() => window.print()}
-                className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200"
+                className="p-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200"
                 title="Print Official Scoresheet"
               >
                 <Printer className="w-3.5 h-3.5" />
@@ -644,26 +653,17 @@ export default function MockQuizPage() {
               <button
                 type="button"
                 onClick={() => downloadWithAuth(`/api/matches/${match.id}/export?format=csv`)}
-                className="inline-flex items-center gap-1 px-2.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-semibold"
+                className="inline-flex items-center gap-1 px-2 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-[11px] font-semibold"
               >
                 <Download className="w-3 h-3" /> CSV
               </button>
               <button
                 type="button"
                 onClick={() => downloadWithAuth(`/api/matches/${match.id}/export?format=json`)}
-                className="inline-flex items-center gap-1 px-2.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-semibold"
+                className="inline-flex items-center gap-1 px-2 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-[11px] font-semibold"
               >
                 <Download className="w-3 h-3" /> JSON
               </button>
-              {match.status !== 'completed' && (
-                <button
-                  type="button"
-                  onClick={handleCompleteMatch}
-                  className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/40 text-emerald-200 text-xs font-bold"
-                >
-                  <Check className="w-3.5 h-3.5" /> Finish
-                </button>
-              )}
             </>
           )}
         </div>
@@ -672,9 +672,9 @@ export default function MockQuizPage() {
       {!match ? (
         <div className="rounded-2xl bg-[#111827] border border-slate-800 p-10 text-center space-y-3">
           <Trophy className="w-10 h-10 text-amber-400 mx-auto" />
-          <h3 className="text-lg font-extrabold text-white">Tournament Scoresheet &amp; Mock Quiz Ready</h3>
+          <h3 className="text-lg font-extrabold text-white">Tournament Scoresheet Ready</h3>
           <p className="text-xs text-slate-400 max-w-md mx-auto">
-            Start a Junior (15Q) or Senior (20Q) match with 5-quizzer rosters, 2027 contest tracking, automatic overtime, mathematical lock alerts, and printable scoresheets. Mock Quiz never auto-changes L1–L4 mastery levels.
+            Select your UPCI division above and start a match with 1-tap <strong>I / C / E / F</strong> scoring, 5-quizzer rosters, 2027 contests, and randomized official tournament prompts.
           </p>
           <button
             type="button"
@@ -686,133 +686,162 @@ export default function MockQuizPage() {
         </div>
       ) : (
         <>
-          {/* Live Match Status, Points Remaining & Mathematical Lock Banner */}
-          <div
-            className={`rounded-2xl border px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs ${
-              lockStatus.decided || match.status === 'completed'
-                ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-100'
-                : lockStatus.isLocked
-                ? 'bg-amber-500/20 border-amber-400/50 text-amber-100'
-                : qInfo.isOvertime
-                ? 'bg-rose-500/15 border-rose-500/40 text-rose-100'
-                : 'bg-[#0f172a] border-slate-800 text-slate-300'
-            }`}
-          >
-            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-bold">
-              <span className="text-white">
-                {match.status === 'completed'
-                  ? 'FINAL SCORE'
-                  : qInfo.isOvertime
-                  ? `${qInfo.isSuddenDeath ? 'SUDDEN DEATH' : 'OVERTIME'} Q${match.current_question}`
-                  : `Q${match.current_question} / ${rules.question_count || (senior ? 20 : 15)}`}
+          {/* BQScore Compact Action Ribbon */}
+          <div className="print:hidden rounded-2xl bg-[#0f172a] border border-slate-700/80 px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+            {/* Q# + Point Tiers + Lock Badge */}
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="px-2.5 py-1.5 rounded-xl bg-indigo-600/30 border border-indigo-400/50 text-white text-sm font-black tabular-nums">
+                {qInfo.isOvertime ? `OT${match.current_question}` : `Q${match.current_question}`}
+                <span className="text-[10px] font-semibold text-indigo-200 ml-1">
+                  /{rules.question_count || (senior ? 20 : 15)}
+                </span>
               </span>
-              <span className="px-2 py-0.5 rounded-full bg-indigo-500/25 text-indigo-200 border border-indigo-500/40 text-[10px]">
-                {qInfo.tierLabel}
-              </span>
-              {!qInfo.isOvertime && match.status !== 'completed' && (
-                <span className="text-slate-400 font-semibold">
-                  {lockStatus.questionsRemaining} Q left • {lockStatus.basePointsRemaining} base pts ({lockStatus.maxPossibleSwing} max w/ QO)
+              {[10, 20, 30].map((pts) => (
+                <button
+                  key={pts}
+                  type="button"
+                  onClick={() => setQuestionPoints(pts)}
+                  className={`px-2 py-1.5 rounded-lg text-xs font-black border transition ${
+                    questionPoints === pts
+                      ? 'bg-emerald-600 border-emerald-400 text-white'
+                      : 'bg-slate-900 border-slate-700 text-slate-400 hover:text-white'
+                  }`}
+                >
+                  {pts}
+                </button>
+              ))}
+              {lockStatus.isLocked && (
+                <span className="px-2 py-1 rounded-lg bg-amber-500/20 border border-amber-400/50 text-amber-200 text-[10px] font-black inline-flex items-center gap-1">
+                  <Trophy className="w-3 h-3" /> LOCKED
+                </span>
+              )}
+              {!qInfo.isOvertime && !lockStatus.isLocked && match.status !== 'completed' && (
+                <span className="hidden xl:inline text-[11px] text-slate-400 font-semibold ml-1">
+                  {lockStatus.questionsRemaining}Q left • {lockStatus.basePointsRemaining}p
                 </span>
               )}
             </div>
 
-            <div className="flex flex-wrap items-center gap-2 font-black">
-              {lockStatus.decided || match.status === 'completed' ? (
-                <span className="inline-flex items-center gap-1.5 text-emerald-300">
-                  <Trophy className="w-4 h-4" />
-                  {lockStatus.leadingTeam === 'tie'
-                    ? 'TIED'
-                    : `${lockStatus.leadingTeam === 'red' ? match.red_team_name : match.blue_team_name} WINS by ${lockStatus.lead}!`}
-                </span>
-              ) : lockStatus.isLocked ? (
-                <span className="inline-flex items-center gap-1.5 text-amber-300">
-                  <Trophy className="w-4 h-4" />
-                  MATCH LOCKED — {lockStatus.leadingTeam === 'red' ? match.red_team_name : match.blue_team_name} (+{lockStatus.lead})
-                </span>
-              ) : (
-                <span className="text-slate-400 font-semibold">
-                  {lockStatus.leadingTeam === 'tie'
-                    ? 'Tied Score'
-                    : `${lockStatus.leadingTeam === 'red' ? match.red_team_name : match.blue_team_name} leads by ${lockStatus.lead}`}
-                </span>
-              )}
+            {/* Clocks + Reset + NR */}
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => handleStartClocks('answer')}
+                className={`px-2.5 py-1.5 rounded-xl text-xs font-black border inline-flex items-center gap-1 tabular-nums transition ${
+                  answerRunning
+                    ? answerClock <= 5
+                      ? 'bg-rose-600 border-rose-300 text-white animate-pulse'
+                      : 'bg-amber-500 border-amber-300 text-slate-950'
+                    : 'bg-slate-900 hover:bg-amber-500/20 border-amber-500/40 text-amber-300'
+                }`}
+                title="Start 30s Answer Clock (JUMP)"
+              >
+                <Zap className="w-3.5 h-3.5 fill-current" /> {answerClock}s
+              </button>
+              <button
+                type="button"
+                onClick={() => handleStartClocks('jump')}
+                className={`px-2.5 py-1.5 rounded-xl text-xs font-black border tabular-nums transition ${
+                  jumpRunning
+                    ? 'bg-sky-500 border-sky-300 text-slate-950'
+                    : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-sky-300'
+                }`}
+                title="Start 5s Jump Clock"
+              >
+                {jumpClock}s
+              </button>
+              <button
+                type="button"
+                onClick={() => handleStartClocks('reset')}
+                className="p-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-300"
+                title="Reset Clocks"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  recordEvent(pendingRereadTeam ? 'reread_no_response' : 'no_jump', {
+                    team: pendingRereadTeam || null,
+                    seat: null,
+                    notes: pendingRereadTeam ? 'Reread no response' : 'No response / No jump'
+                  })
+                }
+                className="px-2.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-600 text-xs font-black text-white"
+                title="No Response / No Jump (advance to next question)"
+              >
+                NR
+              </button>
+            </div>
+
+            {/* Search + Undo + Save/Finish */}
+            <div className="flex items-center gap-1.5 flex-1 sm:flex-none justify-end min-w-[180px]">
+              <button
+                type="button"
+                onClick={() => {
+                  setLookupSeed('');
+                  setLookupOpen(true);
+                }}
+                className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-[#0b0f19] hover:border-indigo-400 border border-slate-700 text-xs text-slate-400 hover:text-white flex-1 sm:w-36"
+              >
+                <Search className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">Search</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleUndo}
+                disabled={!match.events?.length}
+                className="p-1.5 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 disabled:opacity-40 border border-amber-500/40 text-amber-300"
+                title="Undo Last Action"
+              >
+                <Undo2 className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={handleCompleteMatch}
+                disabled={match.status === 'completed'}
+                className="p-1.5 rounded-xl bg-emerald-600/25 hover:bg-emerald-600/40 disabled:opacity-40 border border-emerald-500/45 text-emerald-200"
+                title={match.status === 'completed' ? 'Match Completed' : 'Save & Finish Match'}
+              >
+                {match.status === 'completed' ? <Check className="w-4 h-4" /> : <Save className="w-4 h-4" />}
+              </button>
             </div>
           </div>
 
-          {/* Timeout Active Banner */}
+          {/* Active Timeout Banner */}
           {timeoutClock > 0 && (
-            <div className="print:hidden rounded-xl bg-amber-500/20 border border-amber-500/50 p-3 flex items-center justify-between">
-              <div className="flex items-center gap-2 text-amber-200 text-sm font-bold">
+            <div className="print:hidden rounded-xl bg-amber-500/20 border border-amber-500/50 px-3.5 py-2 flex items-center justify-between text-xs">
+              <span className="inline-flex items-center gap-2 font-bold text-amber-200">
                 <Timer className="w-4 h-4 animate-spin" />
-                Timeout ({timeoutTeam}): {timeoutClock}s remaining
-              </div>
+                Timeout ({timeoutTeam}): {timeoutClock}s
+              </span>
               <button
                 type="button"
                 onClick={() => setTimeoutClock(0)}
-                className="px-2.5 py-1 rounded-lg bg-amber-500 text-slate-950 text-xs font-bold"
+                className="px-2.5 py-1 rounded-lg bg-amber-500 text-slate-950 font-black text-[11px]"
               >
-                End Early
+                End
               </button>
             </div>
           )}
 
-          {/* Active Interrupted Reread Banner */}
+          {/* Active Reread Alert Banner */}
           {pendingRereadTeam && (
-            <div className="print:hidden rounded-2xl bg-sky-500/15 border-2 border-sky-400/60 p-4 space-y-2.5">
-              <div className="text-sm font-black text-sky-200 flex flex-wrap items-center justify-between gap-2">
-                <span>
-                  ⚡ UNINTERRUPTED REREAD ({rereadPts} pts) →{' '}
-                  {pendingRereadTeam === 'red' ? match.red_team_name : match.blue_team_name}
-                </span>
-                <span className="text-[11px] font-semibold text-sky-300/90">
-                  No half-value rebound • Full points
-                </span>
-              </div>
-              <div className="flex flex-wrap gap-2">
-                <button
-                  type="button"
-                  onClick={() => recordEvent('reread_correct', { team: pendingRereadTeam, question_points: rereadPts, notes: 'Reread Correct' })}
-                  className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs font-extrabold text-white"
-                >
-                  Reread Correct (+{rereadPts})
-                </button>
-                <button
-                  type="button"
-                  onClick={() => recordEvent('reread_error', { team: pendingRereadTeam, question_points: rereadPts, notes: 'Reread Error' })}
-                  className="px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-xs font-extrabold text-white"
-                >
-                  Reread Error (-{Math.round(rereadPts / 2)})
-                </button>
-                <button
-                  type="button"
-                  onClick={() => recordEvent('reread_opposing_foul', { team: pendingRereadTeam, notes: 'Opposing team jumped during reread' })}
-                  className="px-3 py-2 rounded-xl bg-amber-600/80 hover:bg-amber-600 text-xs font-bold text-white"
-                >
-                  Opp. Jump Foul (-5, Close Q)
-                </button>
-                <button
-                  type="button"
-                  onClick={() => recordEvent('reread_erring_foul', { team: pendingRereadTeam === 'red' ? 'blue' : 'red', seat: null, is_coach_foul: false, notes: 'Erring team jumped during reread' })}
-                  className="px-3 py-2 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/50 text-xs font-bold text-amber-200"
-                >
-                  Erring Jump Foul (-5, Restart)
-                </button>
-                <button
-                  type="button"
-                  onClick={() => recordEvent('reread_no_response', { team: pendingRereadTeam, seat: null, notes: 'No response on reread' })}
-                  className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-bold text-slate-200"
-                >
-                  No Response (Next Q)
-                </button>
-              </div>
+            <div className="print:hidden rounded-xl bg-sky-500/15 border border-sky-400/60 px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="font-black text-sky-200">
+                ⚡ REREAD ({rereadPts} pts) → Tap C / E / F on{' '}
+                {pendingRereadTeam === 'red' ? match.red_team_name : match.blue_team_name} (or NR to skip)
+              </span>
+              <span className="text-[11px] text-sky-300/90">Uninterrupted full-value reread</span>
             </div>
           )}
 
-          {/* Dual-Team Scoreboard with 5-Quizzer Roster & 2027 Controls */}
-          <div className="print:hidden grid grid-cols-1 lg:grid-cols-2 gap-4">
+          {/* BQSCORE SIDE-BY-SIDE INLINE SCORING PANELS (Red | Blue) */}
+          <div className="print:hidden grid grid-cols-1 lg:grid-cols-2 gap-3">
             {[
               {
                 key: 'red',
+                prefix: 'R',
                 name: match.red_team_name,
                 score: match.red_score,
                 errors: match.red_errors,
@@ -822,13 +851,14 @@ export default function MockQuizPage() {
                 onTime: meta.red_on_time,
                 denied: meta.red_denied_contests || 0,
                 withdrawn: meta.red_withdrawn_contests || 0,
-                border: 'border-rose-500/40',
-                header: 'from-rose-500/20 to-transparent',
-                text: 'text-rose-300',
-                ring: 'ring-rose-500'
+                panelCls: 'bg-rose-950/35 border-rose-500/45',
+                headerCls: 'border-rose-500/30',
+                titleCls: 'text-rose-200',
+                seatBadgeCls: 'bg-rose-500/25 border-rose-400/40 text-rose-100'
               },
               {
                 key: 'blue',
+                prefix: 'B',
                 name: match.blue_team_name,
                 score: match.blue_score,
                 errors: match.blue_errors,
@@ -838,10 +868,10 @@ export default function MockQuizPage() {
                 onTime: meta.blue_on_time,
                 denied: meta.blue_denied_contests || 0,
                 withdrawn: meta.blue_withdrawn_contests || 0,
-                border: 'border-sky-500/40',
-                header: 'from-sky-500/20 to-transparent',
-                text: 'text-sky-300',
-                ring: 'ring-sky-500'
+                panelCls: 'bg-sky-950/35 border-sky-500/45',
+                headerCls: 'border-sky-500/30',
+                titleCls: 'text-sky-200',
+                seatBadgeCls: 'bg-sky-500/25 border-sky-400/40 text-sky-100'
               }
             ].map((t) => {
               const sideSlots = match.roster?.[t.key] || [];
@@ -850,185 +880,240 @@ export default function MockQuizPage() {
               const needsSub = teamOutNeedsSub(t.key);
 
               return (
-                <div key={t.key} className={`rounded-2xl bg-[#111827] border ${t.border} overflow-hidden shadow-lg`}>
-                  <div className={`bg-gradient-to-r ${t.header} px-4 py-3 border-b border-slate-800 space-y-2`}>
-                    <div className="flex items-center justify-between gap-2">
-                      <div>
-                        <div className={`text-sm font-black uppercase tracking-wide ${t.text}`}>{t.name}</div>
-                        <div className="text-[11px] text-slate-400">
-                          Err: <strong className="text-slate-200">{t.errors}</strong> • Foul:{' '}
-                          <strong className="text-slate-200">{t.fouls}</strong> • Contests:{' '}
-                          <strong className={t.denied >= 2 ? 'text-rose-300' : 'text-amber-200'}>D {t.denied}/2</strong>{' '}
-                          <strong className={t.withdrawn >= 3 ? 'text-amber-300' : 'text-slate-300'}>W {t.withdrawn}/4</strong>
-                        </div>
+                <div key={t.key} className={`rounded-2xl border ${t.panelCls} overflow-hidden shadow-xl`}>
+                  {/* Team Header */}
+                  <div className={`px-3 py-2 border-b ${t.headerCls} flex items-center justify-between gap-2`}>
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2">
+                        <span className={`text-sm font-black uppercase tracking-wide truncate ${t.titleCls}`}>
+                          {t.name}
+                        </span>
+                        <button
+                          type="button"
+                          disabled={t.onTime}
+                          onClick={() => recordEvent('on_time', { team: t.key, seat: null, notes: 'On-Time Reporting Bonus' })}
+                          className="px-1.5 py-0.5 rounded bg-emerald-500/20 hover:bg-emerald-500/30 disabled:opacity-45 border border-emerald-500/35 text-[10px] font-bold text-emerald-200 shrink-0"
+                        >
+                          {t.onTime ? '+10 ✓' : '+10 OT'}
+                        </button>
                       </div>
-                      <div className="text-4xl font-black text-white tabular-nums">{t.score}</div>
+                      <div className="text-[10px] text-slate-300/80 font-semibold mt-0.5">
+                        E:{t.errors} • F:{t.fouls} • D:{t.denied}/2 • W:{t.withdrawn}/4
+                      </div>
                     </div>
-
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <button
-                        type="button"
-                        disabled={t.onTime}
-                        onClick={() => recordEvent('on_time', { team: t.key, seat: null, notes: 'On-Time Reporting Bonus' })}
-                        className="px-2 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 disabled:opacity-40 border border-emerald-500/30 text-[10px] font-bold text-emerald-300"
-                      >
-                        {t.onTime ? '✓ On-Time' : '+10 On-Time'}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleTimeout(t.key)}
-                        className="px-2 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-[10px] font-bold text-slate-200"
-                      >
-                        TO ({t.timeouts})
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (!senior) {
-                            setTimeoutTeam(`${t.name} Sub`);
-                            setTimeoutClock(10);
-                          }
-                          recordEvent('sub_timeout', { team: t.key, seat: null, notes: senior ? 'Sub TO (Coach only)' : '10s Sub TO' });
-                        }}
-                        className="px-2 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-[10px] font-bold text-amber-300"
-                      >
-                        Sub TO ({t.subTo})
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setSelectedTeam(t.key);
-                          setFoulIsCoach(true);
-                          setShowFoulModal(true);
-                        }}
-                        className="px-2 py-1 rounded-lg bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/30 text-[10px] font-bold text-amber-200"
-                      >
-                        Coach Foul (-5)
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setSelectedTeam(t.key);
-                          setContestNote('');
-                          setShowContestModal(true);
-                        }}
-                        className="px-2 py-1 rounded-lg bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-500/30 text-[10px] font-bold text-indigo-200 inline-flex items-center gap-1"
-                      >
-                        <Scale className="w-3 h-3" /> Contest / PO
-                      </button>
+                    <div className="text-3xl sm:text-4xl font-black text-white tabular-nums leading-none">
+                      {t.score}
                     </div>
                   </div>
 
                   {needsSub && (
-                    <div className="bg-amber-500/15 border-b border-amber-500/30 px-3 py-1.5 text-[11px] font-bold text-amber-200">
-                      ⚠️ Seat Out detected — tap <strong>Sub</strong> on the exited seat for a free automatic replacement!
+                    <div className="bg-amber-500/20 border-b border-amber-500/40 px-3 py-1 text-[10px] font-bold text-amber-200">
+                      ⚠️ Seat Out — tap <strong>✋</strong> below for a free sub!
                     </div>
                   )}
 
-                  {/* 3 Active Seats */}
-                  <div className="p-3 space-y-1.5">
+                  {/* 3 Inline Scoring Rows: [Quizzer ▾] [R1/B1] [I] [C] [E] [F] */}
+                  <div className="p-2.5 space-y-2">
                     {activeSeats.map((s) => {
-                      const isSelected = selectedTeam === t.key && selectedSeat === s.seat;
+                      const isInt = interruptedSeat?.team === t.key && interruptedSeat?.seat === s.seat;
                       const isOut = s.quizzed_out || s.errored_out || s.fouled_out;
                       return (
                         <div
                           key={s.seat}
-                          onClick={() => {
-                            setSelectedTeam(t.key);
-                            setSelectedSeat(s.seat);
-                          }}
-                          className={`rounded-xl p-2 border cursor-pointer transition flex flex-wrap items-center justify-between gap-2 ${
-                            isSelected
-                              ? `bg-slate-800/90 border-white/40 ring-1 ${t.ring}`
+                          className={`grid grid-cols-[minmax(0,1fr)_auto_auto_auto_auto_auto] items-center gap-1.5 rounded-xl p-1.5 border ${
+                            isInt
+                              ? 'bg-amber-500/15 border-amber-400/60'
                               : isOut
-                              ? 'bg-slate-900/40 border-amber-500/30'
-                              : 'bg-slate-900/70 border-slate-800 hover:border-slate-700'
+                              ? 'bg-slate-950/60 border-amber-500/30'
+                              : 'bg-[#0b0f19]/75 border-slate-800'
                           }`}
                         >
-                          <div className="flex items-center gap-1.5 min-w-0">
-                            <span className="w-6 h-6 rounded-lg bg-slate-800 text-[10px] font-bold text-slate-300 flex items-center justify-center shrink-0">
-                              #{s.seat}
-                            </span>
-                            {s.is_captain && (
-                              <span
-                                className="px-1 py-0.5 rounded bg-amber-500/25 border border-amber-500/40 text-amber-300 text-[9px] font-black shrink-0"
-                                title="Team Captain (Seat #3)"
+                          {/* Quizzer Dropdown + mini stats */}
+                          <div className="min-w-0 pr-1">
+                            <div className="flex items-center gap-1">
+                              <select
+                                value={s.quizzer_id || ''}
+                                onChange={(e) => handleAssignSeatQuizzer(t.key, s.seat, e.target.value)}
+                                className="w-full min-w-0 bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-xs font-bold text-white focus:outline-none focus:border-indigo-400"
                               >
-                                C
-                              </span>
-                            )}
-                            <select
-                              value={s.quizzer_id || ''}
-                              onClick={(e) => e.stopPropagation()}
-                              onChange={(e) => handleAssignSeatQuizzer(t.key, s.seat, e.target.value)}
-                              className="bg-transparent text-xs font-bold text-white focus:outline-none max-w-[140px] sm:max-w-none"
-                            >
-                              <option value="" className="bg-slate-900">
-                                {t.key === 'red' ? 'Red' : 'Blue'} Seat {s.seat} (Guest)
-                              </option>
-                              {quizzers.map((q) => (
-                                <option key={q.id} value={q.id} className="bg-slate-900">
-                                  {q.name}
+                                <option value="" className="bg-slate-900">
+                                  Q{s.seat} ({s.name.split(' ')[0]})
                                 </option>
-                              ))}
-                            </select>
-                            {s.quizzed_out && (
-                              <span className="px-1.5 py-0.5 rounded bg-emerald-500/25 text-emerald-300 text-[9px] font-black inline-flex items-center gap-0.5">
-                                <Award className="w-2.5 h-2.5" /> QO
-                              </span>
-                            )}
-                            {s.errored_out && (
-                              <span className="px-1.5 py-0.5 rounded bg-rose-500/25 text-rose-300 text-[9px] font-black inline-flex items-center gap-0.5">
-                                <ShieldAlert className="w-2.5 h-2.5" /> EO
-                              </span>
-                            )}
-                            {s.fouled_out && (
-                              <span className="px-1.5 py-0.5 rounded bg-amber-500/25 text-amber-300 text-[9px] font-black inline-flex items-center gap-0.5">
-                                <AlertOctagon className="w-2.5 h-2.5" /> FO
-                              </span>
-                            )}
+                                {quizzers.map((q) => (
+                                  <option key={q.id} value={q.id} className="bg-slate-900">
+                                    {q.name}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+                            <div className="flex items-center gap-1.5 px-1 mt-0.5 text-[10px] font-bold">
+                              {s.is_captain && <span className="text-amber-300">C</span>}
+                              <span className="text-emerald-400">{s.correct}✓</span>
+                              <span className="text-rose-400">{s.errors}✗</span>
+                              <span className="text-amber-400">{s.fouls}F</span>
+                              <span className="text-slate-300 tabular-nums">{s.points}p</span>
+                              {s.quizzed_out && <span className="text-emerald-300">QO</span>}
+                              {s.errored_out && <span className="text-rose-300">EO</span>}
+                              {s.fouled_out && <span className="text-amber-300">FO</span>}
+                            </div>
                           </div>
 
-                          <div className="flex items-center gap-2 text-[11px] font-bold">
-                            <span className="text-emerald-400">{s.correct}✓</span>
-                            <span className="text-rose-400">{s.errors}✗</span>
-                            <span className="text-amber-400">{s.fouls}F</span>
-                            <span className="text-white tabular-nums min-w-[26px] text-right">{s.points}</span>
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                setSubModal({ team: t.key, activeSeat: s.seat });
-                              }}
-                              className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-indigo-600/40 border border-slate-700 text-[10px] text-slate-300 hover:text-white inline-flex items-center gap-0.5"
-                              title="Substitute quizzer"
-                            >
-                              <ArrowLeftRight className="w-2.5 h-2.5" /> Sub
-                            </button>
-                          </div>
+                          {/* Seat Tag (R1/R2/R3 or B1/B2/B3) */}
+                          <span
+                            className={`h-9 min-w-[34px] px-1.5 rounded-lg border flex items-center justify-center text-xs font-black ${t.seatBadgeCls}`}
+                            title={s.is_captain ? `Seat #${s.seat} (Captain)` : `Seat #${s.seat}`}
+                          >
+                            {t.prefix}{s.seat}
+                          </span>
+
+                          {/* I = Interruption */}
+                          <button
+                            type="button"
+                            onClick={() => handleSeatAction(t.key, s.seat, 'I')}
+                            className={`h-9 w-9 sm:w-10 rounded-lg border text-xs font-black transition active:scale-95 ${
+                              isInt
+                                ? 'bg-amber-400 border-amber-200 text-slate-950 ring-2 ring-amber-300/60'
+                                : 'bg-slate-800 hover:bg-amber-500/25 border-slate-600 text-amber-200'
+                            }`}
+                            title="Interruption (toggle before tapping C or E)"
+                          >
+                            I
+                          </button>
+
+                          {/* C = Correct */}
+                          <button
+                            type="button"
+                            onClick={() => handleSeatAction(t.key, s.seat, 'C')}
+                            className="h-9 w-9 sm:w-10 rounded-lg bg-emerald-600/85 hover:bg-emerald-500 active:scale-95 border border-emerald-400/60 text-white text-xs font-black transition"
+                            title={`Correct (+${pendingRereadTeam === t.key ? rereadPts : questionPoints})`}
+                          >
+                            C
+                          </button>
+
+                          {/* E = Error */}
+                          <button
+                            type="button"
+                            onClick={() => handleSeatAction(t.key, s.seat, 'E')}
+                            className="h-9 w-9 sm:w-10 rounded-lg bg-rose-600/85 hover:bg-rose-500 active:scale-95 border border-rose-400/60 text-white text-xs font-black transition"
+                            title={`Error (-${Math.round((pendingRereadTeam === t.key ? rereadPts : questionPoints) / 2)})`}
+                          >
+                            E
+                          </button>
+
+                          {/* F = Individual Foul */}
+                          <button
+                            type="button"
+                            onClick={() => handleSeatAction(t.key, s.seat, 'F')}
+                            className="h-9 w-9 sm:w-10 rounded-lg bg-amber-600/80 hover:bg-amber-500 active:scale-95 border border-amber-400/60 text-white text-xs font-black transition"
+                            title="Individual Seat Foul (-5)"
+                          >
+                            F
+                          </button>
                         </div>
                       );
                     })}
 
-                    {/* Collapsible Bench Subs (#4 & #5) */}
+                    {/* BQScore Team Footer Row: [T/O] [✋] [W] [D] [G] [F] */}
+                    <div className="grid grid-cols-6 gap-1.5 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => handleTimeout(t.key)}
+                        className="h-9 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600 text-[11px] font-black text-slate-100 flex flex-col items-center justify-center leading-none"
+                        title={`Official 60s Timeout (${t.timeouts} left)`}
+                      >
+                        <span>T/O</span>
+                        <span className="text-[9px] text-sky-300 font-bold">{t.timeouts}</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => setSubModal({ team: t.key, activeSeat: 1 })}
+                        className={`h-9 rounded-lg border text-[11px] font-black flex flex-col items-center justify-center leading-none ${
+                          needsSub
+                            ? 'bg-amber-500/30 border-amber-400 text-amber-100 animate-pulse'
+                            : 'bg-slate-800 hover:bg-slate-700 border-slate-600 text-slate-100'
+                        }`}
+                        title={`Substitution (Sub TO left: ${t.subTo})`}
+                      >
+                        <Hand className="w-3.5 h-3.5" />
+                        <span className="text-[9px] text-amber-300 font-bold">{t.subTo}</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => recordEvent('contest_withdrawn', { team: t.key, seat: null, notes: 'Contest Withdrawn' })}
+                        className={`h-9 rounded-lg border text-[11px] font-black flex flex-col items-center justify-center leading-none ${
+                          t.withdrawn >= 3
+                            ? 'bg-amber-500/25 border-amber-400 text-amber-200'
+                            : 'bg-slate-800 hover:bg-slate-700 border-slate-600 text-slate-100'
+                        }`}
+                        title="Contest Withdrawn (3rd & 4th count as Denied; 5th = -5 Foul)"
+                      >
+                        <span>W</span>
+                        <span className="text-[9px] text-slate-400 font-bold">{t.withdrawn}/4</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => recordEvent('contest_denied', { team: t.key, seat: null, notes: 'Contest Denied' })}
+                        className={`h-9 rounded-lg border text-[11px] font-black flex flex-col items-center justify-center leading-none ${
+                          t.denied >= 2
+                            ? 'bg-rose-500/30 border-rose-400 text-rose-200'
+                            : 'bg-slate-800 hover:bg-slate-700 border-slate-600 text-rose-200'
+                        }`}
+                        title="Contest Denied (Max 2 per match)"
+                      >
+                        <span>D</span>
+                        <span className="text-[9px] text-slate-400 font-bold">{t.denied}/2</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => recordEvent('contest_granted', { team: t.key, seat: null, notes: 'Contest Granted' })}
+                        className="h-9 rounded-lg bg-slate-800 hover:bg-emerald-600/30 border border-slate-600 text-[11px] font-black text-emerald-300 flex items-center justify-center"
+                        title="Contest Granted / Reversed (No Penalty)"
+                      >
+                        G
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() =>
+                          recordEvent('foul', {
+                            team: t.key,
+                            seat: null,
+                            is_coach_foul: true,
+                            foul_type: 'Coach / Team Foul',
+                            notes: 'Coach Foul (-5)'
+                          })
+                        }
+                        className="h-9 rounded-lg bg-slate-800 hover:bg-amber-600/35 border border-slate-600 text-[11px] font-black text-amber-300 flex flex-col items-center justify-center leading-none"
+                        title="Coach / Team Foul (-5, no seat foul-out)"
+                      >
+                        <span>F</span>
+                        <span className="text-[8px] text-amber-400/90 font-bold">COACH</span>
+                      </button>
+                    </div>
+
+                    {/* Collapsible Bench Roster (#4 & #5) */}
                     <button
                       type="button"
                       onClick={() => setShowBenchByTeam((p) => ({ ...p, [t.key]: !p[t.key] }))}
-                      className="w-full pt-1 flex items-center justify-between text-[10px] font-bold uppercase tracking-wider text-slate-400 hover:text-white"
+                      className="w-full flex items-center justify-between text-[10px] font-bold uppercase tracking-wider text-slate-400 hover:text-white pt-0.5 px-1"
                     >
                       <span>Bench Subs (#4 &amp; #5)</span>
-                      {showBenchByTeam[t.key] ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                      {showBenchByTeam[t.key] ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
                     </button>
                     {showBenchByTeam[t.key] && (
-                      <div className="space-y-1.5 pt-1">
+                      <div className="space-y-1">
                         {benchSeats.map((b) => (
-                          <div key={b.seat} className="rounded-lg p-2 bg-[#0b0f19] border border-slate-800 flex items-center justify-between gap-2 text-xs">
-                            <div className="flex items-center gap-1.5">
+                          <div key={b.seat} className="rounded-lg px-2 py-1.5 bg-[#0b0f19]/80 border border-slate-800 flex items-center justify-between gap-2 text-xs">
+                            <div className="flex items-center gap-1.5 min-w-0">
                               <span className="text-[10px] font-mono text-slate-500">B{b.seat - 3}</span>
                               <select
                                 value={b.quizzer_id || ''}
                                 onChange={(e) => handleAssignSeatQuizzer(t.key, b.seat, e.target.value)}
-                                className="bg-transparent text-xs font-semibold text-slate-200 focus:outline-none"
+                                className="bg-transparent text-xs font-semibold text-slate-200 focus:outline-none truncate"
                               >
                                 <option value="" className="bg-slate-900">
                                   {t.key === 'red' ? 'Red' : 'Blue'} Sub {b.seat - 3} (Empty)
@@ -1040,7 +1125,7 @@ export default function MockQuizPage() {
                                 ))}
                               </select>
                             </div>
-                            <span className="text-[10px] text-slate-400 font-bold">
+                            <span className="text-[10px] text-slate-400 font-bold shrink-0">
                               {b.correct}✓ {b.errors}✗ {b.fouls}F • {b.points}p
                             </span>
                           </div>
@@ -1053,324 +1138,183 @@ export default function MockQuizPage() {
             })}
           </div>
 
-          {/* Scoring Controls + Clocks (+ Optional Collapsible Quizmaster Panel) */}
-          <div className="print:hidden grid grid-cols-1 lg:grid-cols-3 gap-4">
-            <div className="lg:col-span-2 rounded-2xl bg-[#111827] border border-slate-800 p-4 space-y-3.5">
-              {/* Point Tier + Question Type + Interrupted Toggle */}
+          {/* Quick Key Legend */}
+          <div className="print:hidden text-[11px] text-slate-400 px-1 flex flex-wrap gap-x-3 gap-y-1">
+            <span><strong className="text-amber-300">I</strong> = Interruption</span>
+            <span><strong className="text-emerald-300">C</strong> = Correct</span>
+            <span><strong className="text-rose-300">E</strong> = Error</span>
+            <span><strong className="text-amber-300">F</strong> = Foul</span>
+            <span><strong className="text-slate-200">NR</strong> = No Response</span>
+            <span><strong className="text-sky-300">T/O</strong> = Timeout</span>
+            <span><strong className="text-slate-200">✋</strong> = Sub</span>
+            <span><strong className="text-slate-200">W / D / G</strong> = Contest Withdrawn / Denied / Granted</span>
+          </div>
+
+          {/* Collapsible Randomized Official Quizmaster Prompt Panel */}
+          {showQuizmaster && (
+            <div className="print:hidden rounded-2xl bg-[#111827] border border-slate-800 p-4 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="px-2.5 py-1 rounded-lg bg-indigo-500/20 border border-indigo-500/40 text-indigo-200 text-xs font-black">
-                    Q{match.current_question}
-                  </span>
-                  {[10, 20, 30].map((pts) => (
+                <div className="flex flex-wrap items-center gap-1">
+                  {[...SUB_DIVISIONS.map((d) => d.scope), 'All'].map((scopeKey) => (
                     <button
-                      key={pts}
+                      key={scopeKey}
                       type="button"
-                      onClick={() => setQuestionPoints(pts)}
-                      className={`px-2.5 py-1 rounded-lg text-xs font-extrabold border transition ${
-                        questionPoints === pts
-                          ? 'bg-emerald-600 border-emerald-400 text-white'
-                          : 'bg-slate-900 border-slate-700 text-slate-400 hover:text-white'
+                      onClick={() => {
+                        setSelectedSetId('');
+                        if (scopeKey === 'Beginner' && questionType === 'Cross Reference') {
+                          setQuestionType('Auto');
+                        }
+                        setVerseScope(scopeKey);
+                      }}
+                      className={`px-2 py-1 rounded-lg text-[11px] font-bold border transition ${
+                        !selectedSetId && verseScope === scopeKey
+                          ? 'bg-indigo-600 border-indigo-400 text-white'
+                          : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-white'
                       }`}
                     >
-                      {pts}pt
+                      {scopeKey}{!selectedSetId && verseScope === scopeKey && verses.length > 0 ? ` (${verses.length}v)` : ''}
                     </button>
                   ))}
-                  <button
-                    type="button"
-                    onClick={() => setInterrupted((v) => !v)}
-                    className={`px-2.5 py-1 rounded-lg text-xs font-extrabold border transition ${
-                      interrupted
-                        ? 'bg-amber-500 border-amber-300 text-slate-950'
-                        : 'bg-slate-900 border-slate-700 text-slate-300 hover:text-white'
-                    }`}
-                    title="When ON, an error triggers an uninterrupted full-value reread to the opposing team"
-                  >
-                    {interrupted ? '⚡ Interrupted' : 'Uninterrupted'}
-                  </button>
-                </div>
-
-                <select
-                  value={questionType}
-                  onChange={(e) => {
-                    const nextType = e.target.value;
-                    setQuestionType(nextType);
-                    if (!selectedSetId && verses.length > 0) {
-                      generateRandomPrompt({ preferredType: nextType });
-                    }
-                  }}
-                  className="bg-[#0b0f19] border border-slate-700 rounded-lg px-2.5 py-1 text-xs font-bold text-indigo-200"
-                >
-                  {QUESTION_TYPES.filter((qt) => !(verseScope === 'Beginner' && qt === 'Cross Reference')).map((qt) => (
-                    <option key={qt} value={qt}>
-                      {qt === 'Auto' ? 'Random Official Mix' : qt}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              {/* Collapsible Quizmaster Prompt Box (Always-Randomized Official UPCI Phrasing) */}
-              {showQuizmaster && (
-                <div className="space-y-2.5 rounded-xl bg-[#0b0f19] border border-slate-800 p-3.5">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex flex-wrap items-center gap-1">
-                      {[...SUB_DIVISIONS.map((d) => d.scope), 'All'].map((scopeKey) => (
-                        <button
-                          key={scopeKey}
-                          type="button"
-                          onClick={() => {
-                            setSelectedSetId('');
-                            if (scopeKey === 'Beginner' && questionType === 'Cross Reference') {
-                              setQuestionType('Auto');
-                            }
-                            setVerseScope(scopeKey);
-                          }}
-                          className={`px-2 py-1 rounded-lg text-[11px] font-bold border transition ${
-                            !selectedSetId && verseScope === scopeKey
-                              ? 'bg-indigo-600 border-indigo-400 text-white'
-                              : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-white'
-                          }`}
-                        >
-                          {scopeKey}{!selectedSetId && verseScope === scopeKey && verses.length > 0 ? ` (${verses.length}v)` : ''}
-                        </button>
+                  {questionSets.length > 0 && (
+                    <select
+                      value={selectedSetId}
+                      onChange={(e) => setSelectedSetId(e.target.value)}
+                      className="bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-[11px] font-bold text-emerald-300 max-w-[180px]"
+                    >
+                      <option value="">Official Pool…</option>
+                      {questionSets.map((qs) => (
+                        <option key={qs.id} value={qs.id}>
+                          Set: {qs.title} ({qs.question_count}Q)
+                        </option>
                       ))}
-                      {questionSets.length > 0 && (
-                        <select
-                          value={selectedSetId}
-                          onChange={(e) => setSelectedSetId(e.target.value)}
-                          className="bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-[11px] font-bold text-emerald-300 max-w-[190px]"
-                        >
-                          <option value="">Use Official Pool…</option>
-                          {questionSets.map((qs) => (
-                            <option key={qs.id} value={qs.id}>
-                              Set: {qs.title} ({qs.question_count}Q)
-                            </option>
-                          ))}
-                        </select>
-                      )}
-                    </div>
-
-                    {activeSetQ ? (
-                      <div className="flex items-center gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setShuffledSetQuestions((prev) => shuffleArray(prev));
-                            setSetQIdx(0);
-                            setShowSetAnswer(false);
-                          }}
-                          className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-[11px] font-bold text-amber-300 inline-flex items-center gap-1"
-                          title="Re-shuffle question set"
-                        >
-                          <Shuffle className="w-3 h-3" /> Shuffle
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => { setSetQIdx((i) => Math.max(0, i - 1)); setShowSetAnswer(false); }}
-                          className="p-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300"
-                        >
-                          <ChevronLeft className="w-3.5 h-3.5" />
-                        </button>
-                        <span className="text-[11px] font-bold text-slate-300">
-                          {setQIdx + 1}/{activeSetQuestions.length}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => { setSetQIdx((i) => (i + 1) % activeSetQuestions.length); setShowSetAnswer(false); }}
-                          className="p-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300"
-                        >
-                          <ChevronRight className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() => generateRandomPrompt()}
-                        className="px-2.5 py-1.5 rounded-lg bg-indigo-600/25 hover:bg-indigo-600/40 border border-indigo-500/40 text-[11px] font-extrabold text-indigo-200 inline-flex items-center gap-1.5"
-                        title="Generate another randomized official question"
-                      >
-                        <Shuffle className="w-3.5 h-3.5" /> New Random Q
-                      </button>
-                    )}
-                  </div>
-
-                  {activeSetQ ? (
-                    <div className="space-y-1.5 text-xs">
-                      <p className="text-indigo-300 italic font-semibold">
-                        Question number {match.current_question}
-                        {activeSetQ.type && activeSetQ.type !== 'Direct' ? ` is a ${activeSetQ.type} Question` : ' is'} worth {questionPoints} points. Question.
-                      </p>
-                      <p className="text-white text-sm sm:text-base font-bold leading-relaxed">{activeSetQ.question}</p>
-                      <div className="flex items-center justify-between gap-2">
-                        <button
-                          type="button"
-                          onClick={() => setShowSetAnswer((v) => !v)}
-                          className="text-[11px] font-bold text-indigo-300 inline-flex items-center gap-1"
-                        >
-                          {showSetAnswer ? <EyeOff className="w-3 h-3" /> : <Eye className="w-3 h-3" />}
-                          {showSetAnswer ? 'Hide Answer' : 'Show Answer'}
-                        </button>
-                        {activeSetQ.reference && (
-                          <span className="text-[11px] text-slate-400">{activeSetQ.reference}</span>
-                        )}
-                      </div>
-                      {showSetAnswer && (
-                        <p className="text-emerald-200 bg-emerald-500/10 border border-emerald-500/30 rounded-lg p-2">
-                          {activeSetQ.answer}
-                        </p>
-                      )}
-                    </div>
-                  ) : currentPrompt ? (
-                    <div className="space-y-2 text-xs">
-                      <div className="flex items-center justify-between gap-2 flex-wrap">
-                        <p className="text-indigo-300 italic font-semibold">{currentPrompt.introText}</p>
-                        <span className="px-2 py-0.5 rounded-full bg-slate-800 border border-slate-700 text-[10px] font-bold text-amber-300">
-                          {currentPrompt.officialType} • {verseScope}
-                        </span>
-                      </div>
-                      <p className="text-white text-sm sm:text-base font-bold leading-relaxed">
-                        {currentPrompt.bodyText}
-                      </p>
-                      <div className="flex items-center justify-between gap-2 pt-0.5">
-                        <button
-                          type="button"
-                          onClick={() => setShowPromptAnswer((v) => !v)}
-                          className="text-[11px] font-bold text-emerald-300 inline-flex items-center gap-1"
-                        >
-                          {showPromptAnswer ? <EyeOff className="w-3 h-3" /> : <Eye className="w-3 h-3" />}
-                          {showPromptAnswer ? 'Hide Answer Key' : 'Show Answer Key'}
-                        </button>
-                        <span className="text-[11px] text-slate-400 font-semibold">{currentPrompt.reference}</span>
-                      </div>
-                      {showPromptAnswer && (
-                        <div className="rounded-lg bg-emerald-500/10 border border-emerald-500/30 p-2.5 space-y-1">
-                          <div className="text-emerald-200 font-bold leading-relaxed">
-                            Answer: {currentPrompt.answer}
-                          </div>
-                          {currentPrompt.note && (
-                            <div className="text-[11px] text-slate-300/90">{currentPrompt.note}</div>
-                          )}
-                        </div>
-                      )}
-                    </div>
-                  ) : (
-                    <div className="text-xs text-slate-500 py-2">
-                      No verses loaded for {verseScope} division yet.
-                    </div>
+                    </select>
                   )}
                 </div>
-              )}
 
-              {/* Primary Scoring Action Buttons */}
-              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
-                <button
-                  type="button"
-                  onClick={() => recordEvent('correct')}
-                  className="py-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-xs sm:text-sm inline-flex items-center justify-center gap-1.5"
-                >
-                  <CheckCircle2 className="w-4 h-4" /> Correct (+{questionPoints})
-                </button>
-                <button
-                  type="button"
-                  onClick={() => recordEvent('error')}
-                  className="py-3 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-black text-xs sm:text-sm inline-flex items-center justify-center gap-1.5"
-                >
-                  <XCircle className="w-4 h-4" /> Error (-{Math.round(questionPoints / 2)})
-                </button>
-                <button
-                  type="button"
-                  onClick={() => recordEvent('no_jump', { team: null, seat: null, notes: 'No jump / time expired' })}
-                  className="py-3 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-bold text-xs inline-flex items-center justify-center gap-1"
-                >
-                  No Jump
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setFoulIsCoach(false);
-                    setShowFoulModal(true);
-                  }}
-                  className="py-3 rounded-xl bg-amber-600/80 hover:bg-amber-600 text-white font-extrabold text-xs inline-flex items-center justify-center gap-1"
-                >
-                  <AlertOctagon className="w-4 h-4" /> Foul (-5)
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setContestNote('');
-                    setShowContestModal(true);
-                  }}
-                  className="col-span-2 sm:col-span-1 py-3 rounded-xl bg-indigo-600/25 hover:bg-indigo-600/35 border border-indigo-500/40 text-indigo-200 font-extrabold text-xs inline-flex items-center justify-center gap-1"
-                >
-                  <Flag className="w-3.5 h-3.5" /> Contest
-                </button>
-              </div>
-              <div className="text-[11px] text-slate-400">
-                Active seat: <strong className={selectedTeam === 'red' ? 'text-rose-300' : 'text-sky-300'}>
-                  {selectedTeam === 'red' ? match.red_team_name : match.blue_team_name} Seat #{selectedSeat}
-                </strong>{' '}
-                • Errors on <strong>Interrupted</strong> trigger full-value reread. L1–L4 mastery levels stay manual.
-              </div>
-            </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <select
+                    value={questionType}
+                    onChange={(e) => {
+                      const nextType = e.target.value;
+                      setQuestionType(nextType);
+                      if (!selectedSetId && verses.length > 0) {
+                        generateRandomPrompt({ preferredType: nextType });
+                      }
+                    }}
+                    className="bg-[#0b0f19] border border-slate-700 rounded-lg px-2 py-1 text-[11px] font-bold text-indigo-200"
+                  >
+                    {QUESTION_TYPES.filter((qt) => !(verseScope === 'Beginner' && qt === 'Cross Reference')).map((qt) => (
+                      <option key={qt} value={qt}>
+                        {qt === 'Auto' ? 'Random Official Mix' : qt}
+                      </option>
+                    ))}
+                  </select>
 
-            {/* Clocks Card */}
-            <div className="rounded-2xl bg-[#111827] border border-slate-800 p-4 flex flex-col justify-between gap-3">
-              <button
-                type="button"
-                onClick={() => {
-                  const ansSec = rules.answer_timer_sec || 30;
-                  setJumpRunning(false);
-                  setAnswerClock(ansSec);
-                  setAnswerRunning(true);
-                  answerStartRef.current = Date.now();
-                }}
-                className="w-full py-5 rounded-2xl bg-amber-500 hover:bg-amber-400 active:scale-[0.98] text-slate-950 font-black text-2xl shadow-lg shadow-amber-500/20 inline-flex items-center justify-center gap-2 transition"
-              >
-                <Zap className="w-6 h-6 fill-current" /> JUMP!
-              </button>
-
-              <div className="grid grid-cols-2 gap-2.5">
-                <div className={`rounded-xl border p-3 text-center ${answerRunning ? 'bg-indigo-500/15 border-indigo-400' : 'bg-[#0b0f19] border-slate-800'}`}>
-                  <div className="text-[10px] font-bold uppercase text-slate-400">30s Answer</div>
-                  <div className={`text-2xl font-black tabular-nums mt-0.5 ${answerClock <= 5 ? 'text-rose-400 animate-pulse' : 'text-white'}`}>
-                    {answerClock}s
-                  </div>
-                </div>
-                <div className={`rounded-xl border p-3 text-center ${jumpRunning ? 'bg-amber-500/15 border-amber-400' : 'bg-[#0b0f19] border-slate-800'}`}>
-                  <div className="text-[10px] font-bold uppercase text-slate-400">5s Jump</div>
-                  <div className={`text-2xl font-black tabular-nums mt-0.5 ${jumpClock <= 1 ? 'text-rose-400' : 'text-amber-300'}`}>
-                    {jumpClock}s
-                  </div>
+                  {activeSetQ ? (
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShuffledSetQuestions((prev) => shuffleArray(prev));
+                          setSetQIdx(0);
+                          setShowSetAnswer(false);
+                        }}
+                        className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-[11px] font-bold text-amber-300 inline-flex items-center gap-1"
+                      >
+                        <Shuffle className="w-3 h-3" /> Shuffle
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => { setSetQIdx((i) => Math.max(0, i - 1)); setShowSetAnswer(false); }}
+                        className="p-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300"
+                      >
+                        <ChevronLeft className="w-3.5 h-3.5" />
+                      </button>
+                      <span className="text-[11px] font-bold text-slate-300">{setQIdx + 1}/{activeSetQuestions.length}</span>
+                      <button
+                        type="button"
+                        onClick={() => { setSetQIdx((i) => (i + 1) % activeSetQuestions.length); setShowSetAnswer(false); }}
+                        className="p-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300"
+                      >
+                        <ChevronRight className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => generateRandomPrompt()}
+                      className="px-2.5 py-1 rounded-lg bg-indigo-600/25 hover:bg-indigo-600/40 border border-indigo-500/40 text-[11px] font-extrabold text-indigo-200 inline-flex items-center gap-1"
+                    >
+                      <Shuffle className="w-3 h-3" /> New Random Q
+                    </button>
+                  )}
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setJumpClock(rules.jump_timer_sec || 5);
-                    setJumpRunning(true);
-                    setAnswerRunning(false);
-                  }}
-                  className="py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-bold text-slate-200 inline-flex items-center justify-center gap-1"
-                >
-                  <Play className="w-3 h-3" /> 5s Clock
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setJumpRunning(false);
-                    setAnswerRunning(false);
-                    setJumpClock(rules.jump_timer_sec || 5);
-                    setAnswerClock(rules.answer_timer_sec || 30);
-                  }}
-                  className="py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-bold text-slate-200 inline-flex items-center justify-center gap-1"
-                >
-                  <RotateCcw className="w-3 h-3" /> Reset
-                </button>
+              <div className="rounded-xl bg-[#0b0f19] border border-slate-800 p-3.5">
+                {activeSetQ ? (
+                  <div className="space-y-1.5 text-xs">
+                    <p className="text-indigo-300 italic font-semibold">
+                      Question number {match.current_question}
+                      {activeSetQ.type && activeSetQ.type !== 'Direct' ? ` is a ${activeSetQ.type} Question` : ' is'} worth {questionPoints} points. Question.
+                    </p>
+                    <p className="text-white text-sm sm:text-base font-bold leading-relaxed">{activeSetQ.question}</p>
+                    <div className="flex items-center justify-between gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setShowSetAnswer((v) => !v)}
+                        className="text-[11px] font-bold text-indigo-300 inline-flex items-center gap-1"
+                      >
+                        {showSetAnswer ? <EyeOff className="w-3 h-3" /> : <Eye className="w-3 h-3" />}
+                        {showSetAnswer ? 'Hide Answer' : 'Show Answer'}
+                      </button>
+                      {activeSetQ.reference && <span className="text-[11px] text-slate-400">{activeSetQ.reference}</span>}
+                    </div>
+                    {showSetAnswer && (
+                      <p className="text-emerald-200 bg-emerald-500/10 border border-emerald-500/30 rounded-lg p-2">
+                        {activeSetQ.answer}
+                      </p>
+                    )}
+                  </div>
+                ) : currentPrompt ? (
+                  <div className="space-y-2 text-xs">
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <p className="text-indigo-300 italic font-semibold">{currentPrompt.introText}</p>
+                      <span className="px-2 py-0.5 rounded-full bg-slate-800 border border-slate-700 text-[10px] font-bold text-amber-300">
+                        {currentPrompt.officialType} • {verseScope}
+                      </span>
+                    </div>
+                    <p className="text-white text-sm sm:text-base font-bold leading-relaxed">
+                      {currentPrompt.bodyText}
+                    </p>
+                    <div className="flex items-center justify-between gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setShowPromptAnswer((v) => !v)}
+                        className="text-[11px] font-bold text-emerald-300 inline-flex items-center gap-1"
+                      >
+                        {showPromptAnswer ? <EyeOff className="w-3 h-3" /> : <Eye className="w-3 h-3" />}
+                        {showPromptAnswer ? 'Hide Answer Key' : 'Show Answer Key'}
+                      </button>
+                      <span className="text-[11px] text-slate-400 font-semibold">{currentPrompt.reference}</span>
+                    </div>
+                    {showPromptAnswer && (
+                      <div className="rounded-lg bg-emerald-500/10 border border-emerald-500/30 p-2.5 space-y-1">
+                        <div className="text-emerald-200 font-bold leading-relaxed">
+                          Answer: {currentPrompt.answer}
+                        </div>
+                        {currentPrompt.note && (
+                          <div className="text-[11px] text-slate-300/90">{currentPrompt.note}</div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <div className="text-xs text-slate-500">No verses loaded for {verseScope}.</div>
+                )}
               </div>
             </div>
-          </div>
+          )}
 
           {/* Official BQScore-Grade Scoresheet Grid */}
           <ScoresheetGrid match={match} onPrint={() => window.print()} />
@@ -1386,12 +1330,12 @@ export default function MockQuizPage() {
               {showLog ? <ChevronUp className="w-4 h-4 text-slate-400" /> : <ChevronDown className="w-4 h-4 text-slate-400" />}
             </button>
             {showLog && (
-              <div className="border-t border-slate-800 divide-y divide-slate-800/70 max-h-72 overflow-y-auto">
+              <div className="border-t border-slate-800 divide-y divide-slate-800/70 max-h-64 overflow-y-auto">
                 {(match.events || []).length === 0 ? (
-                  <div className="p-6 text-center text-xs text-slate-500">No events logged yet.</div>
+                  <div className="p-5 text-center text-xs text-slate-500">No events logged yet.</div>
                 ) : (
                   match.events.map((ev) => (
-                    <div key={ev.id} className="px-4 py-2.5 flex items-center justify-between gap-3 text-xs">
+                    <div key={ev.id} className="px-4 py-2 flex items-center justify-between gap-3 text-xs">
                       <div className="flex flex-wrap items-center gap-2 min-w-0">
                         <span className="font-mono text-[11px] text-slate-500">Q{ev.question_number}</span>
                         {ev.team && (
@@ -1405,11 +1349,7 @@ export default function MockQuizPage() {
                         {ev.verse_ref && <span className="text-indigo-300 font-semibold">{ev.verse_ref}</span>}
                         {ev.notes && <span className="text-slate-400 truncate max-w-[260px]">{ev.notes}</span>}
                       </div>
-                      <span
-                        className={`font-black tabular-nums shrink-0 ${
-                          ev.points_delta > 0 ? 'text-emerald-400' : ev.points_delta < 0 ? 'text-rose-400' : 'text-slate-500'
-                        }`}
-                      >
+                      <span className={`font-black tabular-nums shrink-0 ${ev.points_delta > 0 ? 'text-emerald-400' : ev.points_delta < 0 ? 'text-rose-400' : 'text-slate-500'}`}>
                         {ev.points_delta > 0 ? `+${ev.points_delta}` : ev.points_delta}
                       </span>
                     </div>
@@ -1421,167 +1361,54 @@ export default function MockQuizPage() {
         </>
       )}
 
-      {/* Foul Modal (Seat vs Coach Foul) */}
-      {showFoulModal && (
-        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4 print:hidden">
-          <div className="w-full max-w-md rounded-2xl bg-[#111827] border border-slate-700 p-5 space-y-4">
-            <h3 className="text-base font-black text-white">
-              Assess {foulIsCoach ? 'Coach' : 'Seat'} Foul (-5 pts)
-            </h3>
-            <div className="grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                onClick={() => setFoulIsCoach(false)}
-                className={`py-2 rounded-xl text-xs font-bold border ${!foulIsCoach ? 'bg-amber-500 text-slate-950 border-amber-300' : 'bg-slate-900 border-slate-700 text-slate-300'}`}
-              >
-                Active Seat #{selectedSeat}
-              </button>
-              <button
-                type="button"
-                onClick={() => setFoulIsCoach(true)}
-                className={`py-2 rounded-xl text-xs font-bold border ${foulIsCoach ? 'bg-amber-500 text-slate-950 border-amber-300' : 'bg-slate-900 border-slate-700 text-slate-300'}`}
-              >
-                Coach (No Foul-Out)
-              </button>
-            </div>
-            <select
-              value={foulType}
-              onChange={(e) => setFoulType(e.target.value)}
-              className="w-full bg-[#0b0f19] border border-slate-700 rounded-xl px-3 py-2.5 text-xs text-white"
-            >
-              {FOUL_TYPES.map((ft) => (
-                <option key={ft} value={ft}>{ft}</option>
-              ))}
-            </select>
-            <div className="flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setShowFoulModal(false)}
-                className="px-4 py-2 rounded-xl bg-slate-800 text-xs font-bold text-slate-300"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  recordEvent('foul', {
-                    team: selectedTeam,
-                    seat: foulIsCoach ? null : selectedSeat,
-                    is_coach_foul: foulIsCoach,
-                    foul_type: foulType,
-                    notes: foulType
-                  });
-                  setShowFoulModal(false);
-                }}
-                className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-xs font-black text-slate-950"
-              >
-                Log Foul (-5)
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* 2027 Contest & Point of Order Modal */}
-      {showContestModal && match && (
-        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4 print:hidden">
-          <div className="w-full max-w-md rounded-2xl bg-[#111827] border border-slate-700 p-5 space-y-4">
-            <h3 className="text-base font-black text-white flex items-center gap-2">
-              <Scale className="w-4 h-4 text-indigo-400" />
-              2027 Contest / Point of Order ({selectedTeam === 'red' ? match.red_team_name : match.blue_team_name})
-            </h3>
-            <p className="text-[11px] text-slate-400 leading-relaxed">
-              Max <strong>2 denied</strong> &amp; <strong>4 withdrawn</strong> contests per match. 3rd &amp; 4th withdrawals count as denied; 5th withdrawal draws an automatic <strong>-5 foul</strong>.
-            </p>
-            <input
-              type="text"
-              placeholder="Optional note (e.g., verse wording / pronunciation)"
-              value={contestNote}
-              onChange={(e) => setContestNote(e.target.value)}
-              className="w-full bg-[#0b0f19] border border-slate-700 rounded-xl px-3 py-2 text-xs text-white"
-            />
-            <div className="grid grid-cols-1 gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  recordEvent('contest_granted', { team: selectedTeam, seat: null, notes: contestNote || 'Contest Granted' });
-                  setShowContestModal(false);
-                }}
-                className="py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs font-extrabold text-white"
-              >
-                Contest Granted (No Penalty)
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  recordEvent('contest_denied', { team: selectedTeam, seat: null, notes: contestNote || 'Contest Denied' });
-                  setShowContestModal(false);
-                }}
-                className="py-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-xs font-extrabold text-white"
-              >
-                Contest Denied (+1 Denied)
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  recordEvent('contest_withdrawn', { team: selectedTeam, seat: null, notes: contestNote || 'Contest Withdrawn' });
-                  setShowContestModal(false);
-                }}
-                className="py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-xs font-extrabold text-slate-950"
-              >
-                Contest Withdrawn (+1 Withdrawn)
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  recordEvent('point_of_order', { team: selectedTeam, seat: null, notes: contestNote || 'Point of Order' });
-                  setShowContestModal(false);
-                }}
-                className="py-2.5 rounded-xl bg-indigo-600/30 hover:bg-indigo-600/40 border border-indigo-500/40 text-xs font-bold text-indigo-200"
-              >
-                Log Point of Order
-              </button>
-            </div>
-            <button
-              type="button"
-              onClick={() => setShowContestModal(false)}
-              className="w-full py-2 rounded-xl bg-slate-800 text-xs font-bold text-slate-300"
-            >
-              Cancel
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* Substitution Modal */}
+      {/* Quick Substitution Modal (opened by ✋ button) */}
       {subModal && match && (() => {
         const sideList = match.roster?.[subModal.team] || [];
-        const activeSlot = sideList.find((s) => s.seat === subModal.activeSeat);
+        const activeSlots = sideList.filter((s) => s.seat <= 3);
         const benchSlots = sideList.filter((s) => s.seat >= 4);
-        const isFreeOutSub = Boolean(activeSlot?.quizzed_out || activeSlot?.errored_out || activeSlot?.fouled_out);
+        const chosenActive = activeSlots.find((s) => s.seat === subModal.activeSeat) || activeSlots[0];
+        const isFreeOutSub = Boolean(chosenActive?.quizzed_out || chosenActive?.errored_out || chosenActive?.fouled_out);
         return (
           <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4 print:hidden">
             <div className="w-full max-w-md rounded-2xl bg-[#111827] border border-slate-700 p-5 space-y-4">
               <h3 className="text-base font-black text-white flex items-center gap-2">
-                <ArrowLeftRight className="w-4 h-4 text-indigo-400" />
-                Substitute Seat #{subModal.activeSeat} ({activeSlot?.name})
+                <Hand className="w-4 h-4 text-amber-400" />
+                Substitute — {subModal.team === 'red' ? match.red_team_name : match.blue_team_name}
               </h3>
-              <p className="text-xs text-slate-400">
-                {isFreeOutSub
-                  ? 'Free automatic replacement (no Substitution Timeout used).'
-                  : 'Choose a bench sub (#4 or #5) to swap into the active seat.'}
-              </p>
+
+              <div className="space-y-1.5">
+                <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Active Seat Going Out</div>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {activeSlots.map((a) => (
+                    <button
+                      key={a.seat}
+                      type="button"
+                      onClick={() => setSubModal({ ...subModal, activeSeat: a.seat })}
+                      className={`p-2 rounded-xl border text-left text-[11px] font-bold ${
+                        subModal.activeSeat === a.seat
+                          ? 'bg-indigo-600/30 border-indigo-400 text-white'
+                          : 'bg-[#0b0f19] border-slate-800 text-slate-300'
+                      }`}
+                    >
+                      <div>#{a.seat} {a.is_captain ? '(C)' : ''}</div>
+                      <div className="truncate font-normal text-[10px] opacity-80">{a.name}</div>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
               <div className="space-y-2">
+                <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Bench Player Coming In</div>
                 {benchSlots.map((b) => (
                   <div key={b.seat} className="rounded-xl bg-[#0b0f19] border border-slate-800 p-3 flex items-center justify-between gap-2">
                     <div className="text-xs">
                       <div className="font-bold text-white">{b.name}</div>
-                      <div className="text-[10px] text-slate-400">Bench B{b.seat - 3} • {b.correct}✓ {b.errors}✗ {b.fouls}F • {b.points}p</div>
+                      <div className="text-[10px] text-slate-400">B{b.seat - 3} • {b.correct}✓ {b.errors}✗ {b.fouls}F • {b.points}p</div>
                     </div>
                     <div className="flex gap-1.5">
                       <button
                         type="button"
-                        onClick={() => handleSubstitute(subModal.team, subModal.activeSeat, b.seat, false)}
+                        onClick={() => handleSubstitute(subModal.team, chosenActive.seat, b.seat, false)}
                         className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-[11px] font-bold text-white"
                       >
                         Free Sub
@@ -1589,10 +1416,10 @@ export default function MockQuizPage() {
                       {!isFreeOutSub && (
                         <button
                           type="button"
-                          onClick={() => handleSubstitute(subModal.team, subModal.activeSeat, b.seat, true)}
+                          onClick={() => handleSubstitute(subModal.team, chosenActive.seat, b.seat, true)}
                           className="px-2.5 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-[11px] font-bold text-slate-950"
                         >
-                          Use Sub TO
+                          Sub TO
                         </button>
                       )}
                     </div>
@@ -1617,6 +1444,7 @@ export default function MockQuizPage() {
         onClose={() => setLookupOpen(false)}
         verses={verses}
         concordance={concordance}
+        initialQuery={lookupSeed}
         onSelectVerse={(v) => {
           setSelectedSetId('');
           generateRandomPrompt({ forcedVerse: v });

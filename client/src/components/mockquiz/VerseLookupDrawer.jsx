@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Search, X, BookOpen, CornerDownLeft } from 'lucide-react';
 
 function highlightMatch(text, term) {
@@ -22,9 +22,16 @@ export default function VerseLookupDrawer({
   onClose,
   verses = [],
   concordance = null,
-  onSelectVerse
+  onSelectVerse,
+  initialQuery = ''
 }) {
-  const [query, setQuery] = useState('');
+  const [query, setQuery] = useState(initialQuery || '');
+
+  useEffect(() => {
+    if (open && initialQuery !== undefined) {
+      setQuery(initialQuery || '');
+    }
+  }, [open, initialQuery]);
 
   const results = useMemo(() => {
     const q = query.trim().toLowerCase();
