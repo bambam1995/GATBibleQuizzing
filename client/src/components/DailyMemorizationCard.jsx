@@ -34,6 +34,7 @@ const ASSIGNABLE_GAMES = [
 
 export default function DailyMemorizationCard({ quizzerId, canManage = false }) {
   const {
+    currentUser,
     socket,
     openStudyForVerse,
     openStudyForChapter,
