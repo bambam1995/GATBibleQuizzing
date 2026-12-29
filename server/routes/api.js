@@ -2680,6 +2680,13 @@ function createApiRouter(io, getNetworkInfo, port) {
       rawDiv.includes('senior') || rawDiv.includes('intermediate') || rawDiv.includes('experienced') ? 'senior' : 'junior';
     const preset = db.prepare('SELECT * FROM division_presets WHERE id = ?').get(normalizedPresetId)
       || db.prepare('SELECT * FROM division_presets LIMIT 1').get();
+    const DIVISION_LABELS = {
+      beginner: 'Beginner (UPCI JBQ)',
+      junior: 'Junior (UPCI JBQ)',
+      intermediate: 'Intermediate (UPCI SBQ)',
+      experienced: 'Experienced (UPCI SBQ)'
+    };
+    const matchDivisionLabel = DIVISION_LABELS[rawDiv] || preset.name;
 
     const quizzers = db.prepare("SELECT id, name FROM users WHERE team_id = ? AND role = 'quizzer' ORDER BY id ASC").all(req.user.team_id);
     const makeSeat = (side, seatNum, linkedUser = null) => ({
@@ -2711,7 +2718,7 @@ function createApiRouter(io, getNetworkInfo, port) {
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'active')
     `).run(
       req.user.team_id,
-      preset.name,
+      matchDivisionLabel,
       String(red_team_name || 'Red Team').trim(),
       String(blue_team_name || 'Blue Team').trim(),
       preset.timeouts_per_team,

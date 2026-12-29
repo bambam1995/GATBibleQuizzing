@@ -36,11 +36,29 @@ import {
   getOfficialQuestionPoints,
   computeMatchLockStatus
 } from '../utils/matchCalculations';
+import { buildTournamentQuestionCard } from '../utils/upciQuestionEngine';
 import ScoresheetGrid from '../components/mockquiz/ScoresheetGrid';
 import VerseLookupDrawer from '../components/mockquiz/VerseLookupDrawer';
 import MatchHistoryPanel from '../components/mockquiz/MatchHistoryPanel';
 
+const SUB_DIVISIONS = [
+  { key: 'beginner', scope: 'Beginner', label: 'Beginner (15Q • QO:6)', short: 'Beginner' },
+  { key: 'junior', scope: 'Junior', label: 'Junior (15Q • QO:6)', short: 'Junior' },
+  { key: 'intermediate', scope: 'Intermediate', label: 'Intermediate (20Q • QO:8)', short: 'Intermediate' },
+  { key: 'experienced', scope: 'Experienced', label: 'Experienced (20Q • QO:8)', short: 'Experienced' }
+];
+
+function inferMaterialScope(matchDivision = '') {
+  const s = String(matchDivision || '').toLowerCase();
+  if (s.includes('beginner')) return 'Beginner';
+  if (s.includes('junior')) return 'Junior';
+  if (s.includes('intermediate')) return 'Intermediate';
+  if (s.includes('experienced') || s.includes('senior')) return 'Experienced';
+  return 'Junior';
+}
+
 const QUESTION_TYPES = [
+  'Auto',
   'Direct',
   'Quotation',
   'Quotation Completion',
@@ -75,8 +93,12 @@ export default function MockQuizPage() {
   const [presets, setPresets] = useState([]);
   const [verses, setVerses] = useState([]);
   const [concordance, setConcordance] = useState(null);
+  const [uniqueBeginnings, setUniqueBeginnings] = useState(null);
   const [matchesList, setMatchesList] = useState([]);
   const [match, setMatch] = useState(null);
+  const [currentPrompt, setCurrentPrompt] = useState(null);
+  const [showPromptAnswer, setShowPromptAnswer] = useState(true);
+  const usedVerseIdsRef = useRef(new Set());
 
   // Mode toggle: Both (Scoresheet + Quizmaster) vs Scoresheet Only
   const [showQuizmaster, setShowQuizmaster] = useState(true);
@@ -97,22 +119,26 @@ export default function MockQuizPage() {
   const [questionSets, setQuestionSets] = useState([]);
   const [selectedSetId, setSelectedSetId] = useState('');
   const [activeSet, setActiveSet] = useState(null);
+  const [shuffledSetQuestions, setShuffledSetQuestions] = useState([]);
   const [setQIdx, setSetQIdx] = useState(0);
   const [showSetAnswer, setShowSetAnswer] = useState(false);
 
-  // New match setup controls
+  // New match setup controls (exact 4 UPCI sub-divisions)
   const [division, setDivision] = useState(() => {
-    const hasSenior = activeDivisions?.some((d) => d === 'Experienced' || d === 'Senior' || d === 'Intermediate');
-    const hasJunior = activeDivisions?.some((d) => d === 'Junior' || d === 'Beginner');
-    return hasSenior && !hasJunior ? 'senior' : 'junior';
+    const first = (activeDivisions || [])[0];
+    if (first) return String(first).toLowerCase();
+    return 'beginner';
   });
   const [redName, setRedName] = useState('Red Team');
   const [blueName, setBlueName] = useState('Blue Team');
-  const [verseScope, setVerseScope] = useState('All');
+  const [verseScope, setVerseScope] = useState(() => {
+    const first = (activeDivisions || [])[0];
+    return first || 'Beginner';
+  });
 
   // Active question & seat selection
   const [selectedVerseId, setSelectedVerseId] = useState('');
-  const [questionType, setQuestionType] = useState('Direct');
+  const [questionType, setQuestionType] = useState('Auto');
   const [questionPoints, setQuestionPoints] = useState(10);
   const [interrupted, setInterrupted] = useState(false);
   const [selectedTeam, setSelectedTeam] = useState('red');
@@ -138,24 +164,65 @@ export default function MockQuizPage() {
     }
   }, []);
 
+  const generateRandomPrompt = useCallback((opts = {}) => {
+    const pool = opts.verses || verses;
+    if (!Array.isArray(pool) || pool.length === 0) {
+      setCurrentPrompt(null);
+      return;
+    }
+    const card = buildTournamentQuestionCard({
+      verses: pool,
+      concordance: opts.concordance !== undefined ? opts.concordance : concordance,
+      uniqueBeginnings: opts.uniqueBeginnings !== undefined ? opts.uniqueBeginnings : uniqueBeginnings,
+      divisionScope: opts.divisionScope || verseScope,
+      qNum: opts.qNum || match?.current_question || 1,
+      points: opts.points !== undefined ? opts.points : questionPoints,
+      preferredType: opts.preferredType || questionType,
+      excludeVerseIds: opts.forcedVerse ? [] : [...usedVerseIdsRef.current],
+      forcedVerse: opts.forcedVerse || null
+    });
+    if (card) {
+      if (!opts.forcedVerse && card.verseId) {
+        if (usedVerseIdsRef.current.size >= Math.max(1, pool.length - 1)) {
+          usedVerseIdsRef.current = new Set();
+        }
+        usedVerseIdsRef.current.add(Number(card.verseId));
+      }
+      setCurrentPrompt(card);
+      setSelectedVerseId(String(card.verseId || pool[0].id));
+    }
+  }, [verses, concordance, uniqueBeginnings, verseScope, match?.current_question, questionPoints, questionType]);
+
   useEffect(() => {
     const scopeParam = encodeURIComponent(verseScope);
     Promise.all([
       apiFetch('/api/division-presets'),
       apiFetch(`/api/verses?division=${scopeParam}`),
       apiFetch(`/api/concordance?division=${scopeParam}`).catch(() => null),
+      apiFetch(`/api/unique-beginnings?division=${scopeParam}`).catch(() => null),
       refreshMatchesList()
-    ]).then(([pList, vList, conc, mList]) => {
+    ]).then(([pList, vList, conc, ub, mList]) => {
       setPresets(Array.isArray(pList) ? pList : []);
-      setVerses(Array.isArray(vList) ? vList : []);
+      const safeVerses = Array.isArray(vList) ? vList : [];
+      setVerses(safeVerses);
       setConcordance(conc || null);
-      if (Array.isArray(vList) && vList.length > 0 && !vList.some((v) => String(v.id) === String(selectedVerseId))) {
-        setSelectedVerseId(String(vList[0].id));
+      setUniqueBeginnings(ub || null);
+      usedVerseIdsRef.current = new Set();
+
+      if (safeVerses.length > 0 && !selectedSetId) {
+        generateRandomPrompt({
+          verses: safeVerses,
+          concordance: conc || null,
+          uniqueBeginnings: ub || null,
+          divisionScope: verseScope
+        });
       }
+
       if (Array.isArray(mList) && mList.length > 0 && !match) {
         apiFetch(`/api/matches/${mList[0].id}`).then((loaded) => {
           setMatch(loaded);
-          setVerseScope(isSeniorMatch(loaded) ? 'Experienced' : 'Junior');
+          const inferred = inferMaterialScope(loaded?.division);
+          if (inferred !== verseScope) setVerseScope(inferred);
         });
       }
     });
@@ -182,9 +249,19 @@ export default function MockQuizPage() {
     }
   }, [mockQuizQuestionSetId, clearMockQuizQuestionSetId]);
 
+  const shuffleArray = (arr) => {
+    const copy = [...arr];
+    for (let i = copy.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [copy[i], copy[j]] = [copy[j], copy[i]];
+    }
+    return copy;
+  };
+
   useEffect(() => {
     if (!selectedSetId) {
       setActiveSet(null);
+      setShuffledSetQuestions([]);
       setSetQIdx(0);
       setShowSetAnswer(false);
       return;
@@ -192,13 +269,18 @@ export default function MockQuizPage() {
     apiFetch(`/api/question-sets/${selectedSetId}`)
       .then((full) => {
         setActiveSet(full);
+        const qs = Array.isArray(full?.questions) ? shuffleArray(full.questions) : [];
+        setShuffledSetQuestions(qs);
         setSetQIdx(0);
         setShowSetAnswer(false);
       })
-      .catch(() => setActiveSet(null));
+      .catch(() => {
+        setActiveSet(null);
+        setShuffledSetQuestions([]);
+      });
   }, [selectedSetId]);
 
-  const activeSetQuestions = Array.isArray(activeSet?.questions) ? activeSet.questions : [];
+  const activeSetQuestions = shuffledSetQuestions;
   const activeSetQ = activeSetQuestions[setQIdx] || null;
 
   useEffect(() => {
@@ -216,6 +298,12 @@ export default function MockQuizPage() {
     if (!match) return;
     const info = getOfficialQuestionPoints(match.current_question || 1, isSeniorMatch(match));
     setQuestionPoints(info.points);
+    if (!selectedSetId && verses.length > 0) {
+      generateRandomPrompt({
+        qNum: match.current_question || 1,
+        points: info.points
+      });
+    }
   }, [match?.id, match?.current_question, match?.division]);
 
   // Clocks
@@ -267,9 +355,10 @@ export default function MockQuizPage() {
       });
       setMatch(created);
       setInterrupted(false);
+      usedVerseIdsRef.current = new Set();
       setAnswerClock(created.rules?.answer_timer_sec || 30);
       setJumpClock(created.rules?.jump_timer_sec || 5);
-      setVerseScope(isSeniorMatch(created) ? 'Experienced' : 'Junior');
+      setVerseScope(inferMaterialScope(created.division));
       await refreshMatchesList();
       addToast({ type: 'success', title: 'New Match Started', body: `${created.division} (${created.rules.question_count} Questions)` });
     } catch (err) {
@@ -282,7 +371,8 @@ export default function MockQuizPage() {
       const loaded = await apiFetch(`/api/matches/${matchId}`);
       setMatch(loaded);
       setInterrupted(false);
-      setVerseScope(isSeniorMatch(loaded) ? 'Experienced' : 'Junior');
+      usedVerseIdsRef.current = new Set();
+      setVerseScope(inferMaterialScope(loaded?.division));
     } catch (err) {
       addToast({ type: 'error', title: 'Open Failed', body: err.message });
     }
@@ -389,7 +479,9 @@ export default function MockQuizPage() {
           verse_id: activeVerse?.id || null,
           result,
           foul_type: extra.foul_type || null,
-          question_type: result.startsWith('reread') ? 'Reread' : questionType,
+          question_type: result.startsWith('reread')
+            ? 'Reread'
+            : activeSetQ?.type || currentPrompt?.officialType || questionType,
           question_points: extra.question_points || questionPoints,
           response_time_sec: elapsedSec,
           interrupted: extra.interrupted !== undefined ? extra.interrupted : interrupted,
@@ -415,12 +507,8 @@ export default function MockQuizPage() {
         if (activeSetQuestions.length > 0) {
           setSetQIdx((i) => (i + 1) % activeSetQuestions.length);
           setShowSetAnswer(false);
-        } else {
-          const curIdx = verses.findIndex((v) => v.id === activeVerse?.id);
-          if (curIdx >= 0 && verses.length > 1) {
-            setSelectedVerseId(String(verses[(curIdx + 1) % verses.length].id));
-          }
         }
+        // Verse prompts auto-randomize in the match.current_question effect (never in sequential order!)
       }
     } catch (err) {
       addToast({ type: 'error', title: 'Action Failed', body: err.message });
@@ -480,10 +568,8 @@ export default function MockQuizPage() {
             onChange={(e) => setDivision(e.target.value)}
             className="bg-[#0b0f19] border border-slate-700 rounded-xl px-2.5 py-2 text-xs font-bold text-white"
           >
-            {presets.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.name} ({p.question_count}Q, QO:{p.quiz_out_correct}, EO:{p.error_out_errors})
-              </option>
+            {SUB_DIVISIONS.map((d) => (
+              <option key={d.key} value={d.key}>{d.label}</option>
             ))}
           </select>
           <input
@@ -1006,48 +1092,55 @@ export default function MockQuizPage() {
 
                 <select
                   value={questionType}
-                  onChange={(e) => setQuestionType(e.target.value)}
+                  onChange={(e) => {
+                    const nextType = e.target.value;
+                    setQuestionType(nextType);
+                    if (!selectedSetId && verses.length > 0) {
+                      generateRandomPrompt({ preferredType: nextType });
+                    }
+                  }}
                   className="bg-[#0b0f19] border border-slate-700 rounded-lg px-2.5 py-1 text-xs font-bold text-indigo-200"
                 >
-                  {QUESTION_TYPES.map((qt) => (
-                    <option key={qt} value={qt}>{qt}</option>
+                  {QUESTION_TYPES.filter((qt) => !(verseScope === 'Beginner' && qt === 'Cross Reference')).map((qt) => (
+                    <option key={qt} value={qt}>
+                      {qt === 'Auto' ? 'Random Official Mix' : qt}
+                    </option>
                   ))}
                 </select>
               </div>
 
-              {/* Collapsible Quizmaster Prompt Box */}
+              {/* Collapsible Quizmaster Prompt Box (Always-Randomized Official UPCI Phrasing) */}
               {showQuizmaster && (
                 <div className="space-y-2.5 rounded-xl bg-[#0b0f19] border border-slate-800 p-3.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      {[
-                        { key: 'Junior', label: 'Beg/Jr' },
-                        { key: 'Experienced', label: 'Int/Exp' },
-                        { key: 'All', label: 'All' }
-                      ].map((s) => (
+                    <div className="flex flex-wrap items-center gap-1">
+                      {[...SUB_DIVISIONS.map((d) => d.scope), 'All'].map((scopeKey) => (
                         <button
-                          key={s.key}
+                          key={scopeKey}
                           type="button"
                           onClick={() => {
                             setSelectedSetId('');
-                            setVerseScope(s.key);
+                            if (scopeKey === 'Beginner' && questionType === 'Cross Reference') {
+                              setQuestionType('Auto');
+                            }
+                            setVerseScope(scopeKey);
                           }}
-                          className={`px-2 py-1 rounded-lg text-[11px] font-bold border ${
-                            !selectedSetId && verseScope === s.key
+                          className={`px-2 py-1 rounded-lg text-[11px] font-bold border transition ${
+                            !selectedSetId && verseScope === scopeKey
                               ? 'bg-indigo-600 border-indigo-400 text-white'
                               : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-white'
                           }`}
                         >
-                          {s.label}
+                          {scopeKey}{!selectedSetId && verseScope === scopeKey && verses.length > 0 ? ` (${verses.length}v)` : ''}
                         </button>
                       ))}
                       {questionSets.length > 0 && (
                         <select
                           value={selectedSetId}
                           onChange={(e) => setSelectedSetId(e.target.value)}
-                          className="bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-[11px] font-bold text-emerald-300 max-w-[200px]"
+                          className="bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-[11px] font-bold text-emerald-300 max-w-[190px]"
                         >
-                          <option value="">Use Verse Pool…</option>
+                          <option value="">Use Official Pool…</option>
                           {questionSets.map((qs) => (
                             <option key={qs.id} value={qs.id}>
                               Set: {qs.title} ({qs.question_count}Q)
@@ -1059,6 +1152,18 @@ export default function MockQuizPage() {
 
                     {activeSetQ ? (
                       <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShuffledSetQuestions((prev) => shuffleArray(prev));
+                            setSetQIdx(0);
+                            setShowSetAnswer(false);
+                          }}
+                          className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-[11px] font-bold text-amber-300 inline-flex items-center gap-1"
+                          title="Re-shuffle question set"
+                        >
+                          <Shuffle className="w-3 h-3" /> Shuffle
+                        </button>
                         <button
                           type="button"
                           onClick={() => { setSetQIdx((i) => Math.max(0, i - 1)); setShowSetAnswer(false); }}
@@ -1078,35 +1183,24 @@ export default function MockQuizPage() {
                         </button>
                       </div>
                     ) : (
-                      <div className="flex items-center gap-1.5 min-w-0">
-                        <select
-                          value={selectedVerseId}
-                          onChange={(e) => setSelectedVerseId(e.target.value)}
-                          className="bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-[11px] text-white max-w-[200px]"
-                        >
-                          {verses.map((v) => (
-                            <option key={v.id} value={v.id}>{v.reference} — {v.text.slice(0, 35)}</option>
-                          ))}
-                        </select>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            if (verses.length) {
-                              setSelectedVerseId(String(verses[Math.floor(Math.random() * verses.length)].id));
-                            }
-                          }}
-                          className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300"
-                          title="Random verse"
-                        >
-                          <Shuffle className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
+                      <button
+                        type="button"
+                        onClick={() => generateRandomPrompt()}
+                        className="px-2.5 py-1.5 rounded-lg bg-indigo-600/25 hover:bg-indigo-600/40 border border-indigo-500/40 text-[11px] font-extrabold text-indigo-200 inline-flex items-center gap-1.5"
+                        title="Generate another randomized official question"
+                      >
+                        <Shuffle className="w-3.5 h-3.5" /> New Random Q
+                      </button>
                     )}
                   </div>
 
                   {activeSetQ ? (
                     <div className="space-y-1.5 text-xs">
-                      <p className="text-white font-semibold leading-relaxed">{activeSetQ.question}</p>
+                      <p className="text-indigo-300 italic font-semibold">
+                        Question number {match.current_question}
+                        {activeSetQ.type && activeSetQ.type !== 'Direct' ? ` is a ${activeSetQ.type} Question` : ' is'} worth {questionPoints} points. Question.
+                      </p>
+                      <p className="text-white text-sm sm:text-base font-bold leading-relaxed">{activeSetQ.question}</p>
                       <div className="flex items-center justify-between gap-2">
                         <button
                           type="button"
@@ -1126,14 +1220,44 @@ export default function MockQuizPage() {
                         </p>
                       )}
                     </div>
-                  ) : activeVerse ? (
-                    <div className="space-y-1 text-xs">
-                      <div className="text-[10px] font-bold uppercase tracking-wider text-indigo-300">
-                        {questionType} ({questionPoints} pts) — {activeVerse.reference}
+                  ) : currentPrompt ? (
+                    <div className="space-y-2 text-xs">
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <p className="text-indigo-300 italic font-semibold">{currentPrompt.introText}</p>
+                        <span className="px-2 py-0.5 rounded-full bg-slate-800 border border-slate-700 text-[10px] font-bold text-amber-300">
+                          {currentPrompt.officialType} • {verseScope}
+                        </span>
                       </div>
-                      <p className="text-slate-100 leading-relaxed">{activeVerse.text}</p>
+                      <p className="text-white text-sm sm:text-base font-bold leading-relaxed">
+                        {currentPrompt.bodyText}
+                      </p>
+                      <div className="flex items-center justify-between gap-2 pt-0.5">
+                        <button
+                          type="button"
+                          onClick={() => setShowPromptAnswer((v) => !v)}
+                          className="text-[11px] font-bold text-emerald-300 inline-flex items-center gap-1"
+                        >
+                          {showPromptAnswer ? <EyeOff className="w-3 h-3" /> : <Eye className="w-3 h-3" />}
+                          {showPromptAnswer ? 'Hide Answer Key' : 'Show Answer Key'}
+                        </button>
+                        <span className="text-[11px] text-slate-400 font-semibold">{currentPrompt.reference}</span>
+                      </div>
+                      {showPromptAnswer && (
+                        <div className="rounded-lg bg-emerald-500/10 border border-emerald-500/30 p-2.5 space-y-1">
+                          <div className="text-emerald-200 font-bold leading-relaxed">
+                            Answer: {currentPrompt.answer}
+                          </div>
+                          {currentPrompt.note && (
+                            <div className="text-[11px] text-slate-300/90">{currentPrompt.note}</div>
+                          )}
+                        </div>
+                      )}
                     </div>
-                  ) : null}
+                  ) : (
+                    <div className="text-xs text-slate-500 py-2">
+                      No verses loaded for {verseScope} division yet.
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -1495,7 +1619,7 @@ export default function MockQuizPage() {
         concordance={concordance}
         onSelectVerse={(v) => {
           setSelectedSetId('');
-          setSelectedVerseId(String(v.id));
+          generateRandomPrompt({ forcedVerse: v });
           setShowQuizmaster(true);
         }}
       />

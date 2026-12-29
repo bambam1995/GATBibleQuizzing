@@ -1434,3 +1434,148 @@ export function buildRefereeDeck({
   if (count === 'all') return combined;
   return combined.slice(0, Math.min(Number(count) || 10, combined.length));
 }
+
+export function buildTournamentQuestionCard({
+  verses = [],
+  concordance = null,
+  uniqueBeginnings = null,
+  divisionScope = 'All',
+  qNum = 1,
+  points = null,
+  preferredType = 'Auto',
+  excludeVerseIds = [],
+  forcedVerse = null
+}) {
+  if (!forcedVerse && (!Array.isArray(verses) || verses.length === 0)) return null;
+  const config = getDivisionConfig(divisionScope);
+  const qNumber = Math.max(1, Number(qNum) || 1);
+  const qPoints = [10, 20, 30].includes(Number(points))
+    ? Number(points)
+    : getQuestionPoints(qNumber, config.track);
+
+  const ubMap = buildUniqueMap(uniqueBeginnings);
+  const excludedSet = new Set((excludeVerseIds || []).map(Number));
+  const pool = forcedVerse
+    ? [forcedVerse]
+    : verses.filter((v) => !excludedSet.has(Number(v.id)));
+  const activePool = pool.length > 0 ? pool : verses;
+  const v = forcedVerse || activePool[Math.floor(Math.random() * activePool.length)];
+  const words = String(v.text || '').trim().split(/\s+/).filter(Boolean);
+  const clauses = splitVerseIntoClauses(v.text);
+  const ub = ubMap.get(Number(v.id));
+
+  const scopedIds = new Set(verses.map((x) => Number(x.id)));
+  const consecutivePairs = findConsecutiveVersePairs(verses);
+  const crossRefEntries = [
+    ...(concordance?.twoX || []),
+    ...(concordance?.threeX || [])
+  ].filter(
+    (e) =>
+      e?.refs?.length >= 2 &&
+      e.refs.some((r) => scopedIds.has(Number(r.verse_id)))
+  );
+
+  // Determine allowed official UPCI question types for this division
+  const allowed = ['Direct', 'Quotation', 'Quotation Completion'];
+  if (clauses.length >= 2) allowed.push('Two-Part');
+  if (config.maxMultiPart >= 3 && clauses.length >= 3) allowed.push('Three-Part');
+  if (config.allowStandaloneCrossRef && crossRefEntries.length > 0 && !forcedVerse) {
+    allowed.push('Cross Reference');
+  }
+  if (config.allowConsecutiveCrossRefQuote && consecutivePairs.length > 0 && !forcedVerse) {
+    allowed.push('Cross Reference Quotation');
+  }
+
+  let officialType = preferredType && preferredType !== 'Auto' ? preferredType : null;
+  if (officialType === 'Cross Reference' && !config.allowStandaloneCrossRef) {
+    officialType = null;
+  }
+  if (!officialType || (officialType === 'Cross Reference' && crossRefEntries.length === 0)) {
+    officialType = allowed[Math.floor(Math.random() * allowed.length)];
+  }
+  if (officialType === 'Cross Reference Quotation' && consecutivePairs.length === 0) {
+    officialType = 'Quotation';
+  }
+  if (officialType === 'Two-Part' && clauses.length < 2) officialType = 'Direct';
+  if (officialType === 'Three-Part' && clauses.length < 3) officialType = clauses.length >= 2 ? 'Two-Part' : 'Direct';
+
+  let bodyText = '';
+  let answer = '';
+  let reference = v.reference || `${v.book} ${v.chapter}:${v.verse}`;
+  let fullVerseText = v.text;
+  let verseIds = [v.id];
+  let note = '';
+
+  if (officialType === 'Cross Reference' && crossRefEntries.length > 0) {
+    const entry = crossRefEntries[Math.floor(Math.random() * crossRefEntries.length)];
+    const refs = entry.refs.map((r) => r.reference);
+    bodyText = `In our ${config.label} study, how many verses contain the word "${entry.display}" and what are they?`;
+    answer = `(${entry.refs.length}) ${refs.join('; ')}`;
+    reference = refs.join(', ');
+    fullVerseText = entry.refs.map((r) => `${r.reference}: ${r.text}`).join('  |  ');
+    verseIds = entry.refs.map((r) => r.verse_id);
+    note = `${entry.count}x word across ${entry.refs.length} verse(s).`;
+  } else if (officialType === 'Cross Reference Quotation' && consecutivePairs.length > 0) {
+    const pair = consecutivePairs[Math.floor(Math.random() * consecutivePairs.length)];
+    bodyText = `Quote ${formatPairSpokenRef(pair.v1, pair.v2)}.`;
+    answer = `${pair.v1.text.trim()} ${pair.v2.text.trim()}`;
+    reference = `${pair.v1.reference}–${pair.v2.verse}`;
+    fullVerseText = `${pair.v1.reference}: ${pair.v1.text}  ${pair.v2.reference}: ${pair.v2.text}`;
+    verseIds = [pair.v1.id, pair.v2.id];
+    note = '2-verse consecutive Cross-Ref Quotation (allowed in all 4 UPCI divisions).';
+  } else if (officialType === 'Quotation Completion' && words.length >= 5) {
+    const stemLen = Math.max(3, Math.min(6, Math.floor(words.length * 0.35)));
+    const stem = words.slice(0, stemLen).join(' ');
+    bodyText = `${stem}…`;
+    answer = words.slice(stemLen).join(' ');
+    note = 'Quizzer continues word-for-word from the next syllable/word or restarts the verse.';
+  } else if (officialType === 'Quotation') {
+    const oneXEntry = (concordance?.oneX || []).find((e) => Number(e?.refs?.[0]?.verse_id) === Number(v.id));
+    if (oneXEntry && Math.random() < 0.5) {
+      bodyText = `Quote the verse in ${v.book} that contains the word "${oneXEntry.display}".`;
+      note = `1x unique jump word: "${oneXEntry.display}"`;
+    } else {
+      bodyText = `Quote ${formatSpokenRef(v)}.`;
+    }
+    answer = v.text;
+    if (ub) note = note ? `${note} • Unique beginning: "${ub.uniqueBeginning}"` : `Unique beginning: "${ub.uniqueBeginning}"`;
+  } else if (officialType === 'Two-Part' || officialType === 'Three-Part') {
+    const partCount = officialType === 'Three-Part' ? 3 : 2;
+    const usedClauses = clauses.slice(0, partCount);
+    bodyText = `According to ${formatSpokenRef(v)}, give the first ${partCount === 3 ? 'three' : 'two'} phrases of this verse in order.`;
+    answer = usedClauses.map((c, idx) => `(${idx + 1}) ${c}`).join('  ');
+    note = `Numbered multi-part question — keep answers in order unless clearly labeled.`;
+  } else {
+    officialType = 'Direct';
+    if (String(v.text || '').includes('?')) {
+      const qMatches = String(v.text).match(/[^.!?;]*\?/g);
+      bodyText = `According to ${formatSpokenRef(v)}, what question is asked?`;
+      answer = (qMatches && qMatches[0] ? qMatches[0] : v.text).trim();
+      note = 'UPCI Rule: Answer MUST include the entire sentence through "?"';
+    } else {
+      const splitAt = Math.max(2, Math.min(6, Math.floor(words.length / 2)));
+      const stem = words.slice(0, splitAt).join(' ');
+      bodyText = `According to ${formatSpokenRef(v)}, what immediately follows "${stem}"?`;
+      answer = words.slice(splitAt).join(' ');
+      note = 'Direct questions are unlabeled after "Question." in official UPCI phrasing.';
+    }
+  }
+
+  const { introText } = formatQuizmasterIntro(qNumber, qPoints, officialType);
+
+  return {
+    id: `tqc-${qNumber}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    qNum: qNumber,
+    points: qPoints,
+    officialType,
+    introText,
+    bodyText,
+    answer,
+    reference,
+    fullVerseText,
+    verseIds,
+    verseId: v.id,
+    uniqueBeginning: ub?.uniqueBeginning || '',
+    note
+  };
+}
