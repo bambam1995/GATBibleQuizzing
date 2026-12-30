@@ -1,6 +1,7 @@
 import React, { useMemo, useRef, useState } from 'react';
 import { Shuffle, Flame, RotateCcw, ArrowRight, CheckCircle2, XCircle, Layers } from 'lucide-react';
 import { gameSound } from '../../utils/sound';
+import { formatVerseRef } from '../../utils/api';
 
 function cleanWord(tok) {
   return String(tok || '')
@@ -496,7 +497,7 @@ export default function CrossRefShowdownGame({
                 {round.refs.map((r) => (
                   <div key={r.verse_id} className="rounded-lg bg-slate-900/90 border border-slate-800 p-2.5 text-xs space-y-1">
                     <div className="font-bold text-indigo-300">
-                      {r.reference}
+                      {formatVerseRef(r)}
                       {r.occurrencesInVerse > 1 && (
                         <span className="ml-1.5 text-[10px] text-slate-400">({r.occurrencesInVerse}x in verse)</span>
                       )}

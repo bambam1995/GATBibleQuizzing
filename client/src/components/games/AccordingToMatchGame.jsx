@@ -1,6 +1,7 @@
 import React, { useMemo, useRef, useState } from 'react';
 import { Play, RotateCcw, ArrowRight, CheckCircle2, XCircle, Sparkles } from 'lucide-react';
 import { gameSound } from '../../utils/sound';
+import { formatVerseRef } from '../../utils/api';
 import { getDivisionConfig, buildAccordingToDeck } from '../../utils/upciQuestionEngine';
 
 export default function AccordingToMatchGame({
@@ -11,6 +12,12 @@ export default function AccordingToMatchGame({
   onFinishGame
 }) {
   const divConfig = useMemo(() => getDivisionConfig(divisionScope), [divisionScope]);
+  const verseNumById = useMemo(
+    () => new Map(verses.map((v) => [Number(v.id), v.verse_number || null])),
+    [verses]
+  );
+  const fmtCardRef = (card) =>
+    card ? formatVerseRef(card.reference, card.verseIds?.length === 1 ? verseNumById.get(Number(card.verseIds[0])) : null) : '';
 
   const [focusMode, setFocusMode] = useState('mixed'); // 'mixed' | 'direct' | 'multipart' | 'chartwork'
   const [roundLen, setRoundLen] = useState(10);
@@ -377,7 +384,7 @@ export default function AccordingToMatchGame({
 
             {current.fullVerseText && (
               <div className="rounded-xl bg-[#0b0f19] border border-slate-800 p-3.5 text-xs text-slate-300 leading-relaxed">
-                <span className="font-bold text-indigo-300">{current.reference}: </span>
+                <span className="font-bold text-indigo-300">{fmtCardRef(current)}: </span>
                 {current.fullVerseText}
               </div>
             )}

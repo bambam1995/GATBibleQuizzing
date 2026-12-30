@@ -77,7 +77,9 @@ function computeUniqueWordsMap(verses) {
 function buildWordConcordance(verses) {
   const stats = new Map();
 
-  for (const v of verses) {
+  for (let vi = 0; vi < verses.length; vi++) {
+    const v = verses[vi];
+    const verseNum = Number(v.verse_number) || (vi + 1);
     const ref = v.reference || `${v.book} ${v.chapter}:${v.verse}`;
     const words = tokenize(v.text);
     for (const raw of words) {
@@ -100,6 +102,7 @@ function buildWordConcordance(verses) {
       if (!hit) {
         hit = {
           verse_id: v.id,
+          verse_number: verseNum,
           reference: ref,
           book: v.book,
           chapter: v.chapter,
@@ -171,11 +174,14 @@ function extractQuickReference(verses) {
   const quotes = [];
   const exclamations = [];
 
-  for (const v of verses) {
+  for (let vi = 0; vi < verses.length; vi++) {
+    const v = verses[vi];
+    const verseNum = Number(v.verse_number) || (vi + 1);
     const ref = `${v.book} ${v.chapter}:${v.verse}`;
     const text = v.text || '';
     const baseMeta = {
       reference: ref,
+      verse_number: verseNum,
       book: v.book,
       chapter: v.chapter,
       verse: v.verse,
@@ -281,6 +287,7 @@ function buildUniqueBeginnings(verses) {
 
     return {
       verse_id: v.id,
+      verse_number: Number(v.verse_number) || (idx + 1),
       reference: v.reference || `${v.book} ${v.chapter}:${v.verse}`,
       book: v.book,
       chapter: v.chapter,

@@ -26,7 +26,7 @@ import {
   Smartphone
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
-import { apiFetch, formatRelativeTime, MASTERY_META } from '../utils/api';
+import { apiFetch, formatRelativeTime, MASTERY_META, formatVerseRef } from '../utils/api';
 import { getNeedToReviewVerses, getStudiedVerses, REVIEW_BADGE_CLASSES } from '../utils/review';
 import MaterialImporterModal from '../components/MaterialImporterModal';
 import DailyMemorizationCard from '../components/DailyMemorizationCard';
@@ -574,7 +574,7 @@ export default function DashboardPage() {
                     </span>
                   </div>
                   <div className="text-base sm:text-lg font-extrabold text-white">
-                    {sess.current_reference}{' '}
+                    {formatVerseRef(sess.current_reference, sess.current_verse_number)}{' '}
                     <span className="text-sm font-semibold text-slate-400">
                       (Verse {verseNum} of {sess.total_verses})
                     </span>
@@ -1296,7 +1296,7 @@ export default function DashboardPage() {
                           onClick={() => openStudyForVerse(v.verse_id)}
                           className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-900/90 hover:bg-slate-800 border border-slate-800 text-xs transition"
                         >
-                          <span className="font-extrabold text-white">{v.reference}</span>
+                          <span className="font-extrabold text-white">{formatVerseRef(v)}</span>
                           <span className={`px-1.5 py-0.5 rounded-md text-[10px] font-bold border ${badgeCls}`}>
                             {v.reviewStatus.reason}
                           </span>
@@ -1373,7 +1373,7 @@ export default function DashboardPage() {
                           >
                             <div className="min-w-0">
                               <div className="flex items-center gap-2">
-                                <span className="font-bold text-sm text-white">{v.reference}</span>
+                                <span className="font-bold text-sm text-white">{formatVerseRef(v)}</span>
                                 <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${meta.bg} ${meta.border} ${meta.color}`}>
                                   {meta.short}
                                 </span>

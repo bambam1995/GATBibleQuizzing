@@ -15,7 +15,7 @@ import {
   Gamepad2
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
-import { apiFetch, MASTERY_META } from '../utils/api';
+import { apiFetch, MASTERY_META, formatVerseRef } from '../utils/api';
 import { getNeedToReviewVerses } from '../utils/review';
 
 const ASSIGNABLE_GAMES = [
@@ -145,7 +145,7 @@ export default function DailyMemorizationCard({ quizzerId, canManage = false }) 
       if (chapterFilter !== 'all' && v.chapter !== Number(chapterFilter)) return false;
       if (search.trim()) {
         const q = search.toLowerCase();
-        return v.reference.toLowerCase().includes(q) || v.text.toLowerCase().includes(q);
+        return formatVerseRef(v).toLowerCase().includes(q) || v.text.toLowerCase().includes(q);
       }
       return true;
     });
@@ -222,7 +222,7 @@ export default function DailyMemorizationCard({ quizzerId, canManage = false }) 
           loadPlan();
           addToast({
             type: 'success',
-            title: `${item.reference} Marked Done!`,
+            title: `${formatVerseRef(item)} Marked Done!`,
             body: 'Your parent will set your mastery level.',
             duration: 3000
           });
@@ -262,7 +262,7 @@ export default function DailyMemorizationCard({ quizzerId, canManage = false }) 
       loadPlan();
       addToast({
         type: 'success',
-        title: `${item.reference} Saved — Level ${level} (${MASTERY_META[level]?.short || `L${level}`})`,
+        title: `${formatVerseRef(item)} Saved — Level ${level} (${MASTERY_META[level]?.short || `L${level}`})`,
         body: 'Marked done in today\'s memorization plan.',
         duration: 3000
       });
@@ -695,7 +695,7 @@ export default function DailyMemorizationCard({ quizzerId, canManage = false }) 
                       <div className="min-w-0">
                         <div className="flex flex-wrap items-center gap-2">
                           <span className={`font-extrabold text-sm ${isDone ? 'line-through text-slate-400' : 'text-white'}`}>
-                            {a.reference}
+                            {formatVerseRef(a)}
                           </span>
                           {isBeginnerQuizzer ? (
                             <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${meta.bg} ${meta.border} ${meta.color}`}>
@@ -893,7 +893,7 @@ export default function DailyMemorizationCard({ quizzerId, canManage = false }) 
                       />
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-2">
-                          <span className="text-xs font-extrabold text-white">{v.reference}</span>
+                          <span className="text-xs font-extrabold text-white">{formatVerseRef(v)}</span>
                           <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${meta.bg} ${meta.border} ${meta.color}`}>
                             {meta.short}
                           </span>

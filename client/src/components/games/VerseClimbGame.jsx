@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Lock, Star, Flag, Tent, ArrowLeft, ArrowRight, CheckCircle2 } from 'lucide-react';
 import { gameSound } from '../../utils/sound';
+import { formatVerseRef } from '../../utils/api';
 
 export default function VerseClimbGame({ verses, climbStops = [], soundEnabled, onSaveStop }) {
   const [activeStop, setActiveStop] = useState(null);
@@ -28,7 +29,7 @@ export default function VerseClimbGame({ verses, climbStops = [], soundEnabled, 
       list.push({
         key: `v-${v.id}`,
         type: 'verse',
-        label: v.reference,
+        label: formatVerseRef(v),
         verse: v
       });
       if ((i + 1) % bossInterval === 0 || i === verses.length - 1) {
@@ -38,7 +39,7 @@ export default function VerseClimbGame({ verses, climbStops = [], soundEnabled, 
           list.push({
             key: `boss-${block[0].id}-${block[block.length - 1].id}`,
             type: 'boss',
-            label: `Boss: ${block[0].reference} to ${block[block.length - 1].reference}`,
+            label: `Boss: ${formatVerseRef(block[0])} to ${formatVerseRef(block[block.length - 1])}`,
             block
           });
         }
@@ -119,10 +120,11 @@ export default function VerseClimbGame({ verses, climbStops = [], soundEnabled, 
       for (let i = 0; i < 5; i++) {
         const v = stop.block[i % stop.block.length];
         const others = verses.filter((x) => x.id !== v.id).sort(() => Math.random() - 0.5).slice(0, 3);
-        const options = [v.reference, ...others.map((o) => o.reference)].sort(() => Math.random() - 0.5);
+        const ansRef = formatVerseRef(v);
+        const options = [ansRef, ...others.map((o) => formatVerseRef(o))].sort(() => Math.random() - 0.5);
         qs.push({
           prompt: `Which verse says: "${v.text.slice(0, 95)}${v.text.length > 95 ? '...' : ''}"`,
-          answer: v.reference,
+          answer: ansRef,
           options
         });
       }

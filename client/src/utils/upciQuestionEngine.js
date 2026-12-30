@@ -1572,6 +1572,7 @@ export function buildTournamentQuestionCard({
     bodyText,
     answer,
     reference,
+    verseNumber: v.verse_number || null,
     fullVerseText,
     verseIds,
     verseId: v.id,

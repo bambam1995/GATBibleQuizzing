@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Search, X, BookOpen, CornerDownLeft } from 'lucide-react';
+import { formatVerseRef } from '../../utils/api';
 
 function highlightMatch(text, term) {
   const clean = String(term || '').trim();
@@ -38,7 +39,7 @@ export default function VerseLookupDrawer({
     if (!q) return verses.slice(0, 20);
     return verses
       .filter((v) => {
-        const ref = String(v.reference || `${v.book} ${v.chapter}:${v.verse}`).toLowerCase();
+        const ref = formatVerseRef(v).toLowerCase();
         return ref.includes(q) || String(v.text || '').toLowerCase().includes(q);
       })
       .slice(0, 40);
@@ -130,7 +131,7 @@ export default function VerseLookupDrawer({
                   className="rounded-xl bg-[#111827] border border-slate-800 p-3 space-y-2"
                 >
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-black text-indigo-300">{v.reference}</span>
+                    <span className="text-xs font-black text-indigo-300">{formatVerseRef(v)}</span>
                     {onSelectVerse && (
                       <button
                         type="button"

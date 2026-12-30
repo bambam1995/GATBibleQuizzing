@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Zap, RotateCcw, Timer, Flame, Lightbulb, ArrowRight, CheckCircle2, XCircle } from 'lucide-react';
 import { gameSound } from '../../utils/sound';
+import { formatVerseRef } from '../../utils/api';
 
 function cleanWord(tok) {
   return String(tok || '')
@@ -29,16 +30,17 @@ function buildJumpRound(poolEntries, scopedVerses, forceMode = null) {
 
   if (isJumpToRef || poolEntries.length < 4) {
     const decoyVerses = shuffle(scopedVerses.filter((v) => v.id !== hit.verse_id)).slice(0, 3);
-    const options = shuffle([hit.reference, ...decoyVerses.map((v) => v.reference)]);
+    const hitLabel = formatVerseRef(hit);
+    const options = shuffle([hitLabel, ...decoyVerses.map((v) => formatVerseRef(v))]);
     return {
       kind: 'word-to-ref',
       word: entry.word,
       display: entry.display,
       verseId: hit.verse_id,
-      reference: hit.reference,
+      reference: hitLabel,
       fullText: hit.text,
       clue: contextClue,
-      answer: hit.reference,
+      answer: hitLabel,
       options
     };
   }
@@ -56,7 +58,7 @@ function buildJumpRound(poolEntries, scopedVerses, forceMode = null) {
     word: entry.word,
     display: entry.display,
     verseId: hit.verse_id,
-    reference: hit.reference,
+    reference: formatVerseRef(hit),
     fullText: hit.text,
     promptText: maskedText,
     answer: entry.display,

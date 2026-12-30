@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Play, RotateCcw, Timer, Flame } from 'lucide-react';
 import { gameSound } from '../../utils/sound';
+import { formatVerseRef } from '../../utils/api';
 
 function buildRapidQuestion(verses) {
   const v = verses[Math.floor(Math.random() * verses.length)];
@@ -20,7 +21,7 @@ function buildRapidQuestion(verses) {
     return {
       verseId: v.id,
       badge: 'What Comes Next?',
-      prompt: `(${v.reference}) "...${stem} _____"`,
+      prompt: `(${formatVerseRef(v)}) "...${stem} _____"`,
       answer,
       options: [answer, ...decoys].sort(() => Math.random() - 0.5)
     };
@@ -34,8 +35,8 @@ function buildRapidQuestion(verses) {
       verseId: v.id,
       badge: 'Which Verse Is It?',
       prompt: `"${snippetWords}${words.length > 12 ? '...' : ''}"`,
-      answer: v.reference,
-      options: [v.reference, ...others.map((o) => o.reference)].sort(() => Math.random() - 0.5)
+      answer: formatVerseRef(v),
+      options: [formatVerseRef(v), ...others.map((o) => formatVerseRef(o))].sort(() => Math.random() - 0.5)
     };
   }
 
@@ -53,7 +54,7 @@ function buildRapidQuestion(verses) {
   return {
     verseId: v.id,
     badge: 'The Missing Word',
-    prompt: `(${v.reference}) ${masked}`,
+    prompt: `(${formatVerseRef(v)}) ${masked}`,
     answer: pick.w,
     options: [pick.w, ...decoys].sort(() => Math.random() - 0.5)
   };

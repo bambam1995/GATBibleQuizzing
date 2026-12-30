@@ -26,7 +26,7 @@ import {
   Hand
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
-import { apiFetch, downloadWithAuth } from '../utils/api';
+import { apiFetch, downloadWithAuth, formatVerseRef } from '../utils/api';
 import {
   isSeniorMatch,
   getOfficialQuestionPoints,
@@ -1296,7 +1296,7 @@ export default function MockQuizPage() {
                         {showPromptAnswer ? <EyeOff className="w-3 h-3" /> : <Eye className="w-3 h-3" />}
                         {showPromptAnswer ? 'Hide Answer Key' : 'Show Answer Key'}
                       </button>
-                      <span className="text-[11px] text-slate-400 font-semibold">{currentPrompt.reference}</span>
+                      <span className="text-[11px] text-slate-400 font-semibold">{formatVerseRef(currentPrompt.reference, currentPrompt.verseNumber)}</span>
                     </div>
                     {showPromptAnswer && (
                       <div className="rounded-lg bg-emerald-500/10 border border-emerald-500/30 p-2.5 space-y-1">

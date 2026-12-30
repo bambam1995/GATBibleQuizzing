@@ -1,7 +1,7 @@
 import React, { useEffect, useState, useCallback } from 'react';
 import { AlertTriangle, BookOpen, CheckCircle2, ChevronDown, Flame, Gamepad2, Mic, RotateCcw, X } from 'lucide-react';
 import { useApp } from '../context/AppContext';
-import { apiFetch, MASTERY_META } from '../utils/api';
+import { apiFetch, MASTERY_META, formatVerseRef } from '../utils/api';
 import { getNeedToReviewVerses, getStudiedVerses, REVIEW_BADGE_CLASSES } from '../utils/review';
 
 export default function ProgressPage() {
@@ -283,9 +283,12 @@ export default function ProgressPage() {
                           onClick={() => setActiveVerse(v)}
                           className={`rounded-xl border p-2.5 text-left transition flex flex-col justify-between ${meta.heat}`}
                         >
-                          <div className="flex items-center justify-between">
+                          <div className="flex items-center justify-between gap-1">
                             <span className="text-xs font-extrabold">
                               {v.chapter}:{v.verse}
+                              {v.verse_number ? (
+                                <span className="text-[10px] font-bold opacity-80 ml-1">#{v.verse_number}</span>
+                              ) : null}
                             </span>
                             <span className="text-[10px] font-bold opacity-85">L{v.mastery_level}</span>
                           </div>
@@ -375,7 +378,7 @@ export default function ProgressPage() {
                     >
                       <div>
                         <div className="flex flex-wrap items-center justify-between gap-1.5">
-                          <span className="font-bold text-sm text-white">{v.reference}</span>
+                          <span className="font-bold text-sm text-white">{formatVerseRef(v)}</span>
                           <div className="flex items-center gap-1.5">
                             <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${badgeCls}`}>
                               {v.reviewStatus.reason}
@@ -492,7 +495,7 @@ export default function ProgressPage() {
                           >
                             <div>
                               <div className="flex items-center justify-between">
-                                <span className="font-bold text-sm text-white">{v.reference}</span>
+                                <span className="font-bold text-sm text-white">{formatVerseRef(v)}</span>
                                 <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${meta.bg} ${meta.border} ${meta.color}`}>
                                   {meta.short}
                                 </span>
@@ -536,7 +539,7 @@ export default function ProgressPage() {
         <div className="fixed inset-0 bg-black/75 backdrop-blur-sm z-50 flex items-center justify-center p-4">
           <div className="bg-[#111827] border border-slate-700 rounded-2xl w-full max-w-lg p-5 space-y-4">
             <div className="flex items-center justify-between">
-              <h3 className="text-lg font-extrabold text-white">{activeVerse.reference}</h3>
+              <h3 className="text-lg font-extrabold text-white">{formatVerseRef(activeVerse)}</h3>
               <button onClick={() => setActiveVerse(null)} className="text-slate-400 hover:text-white">
                 <X className="w-5 h-5" />
               </button>

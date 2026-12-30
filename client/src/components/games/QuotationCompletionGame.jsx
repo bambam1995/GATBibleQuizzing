@@ -12,6 +12,7 @@ import {
   Lightbulb
 } from 'lucide-react';
 import { gameSound } from '../../utils/sound';
+import { formatVerseRef } from '../../utils/api';
 import {
   getDivisionConfig,
   findConsecutiveVersePairs,
@@ -50,6 +51,12 @@ export default function QuotationCompletionGame({
   onFinishGame
 }) {
   const divConfig = useMemo(() => getDivisionConfig(divisionScope), [divisionScope]);
+  const verseNumById = useMemo(
+    () => new Map(verses.map((v) => [Number(v.id), v.verse_number || null])),
+    [verses]
+  );
+  const fmtCardRef = (card) =>
+    card ? formatVerseRef(card.reference, card.verseIds?.length === 1 ? verseNumById.get(Number(card.verseIds[0])) : null) : '';
   const pairCount = useMemo(() => findConsecutiveVersePairs(verses).length, [verses]);
 
   const [formatMode, setFormatMode] = useState('mixed'); // 'mixed' | 'completion' | 'reference' | 'crossref-quote'
@@ -404,7 +411,7 @@ export default function QuotationCompletionGame({
         <p className="text-xs sm:text-sm text-indigo-300 italic font-semibold">{current.introText}</p>
         <div className="rounded-xl bg-[#0b0f19] border border-slate-800 p-4 space-y-2">
           <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
-            {current.format === 'completion' ? 'Finish the verse word-for-word:' : current.reference}
+            {current.format === 'completion' ? 'Finish the verse word-for-word:' : fmtCardRef(current)}
           </div>
           <p className="text-base sm:text-lg text-white font-bold leading-relaxed">{current.promptText}</p>
         </div>
@@ -565,7 +572,7 @@ export default function QuotationCompletionGame({
                 {roundResult === 'correct' ? `Spot On! +${current.points + streak * 5} pts` : 'Keep Practicing!'}
               </div>
               <div className="text-xs text-slate-200 leading-relaxed">
-                <strong className="text-indigo-200">{current.reference}: </strong>
+                <strong className="text-indigo-200">{fmtCardRef(current)}: </strong>
                 <UnderlinedVerseText text={current.fullText} uniqueWordCount={current.uniqueWordCount} />
               </div>
               {current.uniqueBeginning && (

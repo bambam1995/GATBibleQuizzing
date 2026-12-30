@@ -1450,12 +1450,14 @@ function createApiRouter(io, getNetworkInfo, port) {
       params.push(like, like, like);
     }
     sql += ' ORDER BY book ASC, chapter ASC, verse ASC';
+    const numMap = getVerseNumberMapForDivision(division || 'All');
     const rows = db.prepare(sql).all(...params)
       .filter((r) => !division || division === 'All' || verseMatchesDivision(r.division_tag, division))
       .map((r) => ({
         ...r,
         unique_words: JSON.parse(r.unique_words || '[]'),
-        reference: `${r.book} ${r.chapter}:${r.verse}`
+        reference: `${r.book} ${r.chapter}:${r.verse}`,
+        verse_number: numMap.get(Number(r.id)) || null
       }));
     res.json(rows);
   });
@@ -1485,6 +1487,12 @@ function createApiRouter(io, getNetworkInfo, port) {
       .filter(([, count]) => count >= 2)
       .map(([word, count]) => ({ word, count }));
 
+    const ctxNumMap = getVerseNumberMapForDivision(req.query.division || 'All');
+    const fallbackCtxNumMap = req.query.division && req.query.division !== 'All'
+      ? getVerseNumberMapForDivision('All')
+      : ctxNumMap;
+    const getCtxNum = (id) => ctxNumMap.get(Number(id)) || fallbackCtxNumMap.get(Number(id)) || null;
+
     const similarVerses = [];
     for (const other of allVerses) {
       if (other.id === target.id) continue;
@@ -1498,6 +1506,7 @@ function createApiRouter(io, getNetworkInfo, port) {
       if (sharedWords.length >= 2 || sharedPhrases.length >= 1) {
         similarVerses.push({
           verse_id: other.id,
+          verse_number: getCtxNum(other.id),
           reference: `${other.book} ${other.chapter}:${other.verse}`,
           text: other.text,
           sharedWords,
@@ -1522,7 +1531,11 @@ function createApiRouter(io, getNetworkInfo, port) {
     };
 
     res.json({
-      verse: { ...target, reference: `${target.book} ${target.chapter}:${target.verse}` },
+      verse: {
+        ...target,
+        verse_number: getCtxNum(target.id),
+        reference: `${target.book} ${target.chapter}:${target.verse}`
+      },
       notes: saved || autoNotes,
       isSaved: Boolean(saved),
       repeatedInVerse,
@@ -1730,9 +1743,23 @@ function createApiRouter(io, getNetworkInfo, port) {
   }
 
   const uniqueBeginningsCache = new Map();
+  const verseNumberCache = new Map();
 
   function clearUniqueBeginningsCache() {
     uniqueBeginningsCache.clear();
+    verseNumberCache.clear();
+  }
+
+  function getVerseNumberMapForDivision(division) {
+    const key = String(division || 'All').trim() || 'All';
+    if (verseNumberCache.has(key)) {
+      return verseNumberCache.get(key);
+    }
+    const list = getVersesForDivision(key);
+    const map = new Map();
+    list.forEach((v, idx) => map.set(Number(v.id), idx + 1));
+    verseNumberCache.set(key, map);
+    return map;
   }
 
   function getUniqueBeginningsMapForDivision(division) {
@@ -1818,6 +1845,11 @@ function createApiRouter(io, getNetworkInfo, port) {
     if (effectiveDiv && effectiveDiv.toLowerCase() !== 'all') {
       rows = rows.filter((r) => verseMatchesDivision(r.division_tag, effectiveDiv));
     }
+    const numMap = getVerseNumberMapForDivision(effectiveDiv || 'All');
+    rows = rows.map((r, idx) => ({
+      ...r,
+      verse_number: numMap.get(Number(r.verse_id)) || (idx + 1)
+    }));
     res.json(rows);
   });
 
@@ -3424,6 +3456,9 @@ function createApiRouter(io, getNetworkInfo, port) {
     `).all(row.quizzer_id);
     const progMap = new Map(progRows.map((p) => [p.verse_id, p]));
 
+    const numMap = getVerseNumberMapForDivision(quizzerDivision || 'All');
+    let fallbackNumMap = null;
+
     let verses = [];
     if (queue.length > 0) {
       const placeholders = queue.map(() => '?').join(',');
@@ -3435,6 +3470,11 @@ function createApiRouter(io, getNetworkInfo, port) {
           if (!fallbackUbMap) fallbackUbMap = getUniqueBeginningsMapForDivision('All');
           ub = fallbackUbMap.get(v.id);
         }
+        let verseNumber = numMap.get(Number(v.id)) || null;
+        if (!verseNumber) {
+          if (!fallbackNumMap) fallbackNumMap = getVerseNumberMapForDivision('All');
+          verseNumber = fallbackNumMap.get(Number(v.id)) || null;
+        }
         const refStr = `${v.book} ${v.chapter}:${v.verse}`;
         const poiNotes = poiByRef.get(refStr.toLowerCase()) || [];
         return [v.id, {
@@ -3444,6 +3484,7 @@ function createApiRouter(io, getNetworkInfo, port) {
           unique_beginning: ub ? ub.uniqueBeginning : '',
           poi_notes: poiNotes,
           reference: refStr,
+          verse_number: verseNumber,
           mastery_level: prog ? prog.mastery_level : 1,
           correct_streak: prog ? prog.correct_streak : 0,
           total_correct: prog ? prog.total_correct : 0,
@@ -3470,7 +3511,9 @@ function createApiRouter(io, getNetworkInfo, port) {
       quizzer_division: quizzerDivision,
       verses,
       current_reference: currentVerse ? currentVerse.reference : 'Completed',
+      current_verse_number: currentVerse ? currentVerse.verse_number : null,
       next_reference: nextVerse ? nextVerse.reference : null,
+      next_verse_number: nextVerse ? nextVerse.verse_number : null,
       total_verses: verses.length
     };
   }
@@ -4634,10 +4677,12 @@ function createApiRouter(io, getNetworkInfo, port) {
       divisionVerses = allWithProg;
     }
 
-    divisionVerses = divisionVerses.map((v) => ({
+    divisionVerses = divisionVerses.map((v, idx) => ({
       ...v,
-      reference: `${v.book} ${v.chapter}:${v.verse}`
+      reference: `${v.book} ${v.chapter}:${v.verse}`,
+      verse_number: idx + 1
     }));
+    const divVerseNumMap = new Map(divisionVerses.map((v) => [Number(v.verse_id), v.verse_number]));
 
     const allTeamTournaments = db
       .prepare('SELECT * FROM tournaments WHERE team_id = ? ORDER BY date ASC')
@@ -4686,7 +4731,8 @@ function createApiRouter(io, getNetworkInfo, port) {
       ORDER BY CASE a.status WHEN 'pending' THEN 0 ELSE 1 END, v.book ASC, v.chapter ASC, v.verse ASC
     `).all(quizzerRow.id, dateStr).map((a) => ({
       ...a,
-      reference: `${a.book} ${a.chapter}:${a.verse}`
+      reference: `${a.book} ${a.chapter}:${a.verse}`,
+      verse_number: divVerseNumMap.get(Number(a.verse_id)) || null
     }));
 
     const tasks = db.prepare(`
@@ -5372,7 +5418,8 @@ function createApiRouter(io, getNetworkInfo, port) {
       LIMIT 250
     `).all(...qIds).map((r) => ({
       ...r,
-      reference: `${r.book} ${r.chapter}:${r.verse}`
+      reference: `${r.book} ${r.chapter}:${r.verse}`,
+      verse_number: getVerseNumberMapForDivision(r.quizzer_division || 'All').get(Number(r.verse_id)) || null
     }));
 
     const reviewedTodayCount = db.prepare(`

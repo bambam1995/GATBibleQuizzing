@@ -11,7 +11,7 @@ import {
   Clock
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
-import { apiFetch, formatRelativeTime, MASTERY_META } from '../utils/api';
+import { apiFetch, formatRelativeTime, MASTERY_META, formatVerseRef } from '../utils/api';
 
 const RANGE_OPTIONS = [
   { id: '1', label: 'Today' },
@@ -140,7 +140,7 @@ export default function HistoryPage() {
       if (chapterFilter !== 'all' && v.chapter !== Number(chapterFilter)) return false;
       if (q) {
         return (
-          String(v.reference || '').toLowerCase().includes(q) ||
+          formatVerseRef(v).toLowerCase().includes(q) ||
           String(v.text || '').toLowerCase().includes(q) ||
           String(v.quizzer_name || '').toLowerCase().includes(q)
         );
@@ -417,7 +417,7 @@ export default function HistoryPage() {
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex flex-wrap items-center gap-2">
-                        <span className="text-xs sm:text-sm font-extrabold text-white">{v.reference}</span>
+                        <span className="text-xs sm:text-sm font-extrabold text-white">{formatVerseRef(v)}</span>
                         <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${lvlMeta.bg} ${lvlMeta.border} ${lvlMeta.color}`}>
                           {lvlMeta.short}
                         </span>

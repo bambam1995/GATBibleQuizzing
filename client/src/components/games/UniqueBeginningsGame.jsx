@@ -13,7 +13,7 @@ import {
   Trophy
 } from 'lucide-react';
 import { gameSound } from '../../utils/sound';
-import { MASTERY_META } from '../../utils/api';
+import { MASTERY_META, formatVerseRef } from '../../utils/api';
 
 function shuffle(arr) {
   const copy = [...arr];
@@ -59,6 +59,7 @@ function buildQuestion(targetItem, activePoolItems, allItems) {
       distractors.push({
         label: text,
         ref: candidate.reference,
+        verseNumber: candidate.verse_number || null,
         isCorrect: false
       });
     }
@@ -69,12 +70,13 @@ function buildQuestion(targetItem, activePoolItems, allItems) {
   if (distractors.length < 3) tryAddFrom(fallbackAll);
 
   const options = shuffle([
-    { label: targetBeg, ref: targetItem.reference, isCorrect: true },
+    { label: targetBeg, ref: targetItem.reference, verseNumber: targetItem.verse_number || null, isCorrect: true },
     ...distractors
   ]);
 
   return {
     verseId: targetItem.verse_id,
+    verseNumber: targetItem.verse_number || null,
     reference: targetItem.reference,
     chapter: targetItem.chapter,
     masteryLevel: targetItem.masteryLevel || 1,
@@ -293,6 +295,7 @@ export default function UniqueBeginningsGame({
               ...prev,
               {
                 verse_id: currentQ.verseId,
+                verseNumber: currentQ.verseNumber || null,
                 reference: currentQ.reference,
                 uniqueBeginning: currentQ.uniqueBeginning,
                 chapter: currentQ.chapter,
@@ -588,7 +591,7 @@ export default function UniqueBeginningsGame({
             </div>
             {missedItems.map((m) => (
               <div key={m.verse_id} className="text-xs border-t border-slate-800/80 pt-2 first:border-t-0 first:pt-0">
-                <span className="font-extrabold text-indigo-300">{m.reference}</span>
+                <span className="font-extrabold text-indigo-300">{formatVerseRef(m.reference, m.verseNumber)}</span>
                 <span className="text-slate-500 mx-1.5">→</span>
                 <u className="decoration-amber-400 underline-offset-4 text-amber-200 font-bold">
                   {m.uniqueBeginning}
@@ -682,7 +685,7 @@ export default function UniqueBeginningsGame({
           Which unique beginning starts
         </div>
         <div className="text-3xl sm:text-4xl font-black text-white tracking-tight">
-          {currentQ?.reference}
+          {formatVerseRef(currentQ?.reference, currentQ?.verseNumber)}
         </div>
       </div>
 
@@ -717,7 +720,7 @@ export default function UniqueBeginningsGame({
               <div className="min-w-0 flex-1">
                 <div className="text-sm sm:text-base font-bold leading-snug">&ldquo;{opt.label}&rdquo;</div>
                 {feedback && !opt.isCorrect && (
-                  <div className="text-[11px] opacity-75 mt-1">Actually {opt.ref}</div>
+                  <div className="text-[11px] opacity-75 mt-1">Actually {formatVerseRef(opt.ref, opt.verseNumber)}</div>
                 )}
               </div>
               {feedback && opt.isCorrect && <CheckCircle2 className="w-5 h-5 text-emerald-400 shrink-0 mt-0.5" />}
@@ -742,7 +745,7 @@ export default function UniqueBeginningsGame({
             </span>
           </div>
           <p className="text-xs sm:text-sm text-slate-200 leading-relaxed">
-            <span className="font-extrabold text-indigo-300 mr-1.5">{currentQ.reference}:</span>
+            <span className="font-extrabold text-indigo-300 mr-1.5">{formatVerseRef(currentQ.reference, currentQ.verseNumber)}:</span>
             <u className="decoration-amber-400 decoration-2 underline-offset-4 text-amber-200 font-bold">
               {currentQ.uniqueBeginning}
             </u>

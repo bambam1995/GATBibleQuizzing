@@ -122,6 +122,19 @@ export const MEMORIZATION_METHODS = [
   { id: 'flashcards', label: 'Flashcards', shortLabel: 'Flashcards', desc: 'Tap-to-flip reference & verse cards' }
 ];
 
+export function formatVerseRef(verseOrRef, explicitNum = null) {
+  if (!verseOrRef) return '';
+  if (typeof verseOrRef === 'object') {
+    const ref =
+      verseOrRef.reference ||
+      (verseOrRef.book ? `${verseOrRef.book} ${verseOrRef.chapter}:${verseOrRef.verse}` : '');
+    const num = Number(explicitNum ?? verseOrRef.verse_number ?? 0);
+    return num > 0 ? `${ref} (#${num})` : ref;
+  }
+  const num = Number(explicitNum || 0);
+  return num > 0 ? `${verseOrRef} (#${num})` : String(verseOrRef);
+}
+
 export function urlBase64ToUint8Array(base64String) {
   const padding = '='.repeat((4 - (base64String.length % 4)) % 4);
   const base64 = (base64String + padding).replace(/-/g, '+').replace(/_/g, '/');

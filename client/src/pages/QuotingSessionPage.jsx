@@ -26,7 +26,7 @@ import {
   Gamepad2
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
-import { apiFetch, formatRelativeTime } from '../utils/api';
+import { apiFetch, formatRelativeTime, formatVerseRef } from '../utils/api';
 import { getReviewStatus, isVerseStudied } from '../utils/review';
 
 const LEVEL_CARDS = [
@@ -535,8 +535,8 @@ export default function QuotingSessionPage() {
     try {
       const baseIds = filteredQueueVerses.map((v) => v.verse_id);
       const finalIds = orderMode === 'shuffled' ? shuffleIds(baseIds) : baseIds;
-      const firstRef = filteredQueueVerses[0].reference;
-      const lastRef = filteredQueueVerses[filteredQueueVerses.length - 1].reference;
+      const firstRef = formatVerseRef(filteredQueueVerses[0]);
+      const lastRef = formatVerseRef(filteredQueueVerses[filteredQueueVerses.length - 1]);
       const rangeText = firstRef === lastRef ? firstRef : `${firstRef} to ${lastRef}`;
       const tourneyObj = tournaments.find((t) => String(t.id) === String(selectedTournamentId));
       const scopeLabel = tourneyObj
@@ -678,7 +678,9 @@ export default function QuotingSessionPage() {
   const currentVerse = session?.verses?.[session.current_index] || null;
   const words = currentVerse ? String(currentVerse.text || '').trim().split(/\s+/).filter(Boolean) : [];
   const uniqueBeginningCount = Math.min(words.length, Number(currentVerse?.unique_beginning_count) || 0);
-  const nextRef = session?.verses?.[session.current_index + 1]?.reference || null;
+  const nextRef = session?.verses?.[session.current_index + 1]
+    ? formatVerseRef(session.verses[session.current_index + 1])
+    : null;
   const isLastVerse = session ? session.current_index >= session.total_verses - 1 : false;
 
   const handleTapWord = (idx) => {
@@ -1015,7 +1017,7 @@ export default function QuotingSessionPage() {
                         )}
                       </div>
                       <div className="text-xs text-slate-300 mt-1 truncate">
-                        {s.material_scope} • <strong className="text-amber-300">{s.current_reference}</strong> (Verse {Math.min(s.current_index + 1, s.total_verses)} of {s.total_verses})
+                        {s.material_scope} • <strong className="text-amber-300">{formatVerseRef(s.current_reference, s.current_verse_number)}</strong> (Verse {Math.min(s.current_index + 1, s.total_verses)} of {s.total_verses})
                       </div>
                       <div className="text-[11px] text-slate-500 mt-0.5 flex items-center gap-1">
                         <Clock className="w-3 h-3" /> {s.status === 'paused' ? 'Paused' : 'Updated'} by {s.updated_by_name} {formatRelativeTime(s.updated_at)}
@@ -1266,7 +1268,7 @@ export default function QuotingSessionPage() {
                     >
                       {progressVerses.map((v) => (
                         <option key={v.verse_id} value={v.verse_id} className="bg-slate-900">
-                          {v.reference}
+                          {formatVerseRef(v)}
                         </option>
                       ))}
                     </select>
@@ -1284,7 +1286,7 @@ export default function QuotingSessionPage() {
                     >
                       {progressVerses.map((v) => (
                         <option key={v.verse_id} value={v.verse_id} className="bg-slate-900">
-                          {v.reference}
+                          {formatVerseRef(v)}
                         </option>
                       ))}
                     </select>
@@ -1294,7 +1296,7 @@ export default function QuotingSessionPage() {
 
               {fromRefObj && toRefObj && (
                 <div className="text-xs text-slate-400 pt-0.5">
-                  {fromRefObj.reference} to {toRefObj.reference} • {rangeVerses.length} verses
+                  {formatVerseRef(fromRefObj)} to {formatVerseRef(toRefObj)} • {rangeVerses.length} verses
                 </div>
               )}
             </div>
@@ -1685,7 +1687,7 @@ export default function QuotingSessionPage() {
                   <div className="flex flex-wrap items-start justify-between gap-2">
                     <div>
                       <h3 className="text-3xl sm:text-4xl font-black text-amber-400 tracking-tight">
-                        {currentVerse.reference}
+                        {formatVerseRef(currentVerse)}
                       </h3>
                       {nextRef && (
                         <div className="text-xs font-semibold text-slate-400 mt-1">
@@ -1781,7 +1783,7 @@ export default function QuotingSessionPage() {
                       {Array.isArray(currentVerse?.poi_notes) && currentVerse.poi_notes.length > 0 && (
                         <div className="rounded-xl bg-amber-950/25 border border-amber-500/35 p-3 space-y-1.5">
                           <div className="text-[11px] font-extrabold uppercase tracking-wider text-amber-300">
-                            UPCI Points of Interpretation ({currentVerse.reference})
+                            UPCI Points of Interpretation ({formatVerseRef(currentVerse)})
                           </div>
                           {currentVerse.poi_notes.map((p) => (
                             <div key={p.id} className="text-xs text-amber-100/95 leading-relaxed">

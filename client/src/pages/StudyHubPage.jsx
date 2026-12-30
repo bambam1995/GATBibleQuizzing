@@ -34,7 +34,7 @@ import {
   Star
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
-import { apiFetch, getAuthToken, MASTERY_META, MEMORIZATION_METHODS } from '../utils/api';
+import { apiFetch, getAuthToken, MASTERY_META, MEMORIZATION_METHODS, formatVerseRef } from '../utils/api';
 
 const STUDY_LEVEL_OPTIONS = [
   {
@@ -562,7 +562,7 @@ export default function StudyHubPage() {
       if (chapterFilter !== 'all' && v.chapter !== Number(chapterFilter)) return false;
       if (search.trim()) {
         const q = search.toLowerCase();
-        return v.text.toLowerCase().includes(q) || v.reference.toLowerCase().includes(q);
+        return v.text.toLowerCase().includes(q) || formatVerseRef(v).toLowerCase().includes(q);
       }
       return true;
     });
@@ -593,7 +593,7 @@ export default function StudyHubPage() {
   // Load Context-First Pass data when verse is selected in Memorize or Context method
   useEffect(() => {
     if (!currentVerse || memMethod !== 'context-first') return;
-    apiFetch(`/api/verses/${currentVerse.id}/context`)
+    apiFetch(`/api/verses/${currentVerse.id}/context?division=${encodeURIComponent(divisionScope || 'All')}`)
       .then((data) => {
         setContextData(data);
         setContextForm({
@@ -861,7 +861,7 @@ export default function StudyHubPage() {
       });
       addToast({
         type: grade === 'missed' ? 'warning' : 'success',
-        title: `${currentVerse.reference} Recorded`,
+        title: `${formatVerseRef(currentVerse)} Recorded`,
         body: `Review logged — stays at ${MASTERY_META[res.newLevel]?.short || `L${res.newLevel}`}`,
         duration: 3000
       });
@@ -890,7 +890,7 @@ export default function StudyHubPage() {
       });
       addToast({
         type: 'success',
-        title: `${currentVerse.reference} Saved`,
+        title: `${formatVerseRef(currentVerse)} Saved`,
         body: `Mastery set to ${MASTERY_META[res.newLevel]?.label || `Level ${res.newLevel}`}`,
         duration: 3000
       });
@@ -943,7 +943,7 @@ export default function StudyHubPage() {
         method: 'PUT',
         body: JSON.stringify(contextForm)
       });
-      addToast({ type: 'success', title: 'Context Hooks Saved', body: `${currentVerse.reference} 5W notes saved.` });
+      addToast({ type: 'success', title: 'Context Hooks Saved', body: `${formatVerseRef(currentVerse)} 5W notes saved.` });
     } catch (err) {
       addToast({ type: 'error', title: 'Save Failed', body: err.message });
     } finally {
@@ -1345,7 +1345,7 @@ export default function StudyHubPage() {
                     <div className="flex flex-wrap items-center gap-2">
                       {showVerseNums && (
                         <span className="px-2.5 py-0.5 rounded-lg bg-indigo-500/20 border border-indigo-500/30 text-indigo-300 text-xs font-extrabold">
-                          {v.reference}
+                          {formatVerseRef(v)}
                         </span>
                       )}
                       {progressMap.size > 0 && (() => {
@@ -1504,7 +1504,7 @@ export default function StudyHubPage() {
               >
                 {studyVerses.map((v, i) => (
                   <option key={v.id} value={i}>
-                    {v.reference}
+                    {formatVerseRef(v)}
                   </option>
                 ))}
               </select>
@@ -1598,7 +1598,7 @@ export default function StudyHubPage() {
               >
                 {studyVerses.map((v, i) => (
                   <option key={v.id} value={i}>
-                    {v.reference}
+                    {formatVerseRef(v)}
                   </option>
                 ))}
               </select>
@@ -1616,7 +1616,7 @@ export default function StudyHubPage() {
           <div className="rounded-2xl bg-[#111827] border border-slate-800 p-4 sm:p-6 space-y-5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="px-3 py-1 rounded-full bg-indigo-500/20 border border-indigo-500/40 text-indigo-300 text-sm font-extrabold">
-                {currentVerse.reference}
+                {formatVerseRef(currentVerse)}
               </span>
               <button
                 onClick={() => (speakingId === currentVerse.id ? stopSpeech() : speakVerse(currentVerse))}
@@ -1750,7 +1750,7 @@ export default function StudyHubPage() {
                       </div>
 
                       <div className="text-lg sm:text-xl font-semibold leading-relaxed">
-                        <span className="text-indigo-400 font-extrabold mr-2">{currentVerse.reference} —</span>
+                        <span className="text-indigo-400 font-extrabold mr-2">{formatVerseRef(currentVerse)} —</span>
                         <span className={isBlindMode ? 'blur-md select-none text-slate-400 transition' : 'text-white transition'}>
                           {stackedText}
                         </span>
@@ -1783,8 +1783,8 @@ export default function StudyHubPage() {
                         </div>
                         <p className="text-[11px] text-slate-400">
                           {isBeginnerQuizzer
-                            ? `Great work practicing ${currentVerse.reference}! Parents set mastery levels for Beginner quizzers.`
-                            : `Pick where ${currentVerse.reference} truly is today (learning it for the first time is usually L1 or L2).`}
+                            ? `Great work practicing ${formatVerseRef(currentVerse)}! Parents set mastery levels for Beginner quizzers.`
+                            : `Pick where ${formatVerseRef(currentVerse)} truly is today (learning it for the first time is usually L1 or L2).`}
                         </p>
                       </div>
                       <button
@@ -1882,7 +1882,7 @@ export default function StudyHubPage() {
                 {wholeStep === 'read' && (
                   <div className="space-y-4">
                     <div className="rounded-2xl bg-[#0b0f19] border border-slate-800 p-5 text-lg text-slate-100 leading-relaxed">
-                      <span className="text-indigo-400 font-extrabold mr-2">{currentVerse.reference}:</span>
+                      <span className="text-indigo-400 font-extrabold mr-2">{formatVerseRef(currentVerse)}:</span>
                       {currentVerse.text}
                     </div>
                     <div className="flex flex-col sm:flex-row gap-3">
@@ -1915,7 +1915,7 @@ export default function StudyHubPage() {
                       rows={4}
                       value={wholeTyped}
                       onChange={(e) => setWholeTyped(e.target.value)}
-                      placeholder={`Type ${currentVerse.reference} word-for-word...`}
+                      placeholder={`Type ${formatVerseRef(currentVerse)} word-for-word...`}
                       className="w-full bg-[#0b0f19] border border-slate-700 focus:border-indigo-500 rounded-xl p-4 text-base text-white focus:outline-none"
                     />
                     <div className="flex gap-2">
@@ -2465,7 +2465,7 @@ export default function StudyHubPage() {
                       contextData.similarVerses.map((sv) => (
                         <div key={sv.verse_id} className="rounded-xl bg-slate-900/80 border border-slate-800 p-3 space-y-1.5">
                           <div className="flex items-center justify-between">
-                            <span className="text-xs font-extrabold text-indigo-300">{sv.reference}</span>
+                            <span className="text-xs font-extrabold text-indigo-300">{formatVerseRef(sv)}</span>
                             <div className="flex flex-wrap gap-1">
                               {sv.sharedWords.slice(0, 4).map((w) => (
                                 <span key={w} className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 text-[10px] font-bold">
@@ -2495,7 +2495,7 @@ export default function StudyHubPage() {
                       <div className="text-xs uppercase tracking-widest text-indigo-400 font-bold mb-2">
                         Quote From Reference
                       </div>
-                      <div className="text-3xl font-black text-white">{currentVerse.reference}</div>
+                      <div className="text-3xl font-black text-white">{formatVerseRef(currentVerse)}</div>
                       <div className="mt-4 inline-flex items-center gap-1.5 text-xs text-slate-400">
                         <RotateCw className="w-3.5 h-3.5" /> Tap card to flip & verify
                       </div>
@@ -2503,7 +2503,7 @@ export default function StudyHubPage() {
                   ) : (
                     <>
                       <div className="text-xs uppercase tracking-widest text-emerald-400 font-bold mb-3">
-                        {currentVerse.reference}
+                        {formatVerseRef(currentVerse)}
                       </div>
                       <p className="text-lg sm:text-xl text-slate-100 leading-relaxed max-w-2xl">
                         {currentVerse.text}
@@ -2569,9 +2569,9 @@ export default function StudyHubPage() {
                   <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                     <span className="font-bold text-slate-300">
                       {isBeginnerQuizzer ? (
-                        <>Practice Check for <strong className="text-white">{currentVerse.reference}</strong></>
+                        <>Practice Check for <strong className="text-white">{formatVerseRef(currentVerse)}</strong></>
                       ) : (
-                        <>Record Mastery Level for <strong className="text-white">{currentVerse.reference}</strong></>
+                        <>Record Mastery Level for <strong className="text-white">{formatVerseRef(currentVerse)}</strong></>
                       )}
                     </span>
                     <span className="text-[11px] text-slate-400">
@@ -2938,7 +2938,7 @@ export default function StudyHubPage() {
                                   <div className="flex items-center justify-between gap-2">
                                     <div className="flex items-center gap-1.5">
                                       <span className="px-2 py-0.5 rounded bg-indigo-500/20 text-indigo-300 text-xs font-extrabold">
-                                        {item.reference}
+                                        {formatVerseRef(item)}
                                       </span>
                                       <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 text-[10px] font-bold">
                                         {item.wordCount}w
@@ -2985,7 +2985,7 @@ export default function StudyHubPage() {
                               onClick={() => jumpToMemorizeVerseId(item.verse_id)}
                               className="px-2 py-0.5 rounded-md bg-indigo-500/20 hover:bg-indigo-500/30 text-indigo-300 text-xs font-bold"
                             >
-                              {item.reference}
+                              {formatVerseRef(item)}
                             </button>
                           </div>
                           <button
@@ -3072,7 +3072,7 @@ export default function StudyHubPage() {
                                         onClick={() => jumpToMemorizeVerseId(refHit.verse_id)}
                                         className="text-[11px] font-bold text-indigo-300 hover:underline"
                                       >
-                                        {refHit.reference} →
+                                        {formatVerseRef(refHit)} →
                                       </button>
                                     </div>
                                   </div>
@@ -3122,7 +3122,7 @@ export default function StudyHubPage() {
                                 >
                                   <div className="flex items-center justify-between gap-2">
                                     <span className="font-bold text-indigo-300">
-                                      {r.reference}
+                                      {formatVerseRef(r)}
                                       {r.occurrencesInVerse > 1 && (
                                         <span className="ml-1.5 text-[10px] text-slate-400">
                                           ({r.occurrencesInVerse}x in verse)
@@ -3362,7 +3362,7 @@ export default function StudyHubPage() {
                                       onClick={() => jumpToMemorizeVerseId(entry.verse_id)}
                                       className="px-2 py-0.5 rounded-md bg-indigo-500/20 hover:bg-indigo-500/30 text-indigo-300 text-xs font-bold shrink-0"
                                     >
-                                      {entry.reference}
+                                      {formatVerseRef(entry)}
                                     </button>
                                   </div>
                                   <p className="text-xs text-slate-400 leading-relaxed">{entry.snippet}</p>
@@ -3389,7 +3389,7 @@ export default function StudyHubPage() {
                           onClick={() => jumpToMemorizeVerseId(entry.verse_id)}
                           className="px-2 py-0.5 rounded-md bg-indigo-500/20 hover:bg-indigo-500/30 text-indigo-300 text-xs font-bold shrink-0"
                         >
-                          {entry.reference}
+                          {formatVerseRef(entry)}
                         </button>
                       </div>
                       <p className="text-xs text-slate-400 leading-relaxed">{entry.snippet}</p>
@@ -3457,7 +3457,7 @@ export default function StudyHubPage() {
                   >
                     <div className="flex items-center justify-between gap-2">
                       <span className="px-2.5 py-0.5 rounded-lg bg-indigo-500/20 border border-indigo-500/30 text-indigo-300 text-xs font-extrabold">
-                        {r.reference}
+                        {formatVerseRef(r)}
                         {r.occurrencesInVerse > 1 && ` (${r.occurrencesInVerse}x in verse)`}
                       </span>
                       <button

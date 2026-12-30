@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Play, Heart, RotateCcw, Pause, ArrowUp, ArrowDown, ArrowLeft, ArrowRight } from 'lucide-react';
 import { gameSound } from '../../utils/sound';
+import { formatVerseRef } from '../../utils/api';
 
 const COLS = 12;
 const ROWS = 10;
@@ -193,7 +194,7 @@ export default function VerseSnakeGame({ verses, soundEnabled, onFinishGame }) {
             setVerseIdx(nextV);
             setWordIdx(0);
             setScore(nextScore + 50);
-            setFeedback(`✓ Completed ${curV.reference}!`);
+            setFeedback(`✓ Completed ${formatVerseRef(curV)}!`);
             setFoods(spawnFoods(nextSnake, nextV, 0));
           } else {
             gameSound.correct(soundEnabled);
@@ -261,7 +262,7 @@ export default function VerseSnakeGame({ verses, soundEnabled, onFinishGame }) {
             ))}
           </div>
           <span className="px-2.5 py-0.5 rounded-lg bg-indigo-500/20 border border-indigo-500/40 text-indigo-300 text-xs font-extrabold">
-            {currentVerse?.reference}
+            {formatVerseRef(currentVerse)}
           </span>
         </div>
 

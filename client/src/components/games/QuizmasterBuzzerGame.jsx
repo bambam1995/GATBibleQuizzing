@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { apiFetch } from '../../utils/api';
 import { gameSound } from '../../utils/sound';
+import { formatVerseRef } from '../../utils/api';
 import {
   getDivisionConfig,
   buildBuzzerQuestionDeck
@@ -52,6 +53,12 @@ export default function QuizmasterBuzzerGame({
   onFinishGame
 }) {
   const divConfig = useMemo(() => getDivisionConfig(divisionScope), [divisionScope]);
+  const verseNumById = useMemo(
+    () => new Map(verses.map((v) => [Number(v.id), v.verse_number || null])),
+    [verses]
+  );
+  const fmtCardRef = (card) =>
+    card ? formatVerseRef(card.reference, card.verseIds?.length === 1 ? verseNumById.get(Number(card.verseIds[0])) : null) : '';
   const usableSets = useMemo(
     () => (Array.isArray(questionSets) ? questionSets.filter((s) => Number(s.question_count) > 0) : []),
     [questionSets]
@@ -694,7 +701,7 @@ export default function QuizmasterBuzzerGame({
             </span>
           )}
           {streamStage === 'result' && (
-            <span className="text-slate-400">{currentQ.reference}</span>
+            <span className="text-slate-400">{fmtCardRef(currentQ)}</span>
           )}
         </div>
 
@@ -779,7 +786,7 @@ export default function QuizmasterBuzzerGame({
 
             {currentQ.fullVerseText && (
               <div className="rounded-xl bg-[#0b0f19] border border-slate-800 p-3.5 text-xs text-slate-300 leading-relaxed">
-                <span className="font-bold text-indigo-300">{currentQ.reference}: </span>
+                <span className="font-bold text-indigo-300">{fmtCardRef(currentQ)}: </span>
                 {currentQ.fullVerseText}
               </div>
             )}

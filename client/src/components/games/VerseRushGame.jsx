@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Play, Heart, RotateCcw, Flame, Droplets } from 'lucide-react';
 import { gameSound } from '../../utils/sound';
+import { formatVerseRef } from '../../utils/api';
 
 function pickDecoys(allWords, neededWord, count = 2) {
   const pool = allWords.filter((w) => w.toLowerCase() !== neededWord.toLowerCase());
@@ -237,7 +238,7 @@ export default function VerseRushGame({ verses, soundEnabled, onFinishGame }) {
         setVerseIdx(nextVIdx);
         setWordIdx(0);
         setScore(nextScore + 50);
-        setFeedback(`✓ Finished ${currentVerse.reference}! Speed increased!`);
+        setFeedback(`✓ Finished ${formatVerseRef(currentVerse)}! Speed increased!`);
         const wave = spawnWave(nextVIdx, 0, nextSpeedMult);
         dropsRef.current = wave;
         setDrops(wave);
@@ -309,7 +310,7 @@ export default function VerseRushGame({ verses, soundEnabled, onFinishGame }) {
             ))}
           </div>
           <span className="px-2.5 py-1 rounded-lg bg-indigo-500/20 border border-indigo-500/40 text-indigo-300 text-xs font-extrabold">
-            {currentVerse?.reference}
+            {formatVerseRef(currentVerse)}
           </span>
         </div>
 
