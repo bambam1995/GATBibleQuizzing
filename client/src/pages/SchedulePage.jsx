@@ -13,7 +13,7 @@ import {
   ExternalLink
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
-import { apiFetch } from '../utils/api';
+import { apiFetch, getDeviceMapsUrl } from '../utils/api';
 
 function getTournamentSection(divisionsText) {
   const d = String(divisionsText || '').toLowerCase();
@@ -323,13 +323,42 @@ export default function SchedulePage() {
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
-                <div className="rounded-xl bg-slate-900/80 border border-slate-800 p-3 flex items-start gap-2">
-                  <MapPin className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
-                  <div>
-                    <div className="text-slate-500 font-semibold">Location</div>
-                    <div className="text-slate-200 font-medium mt-0.5">{t.location}</div>
-                  </div>
-                </div>
+                {(() => {
+                  const mapsUrl = getDeviceMapsUrl(t.location);
+                  if (mapsUrl) {
+                    const isHttp = /^https?:\/\//i.test(mapsUrl);
+                    return (
+                      <a
+                        href={mapsUrl}
+                        {...(isHttp ? { target: '_blank', rel: 'noopener noreferrer' } : {})}
+                        className="rounded-xl bg-slate-900/80 hover:bg-slate-800/90 border border-slate-800 hover:border-rose-500/50 p-3 flex items-start gap-2 transition group cursor-pointer"
+                        title="Open location in your default Maps app"
+                      >
+                        <MapPin className="w-4 h-4 text-rose-400 shrink-0 mt-0.5 group-hover:scale-110 transition-transform" />
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-slate-500 font-semibold">Location</span>
+                            <span className="inline-flex items-center gap-1 text-[10px] font-bold text-rose-300 group-hover:text-rose-200">
+                              Open in Maps <ExternalLink className="w-3 h-3" />
+                            </span>
+                          </div>
+                          <div className="text-slate-200 group-hover:text-white font-medium mt-0.5 underline decoration-slate-700 group-hover:decoration-rose-400/70 underline-offset-2">
+                            {t.location}
+                          </div>
+                        </div>
+                      </a>
+                    );
+                  }
+                  return (
+                    <div className="rounded-xl bg-slate-900/80 border border-slate-800 p-3 flex items-start gap-2">
+                      <MapPin className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+                      <div>
+                        <div className="text-slate-500 font-semibold">Location</div>
+                        <div className="text-slate-200 font-medium mt-0.5">{t.location}</div>
+                      </div>
+                    </div>
+                  );
+                })()}
                 <div className="rounded-xl bg-slate-900/80 border border-slate-800 p-3 flex items-start gap-2">
                   <Clock className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
                   <div>

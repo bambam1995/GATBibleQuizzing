@@ -135,6 +135,30 @@ export function formatVerseRef(verseOrRef, explicitNum = null) {
   return num > 0 ? `${verseOrRef} (#${num})` : String(verseOrRef);
 }
 
+export function getDeviceMapsUrl(rawLocation) {
+  const clean = String(rawLocation || '').trim();
+  if (!clean || /\bTBD\b/i.test(clean)) return null;
+
+  const query = clean
+    .replace(/\s*\([^)]*pastor[^)]*\)/gi, '')
+    .replace(/\s*[—–]\s*/g, ', ')
+    .replace(/\s*,\s*,+/g, ', ')
+    .replace(/^,\s*|,\s*$/g, '')
+    .trim();
+  if (!query) return null;
+
+  const encoded = encodeURIComponent(query);
+  const ua = typeof navigator !== 'undefined' ? navigator.userAgent || '' : '';
+  const isAndroid = /Android/i.test(ua);
+  const isIOS =
+    /iPhone|iPad|iPod/i.test(ua) ||
+    (typeof navigator !== 'undefined' && /Macintosh/i.test(ua) && navigator.maxTouchPoints > 1);
+
+  if (isAndroid) return `geo:0,0?q=${encoded}`;
+  if (isIOS) return `https://maps.apple.com/?q=${encoded}`;
+  return `https://www.google.com/maps/search/?api=1&query=${encoded}`;
+}
+
 export function urlBase64ToUint8Array(base64String) {
   const padding = '='.repeat((4 - (base64String.length % 4)) % 4);
   const base64 = (base64String + padding).replace(/-/g, '+').replace(/_/g, '/');

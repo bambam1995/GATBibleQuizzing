@@ -23,10 +23,12 @@ import {
   Link2,
   X,
   ChevronDown,
-  Smartphone
+  Smartphone,
+  MapPin,
+  ExternalLink
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
-import { apiFetch, formatRelativeTime, MASTERY_META, formatVerseRef } from '../utils/api';
+import { apiFetch, formatRelativeTime, MASTERY_META, formatVerseRef, getDeviceMapsUrl } from '../utils/api';
 import { getNeedToReviewVerses, getStudiedVerses, REVIEW_BADGE_CLASSES } from '../utils/review';
 import MaterialImporterModal from '../components/MaterialImporterModal';
 import DailyMemorizationCard from '../components/DailyMemorizationCard';
@@ -1421,7 +1423,25 @@ export default function DashboardPage() {
                   </div>
                   <div className="text-base font-extrabold text-white">{nextTourney.name}</div>
                   <div className="text-xs text-slate-300">{nextTourney.date} • Arrival {nextTourney.arrival_time}</div>
-                  <div className="text-xs text-slate-400">{nextTourney.location}</div>
+                  {(() => {
+                    const nextMapsUrl = getDeviceMapsUrl(nextTourney.location);
+                    if (!nextMapsUrl) {
+                      return <div className="text-xs text-slate-400">{nextTourney.location}</div>;
+                    }
+                    const isHttp = /^https?:\/\//i.test(nextMapsUrl);
+                    return (
+                      <a
+                        href={nextMapsUrl}
+                        {...(isHttp ? { target: '_blank', rel: 'noopener noreferrer' } : {})}
+                        className="inline-flex items-start gap-1.5 px-2.5 py-1.5 rounded-xl bg-slate-900/90 hover:bg-slate-800 border border-slate-700 hover:border-rose-500/50 text-xs text-slate-200 hover:text-white transition"
+                        title="Open location in your default Maps app"
+                      >
+                        <MapPin className="w-3.5 h-3.5 text-rose-400 shrink-0 mt-0.5" />
+                        <span className="underline decoration-slate-600 underline-offset-2">{nextTourney.location}</span>
+                        <ExternalLink className="w-3 h-3 text-rose-300 shrink-0 mt-0.5" />
+                      </a>
+                    );
+                  })()}
                   <div className="inline-block px-2.5 py-1 rounded-lg bg-indigo-500/15 border border-indigo-500/30 text-indigo-300 text-xs font-semibold">
                     Coverage: {nextTourney.material_coverage}
                   </div>
