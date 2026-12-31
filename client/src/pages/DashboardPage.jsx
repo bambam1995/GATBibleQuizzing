@@ -5,6 +5,7 @@ import {
   BookOpen,
   Zap,
   Calendar,
+  CalendarPlus,
   Target,
   Sliders,
   Plus,
@@ -29,6 +30,7 @@ import {
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { apiFetch, formatRelativeTime, MASTERY_META, formatVerseRef, getDeviceMapsUrl } from '../utils/api';
+import { downloadTournamentIcs, getGoogleCalendarUrl } from '../utils/calendar';
 import { getNeedToReviewVerses, getStudiedVerses, REVIEW_BADGE_CLASSES } from '../utils/review';
 import MaterialImporterModal from '../components/MaterialImporterModal';
 import DailyMemorizationCard from '../components/DailyMemorizationCard';
@@ -1444,6 +1446,36 @@ export default function DashboardPage() {
                   })()}
                   <div className="inline-block px-2.5 py-1 rounded-lg bg-indigo-500/15 border border-indigo-500/30 text-indigo-300 text-xs font-semibold">
                     Coverage: {nextTourney.material_coverage}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        downloadTournamentIcs(nextTourney);
+                        addToast({
+                          type: 'success',
+                          title: 'Calendar Invite Downloaded',
+                          body: `Open the .ics file to add "${nextTourney.name}" to your calendar.`
+                        });
+                      }}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/40 text-xs font-bold text-sky-200 transition"
+                    >
+                      <CalendarPlus className="w-3.5 h-3.5" /> Add to Calendar
+                    </button>
+                    {(() => {
+                      const gcalUrl = getGoogleCalendarUrl(nextTourney);
+                      if (!gcalUrl) return null;
+                      return (
+                        <a
+                          href={gcalUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-xs font-bold text-slate-200 transition"
+                        >
+                          Google Cal <ExternalLink className="w-3 h-3" />
+                        </a>
+                      );
+                    })()}
                   </div>
                 </div>
               )}

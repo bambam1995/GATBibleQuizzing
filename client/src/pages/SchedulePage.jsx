@@ -1,6 +1,7 @@
 import React, { useEffect, useState, useCallback, useMemo } from 'react';
 import {
   Calendar,
+  CalendarPlus,
   MapPin,
   Clock,
   BookOpen,
@@ -14,6 +15,7 @@ import {
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { apiFetch, getDeviceMapsUrl } from '../utils/api';
+import { downloadTournamentIcs, getGoogleCalendarUrl } from '../utils/calendar';
 
 function getTournamentSection(divisionsText) {
   const d = String(divisionsText || '').toLowerCase();
@@ -185,25 +187,50 @@ export default function SchedulePage() {
           </p>
         </div>
 
-        {currentUser.role === 'coach' && (
-          <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {filteredTournaments.length > 0 && (
             <button
               type="button"
-              onClick={handleSyncNtx}
-              disabled={syncing}
-              className="inline-flex items-center gap-2 px-3.5 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-50 border border-slate-700 text-xs font-bold text-slate-200"
+              onClick={() => {
+                const suffix = divisionFilter === 'all' ? 'all' : divisionFilter;
+                downloadTournamentIcs(
+                  filteredTournaments,
+                  `sword-drills-2027-${suffix}.ics`,
+                  `Sword Drills — UPCI 2027 (${suffix.toUpperCase()})`
+                );
+                addToast({
+                  type: 'success',
+                  title: 'Season Calendar Downloaded',
+                  body: `Saved ${filteredTournaments.length} event${filteredTournaments.length === 1 ? '' : 's'} — open the .ics file to add them to your calendar.`
+                });
+              }}
+              className="inline-flex items-center gap-2 px-3.5 py-2.5 rounded-xl bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/40 text-xs font-bold text-sky-200"
+              title="Download all visible tournaments into your phone or computer calendar"
             >
-              <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
-              {syncing ? 'Syncing...' : 'Sync NTX UPCI 2027'}
+              <CalendarPlus className="w-3.5 h-3.5" /> Add All to Calendar
             </button>
-            <button
-              onClick={openAdd}
-              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-xs font-bold text-white shadow-lg shadow-indigo-500/20"
-            >
-              <Plus className="w-4 h-4" /> Add Tournament
-            </button>
-          </div>
-        )}
+          )}
+
+          {currentUser.role === 'coach' && (
+            <>
+              <button
+                type="button"
+                onClick={handleSyncNtx}
+                disabled={syncing}
+                className="inline-flex items-center gap-2 px-3.5 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-50 border border-slate-700 text-xs font-bold text-slate-200"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
+                {syncing ? 'Syncing...' : 'Sync NTX UPCI 2027'}
+              </button>
+              <button
+                onClick={openAdd}
+                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-xs font-bold text-white shadow-lg shadow-indigo-500/20"
+              >
+                <Plus className="w-4 h-4" /> Add Tournament
+              </button>
+            </>
+          )}
+        </div>
       </div>
 
       {/* North Texas District UPCI Calendar Info Strip */}
@@ -302,24 +329,56 @@ export default function SchedulePage() {
                       <h3 className="text-lg sm:text-xl font-extrabold text-white mt-1.5">{t.name}</h3>
                     </div>
 
-                {currentUser.role === 'coach' && (
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      onClick={() => openEdit(t)}
-                      className="p-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white"
-                      title="Edit"
-                    >
-                      <Pencil className="w-3.5 h-3.5" />
-                    </button>
-                    <button
-                      onClick={() => handleDelete(t)}
-                      className="p-2 rounded-lg bg-slate-800 hover:bg-rose-500/20 text-slate-300 hover:text-rose-400"
-                      title="Delete"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                )}
+                <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      downloadTournamentIcs(t);
+                      addToast({
+                        type: 'success',
+                        title: 'Calendar Invite Downloaded',
+                        body: `Open the .ics file to add "${t.name}" to your calendar.`
+                      });
+                    }}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/40 text-xs font-bold text-sky-200 transition"
+                    title="Download .ics file for Apple, Outlook, or Android Calendar"
+                  >
+                    <CalendarPlus className="w-3.5 h-3.5" /> Add to Calendar
+                  </button>
+                  {(() => {
+                    const gcalUrl = getGoogleCalendarUrl(t);
+                    if (!gcalUrl) return null;
+                    return (
+                      <a
+                        href={gcalUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-bold text-slate-200 transition"
+                        title="Open directly in Google Calendar"
+                      >
+                        Google Cal <ExternalLink className="w-3 h-3" />
+                      </a>
+                    );
+                  })()}
+                  {currentUser.role === 'coach' && (
+                    <>
+                      <button
+                        onClick={() => openEdit(t)}
+                        className="p-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white"
+                        title="Edit"
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        onClick={() => handleDelete(t)}
+                        className="p-2 rounded-lg bg-slate-800 hover:bg-rose-500/20 text-slate-300 hover:text-rose-400"
+                        title="Delete"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </>
+                  )}
+                </div>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
