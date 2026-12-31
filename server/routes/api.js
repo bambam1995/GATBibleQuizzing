@@ -5030,7 +5030,12 @@ function createApiRouter(io, getNetworkInfo, port) {
       levels: Array.isArray(scope?.levels)
         ? [...new Set(scope.levels.map(Number).filter((n) => n >= 1 && n <= 4))].sort((a, b) => a - b)
         : [],
-      book: String(scope?.book || book || '').trim()
+      book: String(scope?.book || book || '').trim(),
+      tournament_id:
+        Number.isInteger(Number(scope?.tournament_id)) && Number(scope?.tournament_id) > 0
+          ? Number(scope.tournament_id)
+          : null,
+      tournament_name: String(scope?.tournament_name || '').trim()
     };
 
     if (task_type === 'chapter') {
@@ -5053,6 +5058,9 @@ function createApiRouter(io, getNetworkInfo, port) {
       if (!finalTitle) {
         const parts = [];
         if (cleanScope.scope === 'review') parts.push('Need to Review');
+        if (cleanScope.scope === 'tournament') {
+          parts.push(cleanScope.tournament_name || 'Tournament Material');
+        }
         if (cleanScope.chapters.length === 1) parts.push(`Ch. ${cleanScope.chapters[0]}`);
         else if (cleanScope.chapters.length > 1) parts.push(`Ch. ${cleanScope.chapters.join(', ')}`);
         if (cleanScope.levels.length > 0) parts.push(cleanScope.levels.map((l) => `L${l}`).join('/'));

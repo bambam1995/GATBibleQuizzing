@@ -94,13 +94,19 @@ export default function UniqueBeginningsGame({
   progressRows = [],
   needToReviewVerseIds = [],
   initialReviewOnly = false,
+  initialTournamentOnly = false,
+  tournamentVerseIds = [],
+  tournamentName = '',
+  tournamentLabel = '',
   divisionScope = 'All',
   initialChapters = [],
   initialLevels = [],
   soundEnabled = true,
   onFinishGame
 }) {
-  const [reviewOnly, setReviewOnly] = useState(Boolean(initialReviewOnly));
+  const [poolMode, setPoolMode] = useState(() =>
+    initialTournamentOnly ? 'tournament' : initialReviewOnly ? 'review' : 'all'
+  );
   const [selectedLevels, setSelectedLevels] = useState(() =>
     Array.isArray(initialLevels) ? initialLevels.map(Number).filter((n) => n >= 1 && n <= 4) : []
   );
@@ -129,8 +135,10 @@ export default function UniqueBeginningsGame({
   statsRef.current = { score, maxStreak, correctCount, answeredCount };
 
   useEffect(() => {
-    setReviewOnly(Boolean(initialReviewOnly));
-  }, [initialReviewOnly]);
+    if (initialTournamentOnly) setPoolMode('tournament');
+    else if (initialReviewOnly) setPoolMode('review');
+    else setPoolMode('all');
+  }, [initialReviewOnly, initialTournamentOnly]);
 
   useEffect(() => {
     if (Array.isArray(initialChapters) && initialChapters.length > 0) {
@@ -170,10 +178,25 @@ export default function UniqueBeginningsGame({
     [enrichedItems, needToReviewSet]
   );
 
-  const baseItems = useMemo(
-    () => (reviewOnly ? enrichedItems.filter((it) => needToReviewSet.has(Number(it.verse_id))) : enrichedItems),
-    [enrichedItems, reviewOnly, needToReviewSet]
+  const tournamentSet = useMemo(
+    () => new Set((Array.isArray(tournamentVerseIds) ? tournamentVerseIds : []).map(Number)),
+    [tournamentVerseIds]
   );
+
+  const tournamentCountInDivision = useMemo(
+    () => enrichedItems.filter((it) => tournamentSet.has(Number(it.verse_id))).length,
+    [enrichedItems, tournamentSet]
+  );
+
+  const baseItems = useMemo(() => {
+    if (poolMode === 'review') {
+      return enrichedItems.filter((it) => needToReviewSet.has(Number(it.verse_id)));
+    }
+    if (poolMode === 'tournament' && tournamentSet.size > 0) {
+      return enrichedItems.filter((it) => tournamentSet.has(Number(it.verse_id)));
+    }
+    return enrichedItems;
+  }, [enrichedItems, poolMode, needToReviewSet, tournamentSet]);
 
   const chaptersMeta = useMemo(() => {
     const counts = new Map();
@@ -336,7 +359,8 @@ export default function UniqueBeginningsGame({
 
   const activeFilterSummary = useMemo(() => {
     const parts = [];
-    if (reviewOnly) parts.push('Need to Review');
+    if (poolMode === 'review') parts.push('Need to Review');
+    else if (poolMode === 'tournament') parts.push(tournamentName || 'Tournament Material');
     if (selectedChapters.length === 0) parts.push('All Chapters');
     else if (selectedChapters.length === 1) parts.push(`Ch. ${selectedChapters[0]}`);
     else parts.push(`Ch. ${selectedChapters.join(', ')}`);
@@ -344,7 +368,7 @@ export default function UniqueBeginningsGame({
     if (selectedLevels.length === 0) parts.push('All Levels');
     else parts.push(selectedLevels.map((l) => `L${l}`).join(' + '));
     return parts.join(' • ');
-  }, [reviewOnly, selectedChapters, selectedLevels]);
+  }, [poolMode, tournamentName, selectedChapters, selectedLevels]);
 
   // Empty data fallback
   if (enrichedItems.length === 0) {
@@ -379,30 +403,55 @@ export default function UniqueBeginningsGame({
             </div>
           </div>
 
-          {/* Pool Source Toggle: Full Division vs Need to Review */}
-          <div className="grid grid-cols-2 gap-2">
-            <button
-              type="button"
-              onClick={() => setReviewOnly(false)}
-              className={`py-2.5 px-3 rounded-xl border text-xs font-bold transition ${
-                !reviewOnly
-                  ? 'bg-indigo-600/25 border-indigo-400 text-white'
-                  : 'bg-[#0b0f19] border-slate-800 text-slate-400 hover:text-white'
-              }`}
-            >
-              Full Division ({enrichedItems.length})
-            </button>
-            <button
-              type="button"
-              onClick={() => setReviewOnly(true)}
-              className={`py-2.5 px-3 rounded-xl border text-xs font-bold transition ${
-                reviewOnly
-                  ? 'bg-sky-600/25 border-sky-400 text-white'
-                  : 'bg-[#0b0f19] border-slate-800 text-slate-400 hover:text-white'
-              }`}
-            >
-              Need to Review ({reviewCountInDivision})
-            </button>
+          {/* Pool Source Toggle: Full Division / Tournament / Need to Review */}
+          <div className="space-y-2">
+            <div className={`grid gap-2 ${tournamentSet.size > 0 ? 'grid-cols-1 sm:grid-cols-3' : 'grid-cols-2'}`}>
+              <button
+                type="button"
+                onClick={() => setPoolMode('all')}
+                className={`py-2.5 px-3 rounded-xl border text-xs font-bold transition ${
+                  poolMode === 'all'
+                    ? 'bg-indigo-600/25 border-indigo-400 text-white'
+                    : 'bg-[#0b0f19] border-slate-800 text-slate-400 hover:text-white'
+                }`}
+              >
+                Full Division ({enrichedItems.length})
+              </button>
+              {tournamentSet.size > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setPoolMode('tournament')}
+                  className={`py-2.5 px-3 rounded-xl border text-xs font-bold transition flex items-center justify-center gap-1.5 ${
+                    poolMode === 'tournament'
+                      ? 'bg-amber-500/20 border-amber-400 text-amber-100'
+                      : 'bg-[#0b0f19] border-slate-800 text-slate-400 hover:text-white'
+                  }`}
+                >
+                  <Trophy className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                  <span className="truncate">Tournament ({tournamentCountInDivision})</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setPoolMode('review')}
+                className={`py-2.5 px-3 rounded-xl border text-xs font-bold transition ${
+                  poolMode === 'review'
+                    ? 'bg-sky-600/25 border-sky-400 text-white'
+                    : 'bg-[#0b0f19] border-slate-800 text-slate-400 hover:text-white'
+                }`}
+              >
+                Need to Review ({reviewCountInDivision})
+              </button>
+            </div>
+            {poolMode === 'tournament' && tournamentName && (
+              <div className="text-[11px] text-amber-200/90 bg-amber-500/10 border border-amber-500/30 rounded-lg px-3 py-1.5 flex items-center gap-1.5">
+                <Trophy className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                <span>
+                  <strong>{tournamentName}</strong>
+                  {tournamentLabel ? ` • ${tournamentLabel}` : ''}
+                </span>
+              </div>
+            )}
           </div>
 
           {/* Multi-Level Selector */}
@@ -533,7 +582,7 @@ export default function UniqueBeginningsGame({
               <button
                 type="button"
                 onClick={() => {
-                  setReviewOnly(false);
+                  setPoolMode('all');
                   setSelectedChapters([]);
                   setSelectedLevels([]);
                 }}

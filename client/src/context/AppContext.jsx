@@ -591,6 +591,8 @@ export function AppProvider({ children }) {
       filter: task.scope?.scope || 'all',
       chapters: Array.isArray(task.scope?.chapters) ? task.scope.chapters.map(Number).filter(Boolean) : [],
       levels: Array.isArray(task.scope?.levels) ? task.scope.levels.map(Number).filter(Boolean) : [],
+      tournamentId: task.scope?.tournament_id ? Number(task.scope.tournament_id) : null,
+      tournamentName: task.scope?.tournament_name || '',
       assignedTaskId: task.id || null,
       assignedTaskTitle: task.title || null,
       quizzerId: quizzerId ? Number(quizzerId) : null

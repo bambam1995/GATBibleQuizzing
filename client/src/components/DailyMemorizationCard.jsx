@@ -12,11 +12,17 @@ import {
   X,
   TrendingUp,
   ChevronDown,
-  Gamepad2
+  Gamepad2,
+  Trophy
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { apiFetch, MASTERY_META, formatVerseRef } from '../utils/api';
 import { getNeedToReviewVerses } from '../utils/review';
+import {
+  filterVersesForTournament,
+  getMatchingTournamentsForDivision,
+  pickDefaultTournament
+} from '../utils/tournamentMaterial';
 
 const ASSIGNABLE_GAMES = [
   { id: 'buzzer', label: '🎙️ Quizmaster Buzzer Drill' },
@@ -69,12 +75,27 @@ export default function DailyMemorizationCard({ quizzerId, canManage = false }) 
   const [taskChapter, setTaskChapter] = useState('');
   const [taskAlsoAddVerses, setTaskAlsoAddVerses] = useState(false);
   const [taskGameType, setTaskGameType] = useState('uniquebeg');
-  const [taskGameScope, setTaskGameScope] = useState('all'); // 'all' | 'review'
+  const [taskGameScope, setTaskGameScope] = useState('all'); // 'all' | 'tournament' | 'review'
   const [taskGameChapters, setTaskGameChapters] = useState([]);
   const [taskGameLevels, setTaskGameLevels] = useState([]);
+  const [tournaments, setTournaments] = useState([]);
+  const [taskTournamentId, setTaskTournamentId] = useState('');
   const [taskNotes, setTaskNotes] = useState('');
   const [savingTask, setSavingTask] = useState(false);
   const [busyTaskId, setBusyTaskId] = useState(null);
+
+  useEffect(() => {
+    if (!canManage) return;
+    let cancelled = false;
+    apiFetch('/api/tournaments')
+      .then((rows) => {
+        if (!cancelled && Array.isArray(rows)) setTournaments(rows);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [canManage]);
 
   const loadPlan = useCallback(async () => {
     if (!quizzerId) {
@@ -117,12 +138,32 @@ export default function DailyMemorizationCard({ quizzerId, canManage = false }) 
     [plan?.divisionVerses]
   );
 
+  const matchingTournaments = useMemo(
+    () => getMatchingTournamentsForDivision(tournaments, plan?.quizzer?.division),
+    [tournaments, plan?.quizzer?.division]
+  );
+
+  const selectedTaskTournament = useMemo(() => {
+    return (
+      matchingTournaments.find((t) => String(t.id) === String(taskTournamentId)) ||
+      pickDefaultTournament(matchingTournaments, plan?.quizzer?.division) ||
+      null
+    );
+  }, [matchingTournaments, taskTournamentId, plan?.quizzer?.division]);
+
+  const taskTournamentResult = useMemo(
+    () => filterVersesForTournament(plan?.divisionVerses || [], selectedTaskTournament, plan?.quizzer?.division),
+    [plan?.divisionVerses, selectedTaskTournament, plan?.quizzer?.division]
+  );
+
   const taskGameBaseVerses = useMemo(() => {
-    const base = taskGameScope === 'review' ? needToReviewList : (plan?.divisionVerses || []);
+    let base = plan?.divisionVerses || [];
+    if (taskGameScope === 'review') base = needToReviewList;
+    else if (taskGameScope === 'tournament') base = taskTournamentResult.verses;
     return taskGameChapters.length > 0
       ? base.filter((v) => taskGameChapters.includes(v.chapter))
       : base;
-  }, [taskGameScope, needToReviewList, plan?.divisionVerses, taskGameChapters]);
+  }, [taskGameScope, needToReviewList, taskTournamentResult.verses, plan?.divisionVerses, taskGameChapters]);
 
   const taskGameLevelCounts = useMemo(() => {
     const c = { 1: 0, 2: 0, 3: 0, 4: 0 };
@@ -288,10 +329,23 @@ export default function DailyMemorizationCard({ quizzerId, canManage = false }) 
     setTaskAlsoAddVerses(false);
     setTaskGameType('uniquebeg');
     setTaskGameScope('all');
+    const defT = pickDefaultTournament(tournaments, plan?.quizzer?.division);
+    setTaskTournamentId(defT ? String(defT.id) : '');
     setTaskGameChapters([]);
     setTaskGameLevels([]);
     setTaskNotes('');
     setTaskModalOpen(true);
+    if (tournaments.length === 0) {
+      apiFetch('/api/tournaments')
+        .then((rows) => {
+          if (Array.isArray(rows)) {
+            setTournaments(rows);
+            const first = pickDefaultTournament(rows, plan?.quizzer?.division);
+            if (first) setTaskTournamentId(String(first.id));
+          }
+        })
+        .catch(() => {});
+    }
   };
 
   const handleSaveTask = async (e) => {
@@ -341,7 +395,15 @@ export default function DailyMemorizationCard({ quizzerId, canManage = false }) 
               scope: taskGameScope,
               chapters: taskGameChapters,
               levels: taskGameLevels,
-              book
+              book,
+              tournament_id:
+                taskGameScope === 'tournament' && selectedTaskTournament
+                  ? Number(selectedTaskTournament.id)
+                  : null,
+              tournament_name:
+                taskGameScope === 'tournament' && selectedTaskTournament
+                  ? selectedTaskTournament.name
+                  : ''
             },
             notes: taskNotes.trim(),
             date: plan.date
@@ -1023,7 +1085,7 @@ export default function DailyMemorizationCard({ quizzerId, canManage = false }) 
                     </select>
                   </label>
 
-                  <div className="grid grid-cols-2 gap-2">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                     <button
                       type="button"
                       onClick={() => setTaskGameScope('all')}
@@ -1034,6 +1096,18 @@ export default function DailyMemorizationCard({ quizzerId, canManage = false }) 
                       }`}
                     >
                       Full Division Pool ({(plan?.divisionVerses || []).length})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setTaskGameScope('tournament')}
+                      className={`py-2 px-3 rounded-xl border text-xs font-bold flex items-center justify-center gap-1 ${
+                        taskGameScope === 'tournament'
+                          ? 'bg-amber-500/20 border-amber-400 text-amber-100'
+                          : 'bg-[#0b0f19] border-slate-800 text-slate-400'
+                      }`}
+                    >
+                      <Trophy className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                      <span className="truncate">Tournament ({taskTournamentResult.verses.length})</span>
                     </button>
                     <button
                       type="button"
@@ -1048,11 +1122,57 @@ export default function DailyMemorizationCard({ quizzerId, canManage = false }) 
                     </button>
                   </div>
 
+                  {taskGameScope === 'tournament' && (
+                    <div className="rounded-xl bg-[#0b0f19] border border-amber-500/35 p-2.5 space-y-1.5">
+                      <label className="block space-y-1">
+                        <span className="text-[11px] font-bold uppercase tracking-wider text-amber-300 flex items-center gap-1">
+                          <Trophy className="w-3 h-3" /> Select Tournament Material
+                        </span>
+                        {matchingTournaments.length === 0 ? (
+                          <div className="text-xs text-slate-400 py-1">
+                            No scheduled tournaments match {plan?.quizzer?.division || 'this'} division yet — using full division pool.
+                          </div>
+                        ) : (
+                          <select
+                            value={selectedTaskTournament ? String(selectedTaskTournament.id) : ''}
+                            onChange={(e) => setTaskTournamentId(e.target.value)}
+                            className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-2 text-xs font-bold text-white"
+                          >
+                            {matchingTournaments.map((t) => {
+                              const res = filterVersesForTournament(
+                                plan?.divisionVerses || [],
+                                t,
+                                plan?.quizzer?.division
+                              );
+                              return (
+                                <option key={t.id} value={String(t.id)}>
+                                  {t.name} ({res.label} • {res.verses.length}v)
+                                </option>
+                              );
+                            })}
+                          </select>
+                        )}
+                      </label>
+                      {selectedTaskTournament && (
+                        <div className="text-[11px] text-slate-400">
+                          Coverage: <strong className="text-amber-200">{taskTournamentResult.label}</strong> •{' '}
+                          <strong className="text-emerald-300">{taskTournamentResult.verses.length}</strong> verses
+                        </div>
+                      )}
+                    </div>
+                  )}
+
                   <div className="flex items-center justify-between text-[11px] px-2.5 py-1.5 rounded-lg bg-[#0b0f19] border border-slate-800">
-                    <span className="text-slate-400">
-                      Matching pool ({taskGameScope === 'review' ? 'Need to Review' : 'Full Division'}):
+                    <span className="text-slate-400 truncate pr-2">
+                      Matching pool (
+                      {taskGameScope === 'review'
+                        ? 'Need to Review'
+                        : taskGameScope === 'tournament'
+                          ? selectedTaskTournament?.name || 'Tournament Material'
+                          : 'Full Division'}
+                      ):
                     </span>
-                    <span className={`font-extrabold ${taskGameMatchCount > 0 ? 'text-emerald-300' : 'text-amber-300'}`}>
+                    <span className={`font-extrabold shrink-0 ${taskGameMatchCount > 0 ? 'text-emerald-300' : 'text-amber-300'}`}>
                       {taskGameMatchCount} verse{taskGameMatchCount === 1 ? '' : 's'}
                     </span>
                   </div>

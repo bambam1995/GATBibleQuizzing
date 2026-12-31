@@ -19,6 +19,11 @@ import { useApp } from '../context/AppContext';
 import { apiFetch, MASTERY_META } from '../utils/api';
 import { getNeedToReviewVerses, getStudiedVerses } from '../utils/review';
 import { getDivisionConfig } from '../utils/upciQuestionEngine';
+import {
+  filterVersesForTournament,
+  getMatchingTournamentsForDivision,
+  pickDefaultTournament
+} from '../utils/tournamentMaterial';
 import QuizmasterBuzzerGame from '../components/games/QuizmasterBuzzerGame';
 import QuotationCompletionGame from '../components/games/QuotationCompletionGame';
 import AccordingToMatchGame from '../components/games/AccordingToMatchGame';
@@ -166,12 +171,14 @@ export default function GamesPage() {
   const [activeGame, setActiveGame] = useState(null);
   const [climbSessionVerses, setClimbSessionVerses] = useState([]);
   const [soundEnabled, setSoundEnabled] = useState(true);
-  const [scope, setScope] = useState('all'); // 'all' | 'review' | 'studied' | 'reached' | chapter number
+  const [scope, setScope] = useState('all'); // 'all' | 'tournament' | 'review' | 'studied' | 'reached' | chapter number
   const [selectedChapters, setSelectedChapters] = useState([]); // multi-chapter filter
   const [selectedLevels, setSelectedLevels] = useState([]); // multi-level filter
   const [showPoolFilters, setShowPoolFilters] = useState(false);
   const [showDivisionGuide, setShowDivisionGuide] = useState(false);
   const [activeAssignedTask, setActiveAssignedTask] = useState(null); // null | { id, title }
+  const [tournaments, setTournaments] = useState([]);
+  const [selectedTournamentId, setSelectedTournamentId] = useState('');
   const [verses, setVerses] = useState([]);
   const [uniqueBeginnings, setUniqueBeginnings] = useState({ totalVerses: 0, items: [] });
   const [quickRef, setQuickRef] = useState(null);
@@ -200,14 +207,15 @@ export default function GamesPage() {
   const loadAll = useCallback(async () => {
     try {
       const divParam = encodeURIComponent(divisionScope);
-      const [vList, conc, ub, sum, qr, qSets, poiRes] = await Promise.all([
+      const [vList, conc, ub, sum, qr, qSets, poiRes, tourneys] = await Promise.all([
         apiFetch(`/api/verses?division=${divParam}`),
         apiFetch(`/api/concordance?division=${divParam}`),
         apiFetch(`/api/unique-beginnings?division=${divParam}`),
         apiFetch(`/api/games/summary${defaultQuizzerId ? `?quizzerId=${defaultQuizzerId}` : ''}`),
         apiFetch(`/api/quick-reference?division=${divParam}`).catch(() => null),
         apiFetch(`/api/question-sets?division=${divParam}`).catch(() => []),
-        apiFetch('/api/poi').catch(() => ({ entries: [] }))
+        apiFetch('/api/poi').catch(() => ({ entries: [] })),
+        apiFetch('/api/tournaments').catch(() => [])
       ]);
       setVerses(vList);
       setConcordance(conc);
@@ -216,6 +224,7 @@ export default function GamesPage() {
       setQuickRef(qr || null);
       setQuestionSets(Array.isArray(qSets) ? qSets : []);
       setPoiEntries(Array.isArray(poiRes?.entries) ? poiRes.entries : []);
+      setTournaments(Array.isArray(tourneys) ? tourneys : []);
       if (defaultQuizzerId) {
         const prog = await apiFetch(`/api/progress/${defaultQuizzerId}`);
         setProgressRows(prog);
@@ -242,35 +251,71 @@ export default function GamesPage() {
   );
   const studiedVerses = useMemo(() => getStudiedVerses(progressRows), [progressRows]);
 
+  const matchingTournaments = useMemo(
+    () => getMatchingTournamentsForDivision(tournaments, divisionScope),
+    [tournaments, divisionScope]
+  );
+
+  const selectedTournament = useMemo(() => {
+    return (
+      matchingTournaments.find((t) => String(t.id) === String(selectedTournamentId)) ||
+      pickDefaultTournament(matchingTournaments, divisionScope) ||
+      null
+    );
+  }, [matchingTournaments, selectedTournamentId, divisionScope]);
+
+  useEffect(() => {
+    if (matchingTournaments.length === 0) return;
+    const stillValid = matchingTournaments.some((t) => String(t.id) === String(selectedTournamentId));
+    if (!selectedTournamentId || !stillValid) {
+      const defT = pickDefaultTournament(matchingTournaments, divisionScope);
+      if (defT) setSelectedTournamentId(String(defT.id));
+    }
+  }, [matchingTournaments, selectedTournamentId, divisionScope]);
+
+  const tournamentPoolInfo = useMemo(
+    () => filterVersesForTournament(verses, selectedTournament, divisionScope),
+    [verses, selectedTournament, divisionScope]
+  );
+
+  const tournamentVerseIds = useMemo(
+    () => tournamentPoolInfo.verses.map((v) => Number(v.id)),
+    [tournamentPoolInfo.verses]
+  );
+
+  const poolCountBase = scope === 'tournament' ? tournamentPoolInfo.verses : verses;
+
   const chapters = useMemo(
-    () => [...new Set(verses.map((v) => v.chapter))].sort((a, b) => a - b),
-    [verses]
+    () => [...new Set(poolCountBase.map((v) => v.chapter))].sort((a, b) => a - b),
+    [poolCountBase]
   );
 
   const chapterVerseCounts = useMemo(() => {
     const map = new Map();
-    for (const v of verses) {
+    for (const v of poolCountBase) {
       map.set(v.chapter, (map.get(v.chapter) || 0) + 1);
     }
     return map;
-  }, [verses]);
+  }, [poolCountBase]);
 
   const levelVerseCounts = useMemo(() => {
     const c = { 1: 0, 2: 0, 3: 0, 4: 0 };
-    for (const v of verses) {
+    for (const v of poolCountBase) {
       if (selectedChapters.length > 0 && !selectedChapters.includes(v.chapter)) continue;
       const lvl = progressLevelMap.get(Number(v.id)) ?? 1;
       c[lvl] = (c[lvl] || 0) + 1;
     }
     return c;
-  }, [verses, progressLevelMap, selectedChapters]);
+  }, [poolCountBase, progressLevelMap, selectedChapters]);
 
   const uniqueBooks = useMemo(() => [...new Set(verses.map((v) => v.book))], [verses]);
   const chapterPrefix = uniqueBooks.length === 1 ? `${uniqueBooks[0]} ` : 'Chapter ';
 
   const scopedVerses = useMemo(() => {
     let base = verses;
-    if (scope === 'review') {
+    if (scope === 'tournament') {
+      base = tournamentPoolInfo.verses.length >= 1 ? tournamentPoolInfo.verses : verses;
+    } else if (scope === 'review') {
       const reviewIds = new Set(needToReviewVerses.map((p) => p.verse_id));
       const reviewSub = verses.filter((v) => reviewIds.has(v.id));
       if (reviewSub.length >= 1) base = reviewSub;
@@ -300,10 +345,13 @@ export default function GamesPage() {
       base = base.filter((v) => selectedLevels.includes(progressLevelMap.get(Number(v.id)) ?? 1));
     }
     return base;
-  }, [verses, progressRows, progressLevelMap, needToReviewVerses, studiedVerses, scope, selectedChapters, selectedLevels]);
+  }, [verses, tournamentPoolInfo.verses, progressRows, progressLevelMap, needToReviewVerses, studiedVerses, scope, selectedChapters, selectedLevels]);
 
   useEffect(() => {
     if (reviewLaunchPreset?.target !== 'games') return;
+    if (reviewLaunchPreset.tournamentId) {
+      setSelectedTournamentId(String(reviewLaunchPreset.tournamentId));
+    }
     if (reviewLaunchPreset.filter) {
       setScope(reviewLaunchPreset.filter);
     }
@@ -328,27 +376,39 @@ export default function GamesPage() {
     }
     if (reviewLaunchPreset.gameType) {
       if (reviewLaunchPreset.gameType === 'climb') {
-        const subset = verses.filter((v) => {
+        let baseForClimb = verses;
+        if (reviewLaunchPreset.filter === 'tournament') {
+          const targetT =
+            tournaments.find((t) => String(t.id) === String(reviewLaunchPreset.tournamentId)) ||
+            pickDefaultTournament(tournaments, divisionScope);
+          const tRes = filterVersesForTournament(verses, targetT, divisionScope);
+          baseForClimb = tRes.verses.length > 0 ? tRes.verses : verses;
+        } else if (reviewLaunchPreset.filter === 'review') {
+          const reviewIds = new Set(needToReviewVerses.map((p) => p.verse_id));
+          const reviewSub = verses.filter((v) => reviewIds.has(v.id));
+          if (reviewSub.length > 0) baseForClimb = reviewSub;
+        }
+        const subset = baseForClimb.filter((v) => {
           if (presetChapters.length > 0 && !presetChapters.includes(v.chapter)) return false;
           if (presetLevels.length > 0 && !presetLevels.includes(progressLevelMap.get(Number(v.id)) ?? 1)) return false;
           return true;
         });
-        setClimbSessionVerses(subset.length > 0 ? subset : verses);
+        setClimbSessionVerses(subset.length > 0 ? subset : baseForClimb);
       }
       setActiveGame(reviewLaunchPreset.gameType);
     }
     clearReviewLaunchPreset();
-  }, [reviewLaunchPreset, clearReviewLaunchPreset, verses, progressLevelMap]);
+  }, [reviewLaunchPreset, clearReviewLaunchPreset, verses, progressLevelMap, tournaments, divisionScope, needToReviewVerses]);
 
   const toggleSelectedChapter = (ch) => {
-    setScope('all');
+    if (scope !== 'tournament') setScope('all');
     setSelectedChapters((prev) =>
       prev.includes(ch) ? prev.filter((x) => x !== ch) : [...prev, ch].sort((a, b) => a - b)
     );
   };
 
   const toggleSelectedLevel = (lvl) => {
-    setScope('all');
+    if (scope !== 'tournament') setScope('all');
     setSelectedLevels((prev) =>
       prev.includes(lvl) ? prev.filter((x) => x !== lvl) : [...prev, lvl].sort((a, b) => a - b)
     );
@@ -483,6 +543,10 @@ export default function GamesPage() {
             progressRows={progressRows}
             needToReviewVerseIds={needToReviewVerseIds}
             initialReviewOnly={scope === 'review'}
+            initialTournamentOnly={scope === 'tournament'}
+            tournamentVerseIds={tournamentVerseIds}
+            tournamentName={selectedTournament?.name || ''}
+            tournamentLabel={tournamentPoolInfo.label}
             divisionScope={divisionScope}
             initialChapters={selectedChapters}
             initialLevels={selectedLevels}
@@ -600,7 +664,7 @@ export default function GamesPage() {
             }
             onChange={(e) => {
               const val = e.target.value;
-              if (['all', 'review', 'studied', 'reached'].includes(val)) {
+              if (['all', 'tournament', 'review', 'studied', 'reached'].includes(val)) {
                 setScope(val);
                 setSelectedChapters([]);
                 setSelectedLevels([]);
@@ -613,6 +677,7 @@ export default function GamesPage() {
             className="flex-1 sm:flex-none min-w-0 bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs font-bold text-white"
           >
             <option value="all">Full {divisionScope === 'All' ? 'Season' : divisionScope} ({verses.length} verses)</option>
+            <option value="tournament">🏆 Tournament Material ({tournamentPoolInfo.verses.length} verses)</option>
             <option value="review">Need to Review ({needToReviewVerses.length} verses)</option>
             <option value="studied">All Studied ({studiedVerses.length} verses)</option>
             <option value="reached">Reached Verses L2+ ({summary.reachedVersesCount})</option>
@@ -707,6 +772,70 @@ export default function GamesPage() {
           <span className="px-2 py-0.5 rounded-md bg-violet-500/15 text-violet-300 border border-violet-500/30">
             3x: {concordance.counts?.threeX || 0}
           </span>
+        </div>
+      </div>
+
+      {/* Tournament Material Pool Bar */}
+      <div
+        className={`rounded-2xl border p-3.5 sm:px-4 transition ${
+          scope === 'tournament'
+            ? 'bg-amber-500/10 border-amber-500/45'
+            : 'bg-[#111827] border-slate-800'
+        }`}
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
+          <div className="flex flex-wrap items-center gap-2 min-w-0">
+            <button
+              type="button"
+              onClick={() => {
+                if (scope === 'tournament') {
+                  setScope('all');
+                } else {
+                  setScope('tournament');
+                  setSelectedChapters([]);
+                }
+              }}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold border transition shrink-0 ${
+                scope === 'tournament'
+                  ? 'bg-amber-500 text-slate-950 border-amber-400 hover:bg-amber-400'
+                  : 'bg-[#0b0f19] text-amber-200 border-amber-500/35 hover:border-amber-400 hover:bg-amber-500/10'
+              }`}
+            >
+              <Trophy className="w-3.5 h-3.5" />
+              {scope === 'tournament' ? 'Tournament Material ON' : 'Tournament Material'}
+            </button>
+
+            {matchingTournaments.length > 0 ? (
+              <select
+                value={selectedTournament ? String(selectedTournament.id) : ''}
+                onChange={(e) => {
+                  setSelectedTournamentId(e.target.value);
+                  setScope('tournament');
+                  setSelectedChapters([]);
+                }}
+                className="min-w-0 max-w-full bg-[#0b0f19] border border-slate-700 rounded-xl px-3 py-1.5 text-xs font-bold text-white"
+              >
+                {matchingTournaments.map((t) => {
+                  const res = filterVersesForTournament(verses, t, divisionScope);
+                  return (
+                    <option key={t.id} value={String(t.id)}>
+                      {t.name} ({res.label} • {res.verses.length}v)
+                    </option>
+                  );
+                })}
+              </select>
+            ) : (
+              <span className="text-xs text-slate-400">
+                No scheduled tournaments match {divisionScope === 'All' ? 'this view' : `${divisionScope} division`} yet.
+              </span>
+            )}
+          </div>
+
+          {selectedTournament && (
+            <span className="px-2.5 py-1 rounded-lg bg-[#0b0f19] border border-amber-500/30 text-[11px] font-bold text-amber-200 shrink-0">
+              {tournamentPoolInfo.label} • {scope === 'tournament' ? scopedVerses.length : tournamentPoolInfo.verses.length} verses{scope === 'tournament' ? ' in pool' : ''}
+            </span>
+          )}
         </div>
       </div>
 
@@ -829,7 +958,7 @@ export default function GamesPage() {
                 <button
                   type="button"
                   onClick={() => {
-                    setScope('all');
+                    if (scope !== 'tournament') setScope('all');
                     setSelectedLevels([]);
                   }}
                   className={`px-2.5 py-1.5 rounded-lg text-xs font-bold border transition ${
@@ -869,7 +998,7 @@ export default function GamesPage() {
                 <button
                   type="button"
                   onClick={() => {
-                    setScope('all');
+                    if (scope !== 'tournament') setScope('all');
                     setSelectedChapters([]);
                   }}
                   className={`px-2.5 py-1.5 rounded-lg text-xs font-bold border transition ${
