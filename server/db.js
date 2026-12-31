@@ -1629,9 +1629,6 @@ if (IS_CLOUD_SYNC && typeof rawDb.sync === 'function') {
     console.error('⚠️ Initial cloud DB sync warning:', err.message);
     initSchema();
     seedDatabase(false);
-    if (IS_CLOUD_SYNC) {
-      await syncCloudDb();
-    }
     dbInitialized = true;
   }
 } else {
