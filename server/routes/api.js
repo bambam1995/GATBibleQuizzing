@@ -4631,8 +4631,9 @@ function createApiRouter(io, getNetworkInfo, port) {
     res.json({ ok: true });
   });
 
-  router.post('/tournaments/sync-ntx-2027', requireRole('coach'), (req, res) => {
-    const result = syncNtxUpci2027ForTeam(db, req.user.team_id, { replaceLegacy: true });
+  router.post('/tournaments/sync-ntx-2027', requireRole('coach'), async (req, res) => {
+    const result = syncNtxUpci2027ForTeam(db, req.user.team_id, { replaceLegacy: true, updateExisting: true });
+    await syncCloudDb();
     io.to(`team:${req.user.team_id}`).emit('tournaments:updated');
     const tournaments = db
       .prepare('SELECT * FROM tournaments WHERE team_id = ? ORDER BY date ASC')

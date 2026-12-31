@@ -131,17 +131,22 @@ export default function SchedulePage() {
       } else {
         await loadTournaments();
       }
-      if (res?.inserted > 0) {
+      const insCount = Number(res?.inserted || 0);
+      const updCount = Number(res?.updated || 0);
+      if (insCount > 0 || updCount > 0) {
+        const parts = [];
+        if (insCount > 0) parts.push(`added ${insCount}`);
+        if (updCount > 0) parts.push(`updated ${updCount}`);
         addToast({
           type: 'success',
           title: 'NTX UPCI 2027 Calendar Synced',
-          body: `Added ${res.inserted} official event${res.inserted === 1 ? '' : 's'}${res.removedLegacy ? ` (replaced ${res.removedLegacy} placeholder${res.removedLegacy === 1 ? '' : 's'})` : ''}.`
+          body: `Schedule ${parts.join(' and ')} official event${insCount + updCount === 1 ? '' : 's'}${res.removedLegacy ? ` (replaced ${res.removedLegacy} placeholder${res.removedLegacy === 1 ? '' : 's'})` : ''}.`
         });
       } else {
         addToast({
           type: 'info',
           title: 'Schedule Up to Date',
-          body: 'All 14 official North Texas District UPCI 2027 events are already on your schedule.'
+          body: 'All 14 official North Texas District UPCI 2027 events are already up to date on your schedule.'
         });
       }
     } catch (err) {

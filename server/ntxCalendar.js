@@ -18,12 +18,13 @@ const NTX_UPCI_2027_TOURNAMENTS = [
   },
   {
     date: '2027-01-29',
-    name: 'NTX JBQ Kick-Off (Jan 29–30)',
-    location: 'North Texas District UPCI — Host Church TBD',
+    name: 'January Kickoff – Open Invitational (Jan 29–30)',
+    previousNames: ['NTX JBQ Kick-Off (Jan 29–30)'],
+    location: 'Life Pointe Church (Pastor Rusty Hathcock) — 1600 Griffith Ave, Terrell, TX 75160',
     divisions: 'Beginner, Junior',
-    material_coverage: 'All Season Psalms Material (Kick-Off Coverage — check coach)',
+    material_coverage: 'Beginner: Psalms 3:1–24:10 (83 verses) | Junior: Psalms 3:1–32:11 (130 verses)',
     arrival_time: 'All Day (Fri Jan 29 – Sat Jan 30; check coach updates)',
-    notes: 'Official North Texas District UPCI Junior Bible Quizzing Kick-Off (Fri Jan 29 – Sat Jan 30, 2027) for Beginner & Junior divisions. Source: NTX UPCI District Calendar.',
+    notes: 'Host Church: Life Pointe Church — Pastor Rusty Hathcock (1600 Griffith Ave, Terrell, TX 75160). Material — Beginner: Psalms 3:1–24:10 (83 verses); Junior: Psalms 3:1–32:11 (130 verses).',
     packing_list: '2027 Psalms Verse Cards, Team Shirt, Water Bottle, Snacks, Jacket'
   },
   {
@@ -38,12 +39,13 @@ const NTX_UPCI_2027_TOURNAMENTS = [
   },
   {
     date: '2027-02-26',
-    name: 'NTX JBQ Tournament #1 (Feb 26–27)',
-    location: 'North Texas District UPCI — Host Church TBD',
+    name: 'February Tournament – Open Invitational (Feb 26–27)',
+    previousNames: ['NTX JBQ Tournament #1 (Feb 26–27)'],
+    location: 'Savoy United Pentecostal Church (Pastor Eades) — 517 E Hayes St, Savoy, TX 75479',
     divisions: 'Beginner, Junior',
-    material_coverage: 'Mid-Season Psalms Coverage (leading into JBQ Extravaganza)',
+    material_coverage: 'Beginner: thru Psalms 25:22 (105 verses) | Junior: thru Psalms 37:20 (172 verses)',
     arrival_time: 'All Day (Fri Feb 26 – Sat Feb 27; check coach updates)',
-    notes: 'Official North Texas District UPCI Junior Bible Quizzing Tournament (Fri Feb 26 – Sat Feb 27, 2027). Source: NTX UPCI District Calendar.',
+    notes: 'Host Church: Savoy United Pentecostal Church — Pastor Eades (517 E Hayes St, Savoy, TX 75479). Material — Beginner: thru Psalms 25:22 (105 verses); Junior: thru Psalms 37:20 (172 verses).',
     packing_list: '2027 Psalms Study Cards, Team Shirt, Water Bottle, Snacks, Lunch Money'
   },
   {
@@ -58,12 +60,13 @@ const NTX_UPCI_2027_TOURNAMENTS = [
   },
   {
     date: '2027-03-19',
-    name: 'South Central JBQ Extravaganza (Mar 19–20)',
-    location: 'The Pentecostals of Alexandria — 2817 Rapides Ave., Alexandria, LA 71301',
+    name: 'March – Extravaganza (Mar 19–20)',
+    previousNames: ['South Central JBQ Extravaganza (Mar 19–20)'],
+    location: 'Pentecostals of Alexandria (Pastor Mangun) — 2817 Rapides Ave., Alexandria, LA 71301',
     divisions: 'Beginner, Junior',
-    material_coverage: 'Psalms 3–37 (Extravaganza Coverage — Beginner & Junior)',
+    material_coverage: 'Beginner: Psalms 3:1–24:10 (83 verses; target ~130 to stay on track) | Junior: Psalms 3:1–32:11 (130 verses; target ~205 to stay on track)',
     arrival_time: 'All Day (Fri Mar 19 – Sat Mar 20; check coach updates)',
-    notes: 'UPCI South Central Junior Bible Quizzing Extravaganza hosted at The Pentecostals of Alexandria (POA), Alexandria, LA. Source: NTX UPCI District Calendar.',
+    notes: 'Host Church: Pentecostals of Alexandria — Pastor Mangun (2817 Rapides Ave., Alexandria, LA 71301). Quizzing material — Beginner: Psalms 3:1–24:10 (83 verses; should be at ~130 verses to stay on target); Junior: Psalms 3:1–32:11 (130 verses; should be at ~205 verses to stay on target).',
     packing_list: 'Overnight Bag, Team Shirt + Church Attire, 2027 Psalms Study Cards, Water Bottle, Snacks'
   },
   {
@@ -78,12 +81,13 @@ const NTX_UPCI_2027_TOURNAMENTS = [
   },
   {
     date: '2027-04-16',
-    name: 'NTX JBQ Retreat (Apr 16–17)',
-    location: 'North Texas District UPCI — Location TBD',
+    name: 'April – Retreat (Apr 16–17)',
+    previousNames: ['NTX JBQ Retreat (Apr 16–17)'],
+    location: 'Greater Apostolic Church in Balch Springs (Pastor Andrew Elms) — 3601 S Peachtree Rd, Balch Springs, TX 75180',
     divisions: 'Beginner, Junior',
-    material_coverage: 'All Season Psalms Review & Fellowship',
+    material_coverage: 'Beginner: thru Psalms 34:22 (152 verses) | Junior: thru Psalms 34:22 (243 verses)',
     arrival_time: 'All Day (Fri Apr 16 – Sat Apr 17; check coach updates)',
-    notes: 'Official North Texas District UPCI Junior Bible Quizzing Retreat (Fri Apr 16 – Sat Apr 17, 2027). Source: NTX UPCI District Calendar.',
+    notes: 'Host Church: Greater Apostolic Church in Balch Springs — Pastor Andrew Elms (3601 S Peachtree Rd, Balch Springs, TX 75180). Material — Beginner: thru Psalms 34:22 (152 verses); Junior: thru Psalms 34:22 (243 verses).',
     packing_list: 'Overnight Bag, Bible / Psalms Cards, Casual & Fellowship Clothes, Toiletries, Water Bottle'
   },
   {
@@ -98,12 +102,13 @@ const NTX_UPCI_2027_TOURNAMENTS = [
   },
   {
     date: '2027-05-14',
-    name: 'NTX JBQ Tournament #2 (May 14–15)',
-    location: 'North Texas District UPCI — Host Church TBD',
+    name: 'May Tournament (May 14–15)',
+    previousNames: ['NTX JBQ Tournament #2 (May 14–15)'],
+    location: 'The Life Church in Dallas (Pastor Mann) — 18610 Marsh Ln, Dallas, TX 75287',
     divisions: 'Beginner, Junior',
-    material_coverage: 'All Season Psalms Material (Pre-Finals Coverage)',
+    material_coverage: 'Beginner: All Verses | Junior: All Verses',
     arrival_time: 'All Day (Fri May 14 – Sat May 15; check coach updates)',
-    notes: 'Official North Texas District UPCI Junior Bible Quizzing Tournament (Fri May 14 – Sat May 15, 2027) — final district meet before JBQ District Finals. Source: NTX UPCI District Calendar.',
+    notes: 'Host Church: The Life Church in Dallas — Pastor Mann (18610 Marsh Ln, Dallas, TX 75287). Material — Beginner: All Verses; Junior: All Verses.',
     packing_list: '2027 Psalms Study Cards, Team Shirt, Water Bottle, Lunch Money, Snacks'
   },
   {
@@ -118,12 +123,13 @@ const NTX_UPCI_2027_TOURNAMENTS = [
   },
   {
     date: '2027-06-11',
-    name: 'NTX JBQ District Finals (Jun 11–12)',
-    location: 'North Texas District UPCI — Host Church TBD',
+    name: 'June – District Finals (Jun 11–12)',
+    previousNames: ['NTX JBQ District Finals (Jun 11–12)'],
+    location: 'North Cities (Pastor D.G. Hargrove) — 502 Belt Line Rd, Garland, TX 75040',
     divisions: 'Beginner, Junior',
-    material_coverage: 'All Season Psalms Material (Beginner & Junior Full Coverage)',
+    material_coverage: 'Beginner: All Verses | Junior: All Verses',
     arrival_time: 'All Day (Fri Jun 11 – Sat Jun 12; check coach updates)',
-    notes: 'Official North Texas District UPCI Junior Bible Quizzing District Finals (Fri Jun 11 – Sat Jun 12, 2027) — NAJBQT qualifier! Source: NTX UPCI District Calendar.',
+    notes: 'Host Church: North Cities — Pastor D.G. Hargrove (502 Belt Line Rd, Garland, TX 75040). Material — Beginner: All Verses; Junior: All Verses (NAJBQT qualifier!).',
     packing_list: 'Team Uniform / Dress Attire, 2027 Psalms Study Cards, Water Bottle, Snacks, Jacket'
   },
   {
@@ -148,9 +154,10 @@ const NTX_UPCI_2027_TOURNAMENTS = [
   }
 ];
 
-function syncNtxUpci2027ForTeam(targetDb, teamId, { replaceLegacy = true } = {}) {
+function syncNtxUpci2027ForTeam(targetDb, teamId, { replaceLegacy = true, updateExisting = false } = {}) {
   let removedLegacy = 0;
   let inserted = 0;
+  let updated = 0;
   let skipped = 0;
 
   if (replaceLegacy) {
@@ -167,22 +174,70 @@ function syncNtxUpci2027ForTeam(targetDb, teamId, { replaceLegacy = true } = {})
   }
 
   const existingRows = targetDb
-    .prepare('SELECT date, name FROM tournaments WHERE team_id = ?')
+    .prepare('SELECT id, date, name, location, divisions, material_coverage, arrival_time, notes, packing_list FROM tournaments WHERE team_id = ?')
     .all(teamId);
-  const existingKeys = new Set(existingRows.map((r) => `${r.date}|${r.name}`));
 
   const insertStmt = targetDb.prepare(`
     INSERT INTO tournaments (team_id, name, date, location, divisions, material_coverage, arrival_time, notes, packing_list)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
+  const updateStmt = targetDb.prepare(`
+    UPDATE tournaments
+    SET name = ?, location = ?, divisions = ?, material_coverage = ?, arrival_time = ?, notes = ?, packing_list = ?
+    WHERE id = ? AND team_id = ?
+  `);
+
+  const matchedIds = new Set();
 
   for (const t of NTX_UPCI_2027_TOURNAMENTS) {
-    const key = `${t.date}|${t.name}`;
-    if (existingKeys.has(key)) {
-      skipped += 1;
+    const prevList = Array.isArray(t.previousNames) ? t.previousNames : [];
+    const match = existingRows.find((r) => {
+      if (matchedIds.has(r.id) || r.date !== t.date) return false;
+      if (r.name === t.name) return true;
+      if (prevList.includes(r.name)) return true;
+      if (
+        String(r.divisions || '').trim().toLowerCase() === String(t.divisions || '').trim().toLowerCase() &&
+        /TBD/i.test(String(r.location || ''))
+      ) {
+        return true;
+      }
+      return false;
+    });
+
+    if (match) {
+      matchedIds.add(match.id);
+      if (updateExisting) {
+        const changed =
+          match.name !== t.name ||
+          match.location !== t.location ||
+          match.divisions !== t.divisions ||
+          match.material_coverage !== t.material_coverage ||
+          match.arrival_time !== t.arrival_time ||
+          (match.notes || '') !== (t.notes || '') ||
+          (match.packing_list || '') !== (t.packing_list || '');
+        if (changed) {
+          updateStmt.run(
+            t.name,
+            t.location,
+            t.divisions,
+            t.material_coverage,
+            t.arrival_time,
+            t.notes,
+            t.packing_list,
+            match.id,
+            teamId
+          );
+          updated += 1;
+        } else {
+          skipped += 1;
+        }
+      } else {
+        skipped += 1;
+      }
       continue;
     }
-    insertStmt.run(
+
+    const res = insertStmt.run(
       teamId,
       t.name,
       t.date,
@@ -193,11 +248,12 @@ function syncNtxUpci2027ForTeam(targetDb, teamId, { replaceLegacy = true } = {})
       t.notes,
       t.packing_list
     );
-    existingKeys.add(key);
+    existingRows.push({ id: res.lastInsertRowid, ...t });
+    matchedIds.add(res.lastInsertRowid);
     inserted += 1;
   }
 
-  return { inserted, skipped, removedLegacy };
+  return { inserted, updated, skipped, removedLegacy };
 }
 
 module.exports = {

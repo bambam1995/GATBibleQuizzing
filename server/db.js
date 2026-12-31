@@ -694,18 +694,23 @@ function initSchema() {
 
 function migrateNtxUpci2027Tournaments(targetDb = db) {
   try {
-    const flag = targetDb.prepare("SELECT value FROM app_config WHERE key = 'ntx_upci_2027_tournaments_v1'").get();
+    const flag = targetDb.prepare("SELECT value FROM app_config WHERE key = 'ntx_upci_2027_tournaments_v2'").get();
     if (flag && flag.value === '1') return;
   } catch (_) {}
 
   try {
     const teams = targetDb.prepare('SELECT id FROM teams').all();
     for (const t of teams) {
-      syncNtxUpci2027ForTeam(targetDb, t.id, { replaceLegacy: true });
+      syncNtxUpci2027ForTeam(targetDb, t.id, { replaceLegacy: true, updateExisting: true });
     }
     targetDb.prepare(`
       INSERT INTO app_config (key, value, updated_at)
       VALUES ('ntx_upci_2027_tournaments_v1', '1', datetime('now'))
+      ON CONFLICT(key) DO UPDATE SET value = '1', updated_at = datetime('now')
+    `).run();
+    targetDb.prepare(`
+      INSERT INTO app_config (key, value, updated_at)
+      VALUES ('ntx_upci_2027_tournaments_v2', '1', datetime('now'))
       ON CONFLICT(key) DO UPDATE SET value = '1', updated_at = datetime('now')
     `).run();
   } catch (err) {
@@ -1450,6 +1455,7 @@ function seedDatabase(forceReset = false) {
   // 6. Seed Official 2027 North Texas District UPCI Bible Quizzing Tournaments
   syncNtxUpci2027ForTeam(db, 1, { replaceLegacy: false });
   setAppConfig('ntx_upci_2027_tournaments_v1', '1');
+  setAppConfig('ntx_upci_2027_tournaments_v2', '1');
 
   // 7. Seed Weekly Study Goals
   const insertGoal = db.prepare(
@@ -1599,6 +1605,9 @@ async function initDatabase() {
     }
     initSchema();
     seedDatabase(false);
+    if (IS_CLOUD_SYNC) {
+      await syncCloudDb();
+    }
     dbInitialized = true;
   } else if (IS_CLOUD_SYNC) {
     await syncCloudDb();
@@ -1620,6 +1629,9 @@ if (IS_CLOUD_SYNC && typeof rawDb.sync === 'function') {
     console.error('⚠️ Initial cloud DB sync warning:', err.message);
     initSchema();
     seedDatabase(false);
+    if (IS_CLOUD_SYNC) {
+      await syncCloudDb();
+    }
     dbInitialized = true;
   }
 } else {
