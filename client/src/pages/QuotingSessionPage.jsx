@@ -23,7 +23,8 @@ import {
   SlidersHorizontal,
   Trash2,
   TrendingUp,
-  Gamepad2
+  Gamepad2,
+  Sparkles
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { apiFetch, formatRelativeTime, formatVerseRef } from '../utils/api';
@@ -252,17 +253,16 @@ export default function QuotingSessionPage() {
   const [joinCodeInput, setJoinCodeInput] = useState('');
   const [joiningByCode, setJoiningByCode] = useState(false);
 
-  // Active view UI state (always visible for parents/coaches; hidden by default for quizzers)
+  // Active view UI state (always full for parents/coaches; hidden -> unique beginning -> full for quizzers)
   const isQuizzerRole = currentUser.role === 'quizzer';
-  const [showVerseText, setShowVerseText] = useState(!isQuizzerRole);
-  const verseTextVisible = !isQuizzerRole || showVerseText;
+  const [revealStage, setRevealStage] = useState(() => (isQuizzerRole ? 'hidden' : 'full'));
+  const showUniqueBeginningHint = isQuizzerRole && revealStage === 'beginning';
+  const verseTextVisible = !isQuizzerRole || revealStage === 'full';
 
-  // Automatically re-hide the verse when a quizzer moves to the next card
+  // Automatically re-hide the verse/hint when a quizzer moves to another card or starts/opens a session
   useEffect(() => {
-    if (isQuizzerRole) {
-      setShowVerseText(false);
-    }
-  }, [isQuizzerRole, session?.current_index]);
+    setRevealStage(isQuizzerRole ? 'hidden' : 'full');
+  }, [isQuizzerRole, session?.id, session?.current_index]);
 
   useEffect(() => {
     if (currentUser.role === 'quizzer') {
@@ -320,7 +320,7 @@ export default function QuotingSessionPage() {
         loaded = await apiFetch(`/api/quoting-sessions/${id}`);
       }
       setSession(loaded);
-      setShowVerseText(!isQuizzerRole);
+      setRevealStage(isQuizzerRole ? 'hidden' : 'full');
       setPendingOps([]);
       setDirtyMeta(false);
       // Recover any unsynced local taps if the tab reloaded mid-session
@@ -556,7 +556,7 @@ export default function QuotingSessionPage() {
       setSession(created);
       setPendingOps([]);
       setDirtyMeta(false);
-      setShowVerseText(!isQuizzerRole);
+      setRevealStage(isQuizzerRole ? 'hidden' : 'full');
       refreshSessions();
       window.history.replaceState({}, '', `/parent/quote?resume=${created.id}`);
     } catch (err) {
@@ -578,7 +578,7 @@ export default function QuotingSessionPage() {
       setSession(joined);
       setPendingOps([]);
       setDirtyMeta(false);
-      setShowVerseText(!isQuizzerRole);
+      setRevealStage(isQuizzerRole ? 'hidden' : 'full');
       setJoinCodeInput('');
       setShowJoinByCode(false);
       refreshSessions();
@@ -678,6 +678,10 @@ export default function QuotingSessionPage() {
   const currentVerse = session?.verses?.[session.current_index] || null;
   const words = currentVerse ? String(currentVerse.text || '').trim().split(/\s+/).filter(Boolean) : [];
   const uniqueBeginningCount = Math.min(words.length, Number(currentVerse?.unique_beginning_count) || 0);
+  const uniqueBeginningWords = uniqueBeginningCount > 0 ? words.slice(0, uniqueBeginningCount) : [];
+  const uniqueBeginningText =
+    String(currentVerse?.unique_beginning || '').trim() ||
+    (uniqueBeginningWords.length > 0 ? uniqueBeginningWords.join(' ') : words[0] || '');
   const nextRef = session?.verses?.[session.current_index + 1]
     ? formatVerseRef(session.verses[session.current_index + 1])
     : null;
@@ -1718,22 +1722,69 @@ export default function QuotingSessionPage() {
                   </div>
 
                   {isQuizzerRole && (
-                    <div className="pt-1">
-                      <button
-                        type="button"
-                        onClick={() => setShowVerseText((v) => !v)}
-                        className="inline-flex items-center gap-1.5 text-xs font-semibold text-indigo-300 hover:text-indigo-200 underline underline-offset-2"
-                      >
-                        {showVerseText ? (
-                          <>
-                            <EyeOff className="w-3.5 h-3.5" /> Hide verse text
-                          </>
-                        ) : (
-                          <>
-                            <Eye className="w-3.5 h-3.5" /> Show the verse (if you&apos;re not using cards)
-                          </>
-                        )}
-                      </button>
+                    <div className="pt-1 space-y-2.5">
+                      {revealStage === 'hidden' && (
+                        <div className="flex flex-wrap items-center gap-3">
+                          {uniqueBeginningText && (
+                            <button
+                              type="button"
+                              onClick={() => setRevealStage('beginning')}
+                              className="bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/45 text-amber-200 px-3.5 py-2 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 transition"
+                            >
+                              <Sparkles className="w-3.5 h-3.5 text-amber-400" /> Show unique beginning
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => setRevealStage('full')}
+                            className="inline-flex items-center gap-1.5 text-xs font-semibold text-indigo-300 hover:text-indigo-200 underline underline-offset-2"
+                          >
+                            <Eye className="w-3.5 h-3.5" /> Show full verse
+                          </button>
+                        </div>
+                      )}
+
+                      {showUniqueBeginningHint && (
+                        <div className="rounded-xl bg-[#0b0f19] border border-amber-500/40 p-4 space-y-2.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[11px] font-bold uppercase tracking-wider text-amber-300 flex items-center gap-1.5">
+                              <Sparkles className="w-3.5 h-3.5 text-amber-400" /> Unique Beginning Hint
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => setRevealStage('hidden')}
+                              className="text-[11px] font-semibold text-slate-400 hover:text-white"
+                            >
+                              Hide
+                            </button>
+                          </div>
+                          <p className="text-lg sm:text-xl leading-relaxed">
+                            <span className="text-amber-100 font-bold underline decoration-amber-400 decoration-2 underline-offset-4">
+                              {uniqueBeginningText}
+                            </span>
+                            <span className="text-slate-500 font-semibold ml-1">…</span>
+                          </p>
+                          <div className="pt-0.5">
+                            <button
+                              type="button"
+                              onClick={() => setRevealStage('full')}
+                              className="inline-flex items-center gap-1.5 text-xs font-semibold text-indigo-300 hover:text-indigo-200 underline underline-offset-2"
+                            >
+                              <Eye className="w-3.5 h-3.5" /> Still stuck? Show full verse
+                            </button>
+                          </div>
+                        </div>
+                      )}
+
+                      {revealStage === 'full' && (
+                        <button
+                          type="button"
+                          onClick={() => setRevealStage('hidden')}
+                          className="inline-flex items-center gap-1.5 text-xs font-semibold text-indigo-300 hover:text-indigo-200 underline underline-offset-2"
+                        >
+                          <EyeOff className="w-3.5 h-3.5" /> Hide verse text
+                        </button>
+                      )}
                     </div>
                   )}
 
